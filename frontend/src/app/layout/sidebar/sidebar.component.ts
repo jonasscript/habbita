@@ -2,6 +2,7 @@ import { Component, inject, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router, RouterModule } from '@angular/router';
 import { AuthService } from '../../core/services/auth.service';
+import { CondominiumService } from '../../shared/models/condominium.service';
 
 interface NavItem {
   label: string; icon: string; route: string;
@@ -85,8 +86,10 @@ interface NavItem {
 export class SidebarComponent implements OnInit {
   auth   = inject(AuthService);
   router = inject(Router);
+  private condoSvc = inject(CondominiumService);
 
   private expanded = new Set<string>();
+  moduleLabel = 'Condominio';
 
   private readonly ALL_ITEMS: (NavItem & { exact?: boolean })[] = [
     // { label: 'Dashboard', icon: 'pi-home', route: '/dashboard' },
@@ -100,7 +103,7 @@ export class SidebarComponent implements OnInit {
     // { label: 'Comunicados', icon: 'pi-megaphone', route: '/announcements', roles: ['ADMIN', 'HR'] },
     { label: '', icon: '', route: '', separator: true },
     {
-      label: 'Condominio', icon: 'pi-building', route: '/condominium', roles: ['ADMIN', 'HR'],
+      label: this.moduleLabel, icon: 'pi-building', route: '/condominium', roles: ['ADMIN', 'HR'],
       children: [
         { label: 'Inicio',          icon: 'pi-home',              route: '/condominium',             exact: true },
         { label: 'Propietarios',    icon: 'pi-users',             route: '/condominium/owners' },
@@ -117,6 +120,11 @@ export class SidebarComponent implements OnInit {
   ];
 
   ngOnInit() {
+    this.condoSvc.getConfig().subscribe({
+      next: cfg => this.moduleLabel = cfg?.module_label || 'Condominio',
+      error: () => this.moduleLabel = 'Condominio',
+    });
+
     // Auto-expand parent if a child route is currently active
     for (const item of this.ALL_ITEMS) {
       if (item.children?.some(c => this.router.url.startsWith(c.route))) {
@@ -126,7 +134,9 @@ export class SidebarComponent implements OnInit {
   }
 
   get visibleItems(): NavItem[] {
-    return this.ALL_ITEMS.filter(item => {
+    return this.ALL_ITEMS.map(item =>
+      item.route === '/condominium' ? { ...item, label: this.moduleLabel } : item
+    ).filter(item => {
       if (item.separator) return true;
       if (!item.roles) return true;
       return this.auth.hasRole(...(item.roles as any));

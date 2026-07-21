@@ -10,9 +10,11 @@ import { TagModule } from 'primeng/tag';
 import { TooltipModule } from 'primeng/tooltip';
 import { DropdownModule } from 'primeng/dropdown';
 import { MessageService } from 'primeng/api';
+import { forkJoin } from 'rxjs';
 import { ToastModule } from 'primeng/toast';
 import { CondominiumService } from '../../../shared/models/condominium.service';
-import { CondoOwner, CondoOwnerPaymentHistoryReport, CondoOwnerPaymentHistoryRow } from '../../../shared/models/models';
+import { CondoConfig, CondoOwner, CondoOwnerPaymentHistoryReport, CondoOwnerPaymentHistoryRow } from '../../../shared/models/models';
+import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
 
 const MONTHS = ['Enero','Febrero','Marzo','Abril','Mayo','Junio',
   'Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
@@ -43,6 +45,7 @@ export class CondoOwnersComponent implements OnInit {
   private msg = inject(MessageService);
 
   owners: CondoOwner[] = [];
+  config: CondoConfig | null = null;
   totalPct = 0;
   loading = false;
   saving = false;
@@ -68,15 +71,37 @@ export class CondoOwnersComponent implements OnInit {
     fullName: ['', Validators.required],
     email: ['', [Validators.required, Validators.email]],
     phone: [''],
-    participationPct: [null as number | null, [Validators.required, Validators.min(0.01), Validators.max(100)]],
+    participationPct: [0 as number | null, [Validators.min(0), Validators.max(100)]],
+    fixedFeeOverride: [null as number | null, [Validators.min(0)]],
+    fixedFeeNotes: [''],
   });
+
+  get isFixedBilling(): boolean {
+    return this.config?.billing_mode === 'FIXED_FEE';
+  }
+
+  get unitLabel(): string {
+    return terminologyFromConfig(this.config).unitLabel;
+  }
+
+  get unitLabelShort(): string {
+    return terminologyFromConfig(this.config).unitLabelShort;
+  }
+
+  get unitPlaceholder(): string {
+    return terminologyFromConfig(this.config).unitPlaceholder;
+  }
+
+  unitDisplay(value?: string | number | null, short = true): string {
+    return unitDisplay(value, this.config, short);
+  }
 
   get historyOwnerOptions() {
     return [
       { id: '', label: 'Todos los propietarios', apartmentNumber: '', fullName: 'Todos los propietarios' },
       ...this.owners.map(owner => ({
         id: owner.id,
-        label: `Depto. ${owner.apartmentNumber} - ${owner.fullName}`,
+        label: `${this.unitDisplay(owner.apartmentNumber)} - ${owner.fullName}`,
         apartmentNumber: owner.apartmentNumber,
         fullName: owner.fullName,
       })),
@@ -87,8 +112,12 @@ export class CondoOwnersComponent implements OnInit {
 
   load() {
     this.loading = true;
-    this.svc.getOwners().subscribe({
-      next: (res) => {
+    forkJoin({
+      config: this.svc.getConfig(),
+      owners: this.svc.getOwners(),
+    }).subscribe({
+      next: ({ config, owners: res }) => {
+        this.config = config;
         this.owners = [...res.owners].sort((first, second) =>
           first.apartmentNumber.localeCompare(second.apartmentNumber, 'es', {
             numeric: true,
@@ -135,7 +164,12 @@ export class CondoOwnersComponent implements OnInit {
   save() {
     if (this.form.invalid) return;
     this.saving = true;
-    const data = this.form.value as any;
+    const data = {
+      ...this.form.value,
+      participationPct: Number(this.form.value.participationPct || 0),
+      fixedFeeOverride: this.form.value.fixedFeeOverride ?? null,
+      fixedFeeNotes: this.form.value.fixedFeeNotes || null,
+    } as any;
     const obs = this.editingOwner
       ? this.svc.updateOwner(this.editingOwner.id, data)
       : this.svc.createOwner(data);
@@ -211,7 +245,7 @@ export class CondoOwnersComponent implements OnInit {
     const rows = this.historyReport.rows;
     if (!rows.length) return;
     const headers = [
-      'Fecha', 'Departamento', 'Propietario', 'Concepto', 'Periodo', 'Estado',
+      'Fecha', this.unitLabel, 'Propietario', 'Concepto', 'Periodo', 'Estado',
       'Movimiento', 'Cargo', 'Pago total', 'Aplicado al periodo', 'Aplicado a mora',
       'Pendiente/Mora', 'Notas', 'Comprobante',
     ];
@@ -323,7 +357,7 @@ export class CondoOwnersComponent implements OnInit {
 
   selectedHistoryOwnerLabel(): string {
     const owner = this.owners.find(o => o.id === this.historyOwnerId);
-    return owner ? `depto-${owner.apartmentNumber}` : 'todos';
+    return owner ? `${this.unitLabelShort.toLowerCase().replace(/[^a-z0-9]+/gi, '-')}-${owner.apartmentNumber}` : 'todos';
   }
 
   private moneyValue(value: number | null | undefined): string {

@@ -24,24 +24,35 @@
 
         <!-- Resumen del período -->
         <div class="summary-grid">
-          <div class="summary-card">
-            <span class="label">Gastos fijos</span>
-            <span class="value">${{ fixedSum | number:'1.2-2' }}</span>
-          </div>
-          <div class="summary-card">
-            <span class="label">Gastos variables</span>
-            <span class="value">${{ variableSum | number:'1.2-2' }}</span>
-          </div>
-          @if ((period.total_provisions || 0) > 0) {
+          @if (isFixedFeePeriod) {
             <div class="summary-card">
-              <span class="label">Provisiones</span>
-              <span class="value">${{ period.total_provisions | number:'1.2-2' }}</span>
+              <span class="label">Modo de cobro</span>
+              <span class="value-sm">Cuota fija</span>
+            </div>
+            <div class="summary-card">
+              <span class="label">Cuota base</span>
+              <span class="value">${{ period.default_fixed_fee | number:'1.2-2' }}</span>
+            </div>
+          } @else {
+            <div class="summary-card">
+              <span class="label">Gastos fijos</span>
+              <span class="value">${{ fixedSum | number:'1.2-2' }}</span>
+            </div>
+            <div class="summary-card">
+              <span class="label">Gastos variables</span>
+              <span class="value">${{ variableSum | number:'1.2-2' }}</span>
+            </div>
+            @if ((period.total_provisions || 0) > 0) {
+              <div class="summary-card">
+                <span class="label">Provisiones</span>
+                <span class="value">${{ period.total_provisions | number:'1.2-2' }}</span>
+              </div>
+            }
+            <div class="summary-card total">
+              <span class="label">Total del período</span>
+              <span class="value">${{ ((period.grand_total || 0) > 0 ? period.grand_total : period.total_expenses) | number:'1.2-2' }}</span>
             </div>
           }
-          <div class="summary-card total">
-            <span class="label">Total del período</span>
-            <span class="value">${{ ((period.grand_total || 0) > 0 ? period.grand_total : period.total_expenses) | number:'1.2-2' }}</span>
-          </div>
           @if (period.variable_notes) {
             <div class="summary-card notes">
               <span class="label">Notas variables</span>
@@ -59,9 +70,9 @@
         >
           <ng-template pTemplate="header">
             <tr>
-              <th>Depto.</th>
+              <th>{{ unitLabelShort }}</th>
               <th style="width:150px">Propietario</th>
-              <th>%</th>
+              @if (!isFixedFeePeriod) { <th>%</th> }
               <th>Alícuota</th>
               <th>Cargo extra</th>
               <th>Total</th>
@@ -77,7 +88,7 @@
             <tr>
               <td><strong>{{ payment.owner?.apartmentNumber }}</strong></td>
               <td class="owner-column"><span [pTooltip]="payment.owner?.fullName || ''" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true">{{ payment.owner?.fullName }}</span></td>
-              <td>{{ payment.owner?.participationPct }}%</td>
+              @if (!isFixedFeePeriod) { <td>{{ payment.owner?.participationPct }}%</td> }
               <td>${{ payment.aliquotAmount | number:'1.2-2' }}</td>
               <td>
                 @if (payment.extras.length > 0) {
@@ -181,13 +192,15 @@
             </div>
             <div class="period-detail-overview">
               <div>
-                <span>Base de cálculo</span>
+                <span>{{ isFixedFeePeriod ? 'Cuota base' : 'Base de cálculo' }}</span>
                 <strong>{{ aliquotPreviewBase | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
               </div>
-              <div>
-                <span>Participación activa</span>
-                <strong [class.mora-txt]="hasInvalidAliquotPreviewParticipation">{{ aliquotPreviewParticipation | number:'1.2-2' }}%</strong>
-              </div>
+              @if (!isFixedFeePeriod) {
+                <div>
+                  <span>Participación activa</span>
+                  <strong [class.mora-txt]="hasInvalidAliquotPreviewParticipation">{{ aliquotPreviewParticipation | number:'1.2-2' }}%</strong>
+                </div>
+              }
               <div>
                 <span>Propietarios activos</span>
                 <strong>{{ aliquotPreviewRows.length }}</strong>
@@ -304,7 +317,7 @@
             @if (loadingAliquotPreview) {
               <div class="receipt-state"><i class="pi pi-spin pi-spinner"></i> Calculando alícuotas…</div>
             } @else {
-              @if (hasInvalidAliquotPreviewParticipation) {
+              @if (!isFixedFeePeriod && hasInvalidAliquotPreviewParticipation) {
                 <div class="receipt-warning">
                   <i class="pi pi-exclamation-triangle"></i>
                   La participación de propietarios activos debe sumar 100% antes de generar alícuotas.
@@ -314,9 +327,13 @@
               <p-table [value]="aliquotPreviewRows" stripedRows styleClass="p-datatable-sm">
                 <ng-template pTemplate="header">
                   <tr>
-                    <th>Depto.</th>
+                    <th>{{ unitLabelShort }}</th>
                     <th>Propietario</th>
-                    <th class="text-right">Participación</th>
+                    @if (!isFixedFeePeriod) {
+                      <th class="text-right">Participación</th>
+                    } @else {
+                      <th>Origen</th>
+                    }
                     <th class="text-right">Alícuota</th>
                   </tr>
                 </ng-template>
@@ -324,7 +341,11 @@
                   <tr>
                     <td><strong>{{ row.apartmentNumber }}</strong></td>
                     <td>{{ row.fullName }}</td>
-                    <td class="text-right">{{ row.participationPct | number:'1.2-2' }}%</td>
+                    @if (!isFixedFeePeriod) {
+                      <td class="text-right">{{ row.participationPct | number:'1.2-2' }}%</td>
+                    } @else {
+                      <td>{{ fixedFeeSourceLabel(row.source) }}</td>
+                    }
                     <td class="text-right"><strong>{{ row.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></td>
                   </tr>
                 </ng-template>
@@ -434,7 +455,7 @@
     <p-dialog [(visible)]="showPaymentDialog" header="Registrar pago" [modal]="true" [style]="{width: '440px'}">
       @if (selectedPayment) {
         <div class="payment-summary">
-          <span><strong>Depto. {{ selectedPayment.owner?.apartmentNumber }}</strong> — {{ selectedPayment.owner?.fullName }}</span>
+          <span><strong>{{ unitDisplay(selectedPayment.owner?.apartmentNumber) }}</strong> — {{ selectedPayment.owner?.fullName }}</span>
           <span>Total: <strong>${{ selectedPayment.totalDue | number:'1.2-2' }}</strong></span>
           @if (selectedPayment.extrasTotal > 0) {
             <span class="text-sm text-color-secondary">
@@ -537,7 +558,7 @@
       @if (selectedPaymentRecordsPayment) {
         <div class="payment-records-owner">
           <div>
-            <strong>Depto. {{ selectedPaymentRecordsPayment.owner?.apartmentNumber }}</strong>
+            <strong>{{ unitDisplay(selectedPaymentRecordsPayment.owner?.apartmentNumber) }}</strong>
             <span>{{ selectedPaymentRecordsPayment.owner?.fullName }}</span>
           </div>
           <div>
@@ -581,7 +602,7 @@
       [style]="{ width: '720px', maxWidth: '96vw' }" [draggable]="false">
       @if (selectedMoraProofPayment) {
         <p class="mt-0">
-          Depto. <strong>{{ selectedMoraProofPayment.owner?.apartmentNumber }}</strong> —
+          {{ unitLabelShort }} <strong>{{ selectedMoraProofPayment.owner?.apartmentNumber }}</strong> —
           {{ selectedMoraProofPayment.owner?.fullName }}
         </p>
         <p-table [value]="selectedMoraProofPayment.moraPaymentProofs || []" stripedRows styleClass="p-datatable-sm">
@@ -721,7 +742,7 @@
                             </label>
                             @if (receipt.manualPeriod) {
                               <label class="manual-field">
-                                <span>2. Departamento</span>
+                                <span>2. {{ unitLabel }}</span>
                                 <p-dropdown
                                   [(ngModel)]="receipt.manualPaymentId"
                                   [options]="manualPaymentOptions(receipt)"
@@ -730,7 +751,7 @@
                                   optionDisabled="disabled"
                                   [filter]="true"
                                   filterBy="label,apartmentNumber,fullName"
-                                  placeholder="Buscar propietario o departamento"
+                                  [placeholder]="'Buscar propietario o ' + unitLabel.toLowerCase()"
                                   styleClass="w-full"
                                   [appendTo]="'body'"
                                   (ngModelChange)="onManualPaymentSelected(receipt)"
@@ -742,7 +763,7 @@
                           @if (receipt.manualMatch && receipt.manualPeriod) {
                             <div class="receipt-destination">
                               <span class="destination-label"><i class="pi pi-map-marker"></i> Se registrará en</span>
-                              <strong>{{ periodLabel(receipt.manualPeriod) }} · Depto. {{ receipt.manualMatch.owner.apartmentNumber }}</strong>
+                              <strong>{{ periodLabel(receipt.manualPeriod) }} · {{ unitDisplay(receipt.manualMatch.owner.apartmentNumber) }}</strong>
                               <span>{{ receipt.manualMatch.owner.fullName }} · Saldo pendiente: {{ pendingAmount(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
                             </div>
                             @if (receiptHasMoraPriority(receipt)) {
@@ -785,7 +806,7 @@
                         <div class="receipt-match">
                           <div class="receipt-destination">
                             <span class="destination-label"><i class="pi pi-map-marker"></i> {{ receipt.suggestedByAmount ? 'Destino sugerido por valor' : 'Destino detectado' }}</span>
-                            <strong>{{ periodLabel(period) }} · Depto. {{ receipt.match.owner.apartmentNumber }}</strong>
+                            <strong>{{ periodLabel(period) }} · {{ unitDisplay(receipt.match.owner.apartmentNumber) }}</strong>
                             <span>{{ receipt.match.owner.fullName }} · Alícuota {{ receipt.match.aliquotAmount | currency:'USD':'symbol-narrow':'1.2-2' }} · Pendiente {{ pendingAmount(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
                           </div>
                           @if (receiptHasMoraPriority(receipt)) {
@@ -817,7 +838,7 @@
                             </div>
                           }
                           @if (receipt.suggestedByAmount) {
-                            <span class="receipt-warning"><i class="pi pi-info-circle"></i> No se encontró coincidencia por nombre. Confirma que el valor del pago corresponde a este departamento.</span>
+                            <span class="receipt-warning"><i class="pi pi-info-circle"></i> No se encontró coincidencia por nombre. Confirma que el valor del pago corresponde a esta {{ unitLabel.toLowerCase() }}.</span>
                           }
                           @if (receipt.match.paymentStatus === 'PAID') {
                             <span class="receipt-warning"><i class="pi pi-info-circle"></i> Esta alícuota ya está pagada.</span>
@@ -858,7 +879,7 @@
       @if (selectedPayment) {
         <div class="extra-owner">
           <span class="pi pi-user mr-1"></span>
-          <strong>Depto. {{ selectedPayment.owner?.apartmentNumber }}</strong>
+          <strong>{{ unitDisplay(selectedPayment.owner?.apartmentNumber) }}</strong>
           — {{ selectedPayment.owner?.fullName }}
         </div>
         @if (period?.status === 'CLOSED') {
@@ -932,7 +953,7 @@
     <p-dialog [(visible)]="showProofDialog" header="Subir Comprobante de Pago" [modal]="true" [style]="{width: '480px'}">
       @if (selectedPayment) {
         <div class="proof-info">
-          <p><strong>Depto. {{ selectedPayment.owner?.apartmentNumber }}</strong> — {{ selectedPayment.owner?.fullName }}</p>
+          <p><strong>{{ unitDisplay(selectedPayment.owner?.apartmentNumber) }}</strong> — {{ selectedPayment.owner?.fullName }}</p>
           @if (selectedPayment.proofUrl) {
             <div class="current-proof">
               <p class="text-sm text-color-secondary">Comprobante actual:</p>

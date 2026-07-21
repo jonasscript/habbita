@@ -22,7 +22,13 @@
     <ng-template pTemplate="body" let-p>
       <tr>
         <td><strong>{{ monthName(p.month) }} {{ p.year }}</strong></td>
-        <td>{{ p.total_expenses | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+        <td>
+          @if (p.billing_mode === 'FIXED_FEE') {
+            <span class="text-color-secondary">Cuota fija</span>
+          } @else {
+            {{ p.total_expenses | currency:'USD':'symbol-narrow':'1.2-2' }}
+          }
+        </td>
         <td class="text-color-secondary">{{ p.total_provisions | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
         <td><strong>{{ effectiveTotal(p) | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></td>
         <td class="text-center">
@@ -81,6 +87,45 @@
     </div>
 
     <p-divider />
+
+    @if (isDialogFixedBilling) {
+      <div class="expense-section">
+        <div class="section-header">
+          <div>
+            <h4 class="section-title">Cuota fija mensual</h4>
+            <p class="section-sub">La cuota base se aplica a todas las propiedades sin excepción configurada.</p>
+          </div>
+        </div>
+        <div class="date-row">
+          <div class="field">
+            <label>Cuota base</label>
+            <p-inputNumber [(ngModel)]="defaultFixedFee" [min]="0" [minFractionDigits]="2" prefix="$"
+              styleClass="w-full" inputStyleClass="w-full" (ngModelChange)="onDefaultFixedFeeChanged()" />
+          </div>
+        </div>
+
+        <div class="items-list fixed-fee-list">
+          @for (row of fixedFeeRows; track row.ownerId) {
+            <div class="item-row">
+              <div class="item-info">
+                <span class="item-name">{{ row.apartmentNumber }} — {{ row.fullName }}</span>
+                <div class="item-badges">
+                  @if (row.source === 'OWNER_OVERRIDE') {
+                    <p-tag value="Excepción propietario" severity="warning" />
+                  } @else if (row.source === 'PERIOD_OVERRIDE') {
+                    <p-tag value="Ajuste del mes" severity="info" />
+                  } @else {
+                    <p-tag value="Base" severity="secondary" />
+                  }
+                </div>
+              </div>
+              <p-inputNumber [(ngModel)]="row.amount" [min]="0" [minFractionDigits]="2" prefix="$"
+                styleClass="amount-input" inputStyleClass="text-right" (ngModelChange)="markFixedFeeOverride(row)" />
+            </div>
+          }
+        </div>
+      </div>
+    } @else {
 
     <!-- Gastos del período (catálogo) -->
     <div class="expense-section">
@@ -255,34 +300,46 @@
         </div>
       }
     </div>
+    }
 
     <!-- Resumen -->
     <div class="period-summary">
-      <div class="summary-row">
-        <span><i class="pi pi-lock mr-1"></i>Gastos fijos</span>
-        <span>{{ fixedTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
-      </div>
-      <div class="summary-row">
-        <span><i class="pi pi-sliders-h mr-1"></i>Gastos variables</span>
-        <span>{{ variableTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
-      </div>
-      @if (totalProvisions > 0) {
-        <p-divider styleClass="my-1" />
-        @for (prov of provisionBreakdown; track prov.name) {
-          <div class="summary-row summary-provision">
-            <span><i class="pi pi-shield mr-1"></i>{{ prov.name }}</span>
-            <span>{{ prov.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
+      @if (isDialogFixedBilling) {
+        <div class="summary-row">
+          <span><i class="pi pi-home mr-1"></i>Propiedades</span>
+          <span>{{ fixedFeeRows.length }}</span>
+        </div>
+        <div class="summary-row summary-total">
+          <strong>Total a facturar</strong>
+          <strong>{{ fixedFeeTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+        </div>
+      } @else {
+        <div class="summary-row">
+          <span><i class="pi pi-lock mr-1"></i>Gastos fijos</span>
+          <span>{{ fixedTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
+        </div>
+        <div class="summary-row">
+          <span><i class="pi pi-sliders-h mr-1"></i>Gastos variables</span>
+          <span>{{ variableTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
+        </div>
+        @if (totalProvisions > 0) {
+          <p-divider styleClass="my-1" />
+          @for (prov of provisionBreakdown; track prov.name) {
+            <div class="summary-row summary-provision">
+              <span><i class="pi pi-shield mr-1"></i>{{ prov.name }}</span>
+              <span>{{ prov.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
+            </div>
+          }
+          <div class="summary-row">
+            <span>Subtotal provisiones</span>
+            <span>{{ totalProvisions | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
           </div>
         }
-        <div class="summary-row">
-          <span>Subtotal provisiones</span>
-          <span>{{ totalProvisions | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
+        <div class="summary-row summary-total">
+          <strong>Total general del período</strong>
+          <strong>{{ grandTotalWithProvisions | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
         </div>
       }
-      <div class="summary-row summary-total">
-        <strong>Total general del período</strong>
-        <strong>{{ grandTotalWithProvisions | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
-      </div>
     </div>
 
   </div>
@@ -291,7 +348,7 @@
     <button pButton label="Cancelar" icon="pi pi-times" class="p-button-text p-button-secondary"
       (click)="showDialog = false"></button>
     <button pButton [label]="editingPeriod ? 'Guardar cambios' : 'Crear período'" icon="pi pi-check"
-      [loading]="saving" [disabled]="grandTotal === 0" (click)="savePeriod()"></button>
+      [loading]="saving" [disabled]="isDialogFixedBilling ? defaultFixedFee <= 0 : grandTotal === 0" (click)="savePeriod()"></button>
   </ng-template>
 </p-dialog>
 
@@ -371,8 +428,8 @@
                           }
                         </select></label>
                         @if (receipt.manualPeriod) {
-                          <label class="manual-field"><span>2. Departamento</span><select [(ngModel)]="receipt.manualPaymentId" (ngModelChange)="onManualPaymentSelected(receipt)">
-                            <option [ngValue]="undefined">Selecciona el departamento</option>
+                          <label class="manual-field"><span>2. {{ unitLabel }}</span><select [(ngModel)]="receipt.manualPaymentId" (ngModelChange)="onManualPaymentSelected(receipt)">
+                            <option [ngValue]="undefined">Selecciona {{ unitLabel.toLowerCase() }}</option>
                             @for (payment of receipt.manualPeriod.payments || []; track payment.id) {
                               <option [value]="payment.id" [disabled]="payment.status === 'PAID'">{{ payment.owner?.apartmentNumber }} — {{ payment.owner?.fullName }}</option>
                             }
@@ -383,7 +440,7 @@
                       @if (receipt.manualMatch && receipt.manualPeriod) {
                         <div class="receipt-destination">
                           <span class="destination-label"><i class="pi pi-map-marker"></i> Se registrará en</span>
-                          <strong>{{ monthName(receipt.manualPeriod.month) }} {{ receipt.manualPeriod.year }} · Depto. {{ receipt.manualMatch.owner.apartmentNumber }}</strong>
+                          <strong>{{ monthName(receipt.manualPeriod.month) }} {{ receipt.manualPeriod.year }} · {{ unitDisplay(receipt.manualMatch.owner.apartmentNumber) }}</strong>
                           <span>{{ receipt.manualMatch.owner.fullName }} · Saldo pendiente: {{ pendingAmount(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
                         </div>
                         <div class="manual-confirm-grid">
@@ -398,7 +455,7 @@
                     <div class="receipt-match">
                       <div class="receipt-destination">
                         <span class="destination-label"><i class="pi pi-map-marker"></i> Destino detectado</span>
-                        <strong>{{ monthName(bulkPeriod.month) }} {{ bulkPeriod.year }} · Depto. {{ receipt.match.owner.apartmentNumber }}</strong>
+                        <strong>{{ monthName(bulkPeriod.month) }} {{ bulkPeriod.year }} · {{ unitDisplay(receipt.match.owner.apartmentNumber) }}</strong>
                         <span>{{ receipt.match.owner.fullName }} · Alícuota {{ receipt.match.aliquotAmount | currency:'USD':'symbol-narrow':'1.2-2' }} · Pendiente {{ pendingAmount(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
                       </div>
                       @if (receipt.match.paymentStatus === 'PAID') {

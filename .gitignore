@@ -628,3 +628,5 @@ baseline.json
 
 # pnpm store
 .pnpm-store
+.vercel
+.env*

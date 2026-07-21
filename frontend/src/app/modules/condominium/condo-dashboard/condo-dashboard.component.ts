@@ -5,7 +5,8 @@ import { TagModule } from 'primeng/tag';
 import { forkJoin, of } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { CondominiumService } from '../../../shared/models/condominium.service';
-import { CondoAdminExpenseSummary, CondoExpensePeriod, CondoOwner } from '../../../shared/models/models';
+import { CondoAdminExpenseSummary, CondoConfig, CondoExpensePeriod, CondoOwner } from '../../../shared/models/models';
+import { terminologyFromConfig } from '../../../shared/models/condo-terminology';
 
 type TagSeverity = 'success' | 'info' | 'secondary' | 'contrast' | 'warning' | 'danger' | undefined;
 
@@ -36,6 +37,7 @@ export class CondoDashboardComponent implements OnInit {
   owners: CondoOwner[] = [];
   morosos: CondoOwner[] = [];
   periods: CondoExpensePeriod[] = [];
+  config: CondoConfig | null = null;
   adminExpenseSummary: CondoAdminExpenseSummary | null = null;
 
   ngOnInit() {
@@ -50,12 +52,14 @@ export class CondoDashboardComponent implements OnInit {
       owners: this.svc.getOwners(false).pipe(catchError(() => of({ owners: [], totalParticipationPct: 0 }))),
       morosos: this.svc.getMorosidadReport().pipe(catchError(() => of([] as CondoOwner[]))),
       periods: this.svc.getPeriods().pipe(catchError(() => of([] as CondoExpensePeriod[]))),
+      config: this.svc.getConfig().pipe(catchError(() => of(null))),
       adminExpenses: this.svc.getAdminExpenseSummary().pipe(catchError(() => of(null))),
     }).subscribe({
-      next: ({ owners, morosos, periods, adminExpenses }) => {
+      next: ({ owners, morosos, periods, config, adminExpenses }) => {
         this.owners = owners.owners;
         this.morosos = morosos;
         this.periods = periods;
+        this.config = config;
         this.adminExpenseSummary = adminExpenses;
         this.loading = false;
       },
@@ -68,6 +72,10 @@ export class CondoDashboardComponent implements OnInit {
 
   get activeOwners(): CondoOwner[] {
     return this.owners.filter(o => o.isActive);
+  }
+
+  get moduleLabel(): string {
+    return terminologyFromConfig(this.config).moduleLabel;
   }
 
   get inactiveOwnersCount(): number {
@@ -95,7 +103,9 @@ export class CondoDashboardComponent implements OnInit {
 
   get latestBilled(): number {
     const period = this.latestPeriod;
-    return period ? this.toNumber(period.grand_total || period.total_expenses) : 0;
+    if (!period) return 0;
+    if (period.billing_mode === 'FIXED_FEE') return this.toNumber(period.fixed_fee_total);
+    return this.toNumber(period.grand_total || period.total_expenses);
   }
 
   get latestCollected(): number {

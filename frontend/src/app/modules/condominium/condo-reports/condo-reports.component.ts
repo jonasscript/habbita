@@ -13,7 +13,8 @@ import { MessageService } from 'primeng/api';
 import { forkJoin, of } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { CondominiumService } from '../../../shared/models/condominium.service';
-import { BalanceReport, BalancePeriodRow, CondoOwner } from '../../../shared/models/models';
+import { BalanceReport, BalancePeriodRow, CondoConfig, CondoOwner } from '../../../shared/models/models';
+import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
 
 @Component({
   selector: 'app-condo-reports',
@@ -33,6 +34,7 @@ export class CondoReportsComponent implements OnInit {
 
   report: BalanceReport | null = null;
   morosos: CondoOwner[] = [];
+  config: CondoConfig | null = null;
   loading        = false;
   downloadingPdf = false;
 
@@ -74,10 +76,12 @@ export class CondoReportsComponent implements OnInit {
 
     forkJoin({
       report: this.svc.getBalanceReport(filters),
+      config: this.svc.getConfig().pipe(catchError(() => of(null))),
       morosos: this.svc.getMorosidadReport().pipe(catchError(() => of([] as CondoOwner[]))),
     }).subscribe({
-      next:  ({ report, morosos }) => {
+      next:  ({ report, config, morosos }) => {
         this.report = report;
+        this.config = config;
         this.morosos = morosos;
         this.loading = false;
       },
@@ -87,6 +91,9 @@ export class CondoReportsComponent implements OnInit {
       },
     });
   }
+
+  get moduleLabel(): string { return terminologyFromConfig(this.config).moduleLabel; }
+  unitDisplay(value?: string | number | null, short = true): string { return unitDisplay(value, this.config, short); }
 
   downloadPdf() {
     this.downloadingPdf = true;

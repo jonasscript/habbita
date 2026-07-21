@@ -1,6 +1,7 @@
 import { Component, inject, OnInit } from '@angular/core';
 import { CommonModule, CurrencyPipe } from '@angular/common';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
+import { forkJoin } from 'rxjs';
 import { TableModule } from 'primeng/table';
 import { ButtonModule } from 'primeng/button';
 import { DialogModule } from 'primeng/dialog';
@@ -15,7 +16,8 @@ import { TooltipModule } from 'primeng/tooltip';
 import { ConfirmDialogModule } from 'primeng/confirmdialog';
 import { ConfirmationService, MessageService } from 'primeng/api';
 import { CondominiumService } from '../../../shared/models/condominium.service';
-import { CondoExpenseItem, CondoExpenseItemsResponse, ExpenseCategory, ExpenseType } from '../../../shared/models/models';
+import { CondoConfig, CondoExpenseItem, CondoExpenseItemsResponse, ExpenseCategory, ExpenseType } from '../../../shared/models/models';
+import { terminologyFromConfig } from '../../../shared/models/condo-terminology';
 
 const CATEGORY_LABELS: Record<ExpenseCategory, string> = {
   MAINTENANCE:    'Mantenimiento',
@@ -58,6 +60,7 @@ export class CondoExpensesComponent implements OnInit {
   private confirm = inject(ConfirmationService);
 
   data: CondoExpenseItemsResponse = { items: [], totalFixed: 0, totalVariable: 0, total: 0 };
+  config: CondoConfig | null = null;
   loading  = false;
   saving   = false;
   showDialog = false;
@@ -79,12 +82,19 @@ export class CondoExpensesComponent implements OnInit {
     displayOrder: [0],
   });
 
+  get moduleLabel(): string {
+    return terminologyFromConfig(this.config).moduleLabel;
+  }
+
   ngOnInit() { this.load(); }
 
   load() {
     this.loading = true;
-    this.svc.getExpenseItems().subscribe({
-      next:  (d) => { this.data = d; this.loading = false; },
+    forkJoin({
+      data: this.svc.getExpenseItems(),
+      config: this.svc.getConfig(),
+    }).subscribe({
+      next:  ({ data, config }) => { this.data = data; this.config = config; this.loading = false; },
       error: () => this.loading = false,
     });
   }

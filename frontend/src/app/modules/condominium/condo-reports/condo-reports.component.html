@@ -3,7 +3,7 @@
 <div class="page">
   <div class="page-header">
     <div>
-      <h2 class="page-title">Informe financiero del condominio</h2>
+      <h2 class="page-title">Informe financiero de {{ moduleLabel.toLowerCase() }}</h2>
       <p class="page-subtitle">Balance de ingresos, gastos, provisiones y cuentas por cobrar</p>
     </div>
     <button pButton icon="pi pi-file-pdf" label="Exportar PDF"
@@ -189,7 +189,7 @@
               <div class="receivable-row">
                 <div>
                   <strong>{{ owner.fullName }}</strong>
-                  <span>Depto. {{ owner.apartmentNumber }} · {{ owner.overduePeriods || owner.debtPeriods?.length || 0 }} período(s)</span>
+                  <span>{{ unitDisplay(owner.apartmentNumber) }} · {{ owner.overduePeriods || owner.debtPeriods?.length || 0 }} período(s)</span>
                 </div>
                 <b>{{ owner.moraAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</b>
               </div>

@@ -82,14 +82,23 @@ export interface Announcement {
 }
 
 // ── Condominium ──────────────────────────────────────────────
+export type CondoBillingMode = 'EXPENSE_PERCENTAGE' | 'FIXED_FEE';
+export type CondoFixedFeeSource = 'DEFAULT' | 'OWNER_OVERRIDE' | 'PERIOD_OVERRIDE';
+
 export interface CondoConfig {
   id: string;
   name: string;
   admin_email?: string;
+  module_label: string;
+  unit_label: string;
+  unit_label_short: string;
+  unit_placeholder: string;
   fixed_maintenance: number;
   fixed_security: number;
   fixed_cleaning: number;
   fixed_other: number;
+  billing_mode: CondoBillingMode;
+  default_fixed_fee: number;
   mora_enabled: boolean;
   mora_rate: number;
   mora_grace_days: number;
@@ -102,10 +111,23 @@ export interface CondoConfig {
 }
 export interface CondoOwner {
   id: string; fullName: string; apartmentNumber: string; email: string; phone?: string;
-  participationPct: number; moraAmount: number; isActive: boolean; createdAt: string;
+  participationPct: number; fixedFeeOverride?: number | null; fixedFeeNotes?: string | null;
+  moraAmount: number; isActive: boolean; createdAt: string;
   overduePeriods?: number;
   debtPeriods?: CondoMoraPeriod[];
   moraPayments?: MoraPaymentRecord[];
+}
+
+export interface CondoPeriodFixedFee {
+  id: string;
+  periodId: string;
+  ownerId: string;
+  amount: number;
+  source: CondoFixedFeeSource;
+  notes?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+  owner?: CondoOwner;
 }
 
 export interface CondoMoraPeriod {
@@ -179,12 +201,16 @@ export interface CondoExpensePeriod {
   bad_debt_provision: number;
   total_provisions: number;
   grand_total: number;
+  billing_mode: CondoBillingMode;
+  default_fixed_fee: number;
+  fixed_fee_total?: number;
   status: PeriodStatus; notes?: string;
   generated_at?: string; closed_at?: string;
   created_at: string; updated_at: string;
   total_payments?: number; paid_count?: number; total_collected?: number;
   payments?: AliquotPayment[];
   provisions?: CondoPeriodProvision[];
+  fixedFees?: CondoPeriodFixedFee[];
 }
 
 export interface CondoPeriodProvision {

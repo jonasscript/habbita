@@ -1,7 +1,7 @@
 <div class="page">
   <div class="page-header">
     <div>
-      <h2>Condominio</h2>
+      <h2>{{ moduleLabel }}</h2>
       <p>Vista rápida para saber qué necesita atención hoy.</p>
     </div>
     @if (!loading && latestPeriod) {
@@ -12,10 +12,10 @@
   </div>
 
   @if (loading) {
-    <div class="loading-state">Cargando métricas del condominio...</div>
+    <div class="loading-state">Cargando métricas de {{ moduleLabel.toLowerCase() }}...</div>
   } @else {
     @if (hasError) {
-      <div class="empty-state">No se pudo cargar el resumen del condominio.</div>
+      <div class="empty-state">No se pudo cargar el resumen de {{ moduleLabel.toLowerCase() }}.</div>
     } @else {
       <section class="status-band">
         <div>

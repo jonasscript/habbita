@@ -4,10 +4,16 @@
       <div class="page-header">
         <div>
           <h2>Co-propietarios</h2>
-          <span class="pct-badge" [class.pct-ok]="totalPct === 100" [class.pct-warn]="totalPct !== 100">
-            Participación total: {{ totalPct }}%
-            @if (totalPct !== 100) { <i class="pi pi-exclamation-triangle ml-1"></i> }
-          </span>
+          @if (!isFixedBilling) {
+            <span class="pct-badge" [class.pct-ok]="totalPct === 100" [class.pct-warn]="totalPct !== 100">
+              Participación total: {{ totalPct }}%
+              @if (totalPct !== 100) { <i class="pi pi-exclamation-triangle ml-1"></i> }
+            </span>
+          } @else {
+            <span class="pct-badge pct-ok">
+              Cuota base: {{ (config?.default_fixed_fee || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}
+            </span>
+          }
         </div>
         <div class="header-actions">
           <!-- Input oculto para selección de archivo Excel -->
@@ -24,11 +30,11 @@
       <p-table [value]="owners" [loading]="loading" stripedRows responsiveLayout="scroll">
         <ng-template pTemplate="header">
           <tr>
-            <th>Depto.</th>
+            <th>{{ unitLabelShort }}</th>
             <th>Nombre</th>
             <th>Email</th>
             <th>Teléfono</th>
-            <th>% Participación</th>
+            <th>{{ isFixedBilling ? 'Cuota fija' : '% Participación' }}</th>
             <th>Mora</th>
             <th>Estado</th>
             <th style="width:160px">Acciones</th>
@@ -40,7 +46,17 @@
             <td>{{ owner.fullName }}</td>
             <td>{{ owner.email }}</td>
             <td>{{ owner.phone || '—' }}</td>
-            <td>{{ owner.participationPct }}%</td>
+            <td>
+              @if (isFixedBilling) {
+                @if (owner.fixedFeeOverride !== null && owner.fixedFeeOverride !== undefined) {
+                  <strong>{{ owner.fixedFeeOverride | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+                } @else {
+                  <span class="text-color-secondary">{{ (config?.default_fixed_fee || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
+                }
+              } @else {
+                {{ owner.participationPct }}%
+              }
+            </td>
             <td>
               @if (owner.moraAmount > 0) {
                 <span class="mora-badge">${{ owner.moraAmount | number:'1.2-2' }}</span>
@@ -79,7 +95,7 @@
             optionValue="id"
             [filter]="true"
             filterBy="label,apartmentNumber,fullName"
-            placeholder="Buscar por nombre o departamento"
+            [placeholder]="'Buscar por nombre o ' + unitLabel.toLowerCase()"
             styleClass="w-full owner-report-filter"
             [appendTo]="'body'"
           />
@@ -125,7 +141,7 @@
         <ng-template pTemplate="header">
           <tr>
             <th style="width:95px">Fecha</th>
-            <th style="width:90px">Depto.</th>
+            <th style="width:90px">{{ unitLabelShort }}</th>
             <th style="min-width:160px">Propietario</th>
             <th style="min-width:190px">Concepto</th>
             <th style="width:120px">Período</th>
@@ -196,7 +212,7 @@
             </div>
             <p-table [value]="importResult.errors" styleClass="p-datatable-sm mt-2">
               <ng-template pTemplate="header">
-                <tr><th>Fila</th><th>Depto.</th><th>Motivo</th></tr>
+                <tr><th>Fila</th><th>{{ unitLabelShort }}</th><th>Motivo</th></tr>
               </ng-template>
               <ng-template pTemplate="body" let-e>
                 <tr><td>{{ e.row }}</td><td>{{ e.unit }}</td><td>{{ e.reason }}</td></tr>
@@ -215,8 +231,8 @@
       [modal]="true" [style]="{width: '480px'}">
       <form [formGroup]="form" (ngSubmit)="save()">
         <div class="field">
-          <label>N° de Departamento *</label>
-          <input pInputText formControlName="apartmentNumber" class="w-full" placeholder="Ej: 101, A-3" />
+          <label>N° de {{ unitLabel }} *</label>
+          <input pInputText formControlName="apartmentNumber" class="w-full" [placeholder]="unitPlaceholder" />
         </div>
         <div class="field">
           <label>Nombre completo *</label>
@@ -231,10 +247,21 @@
           <input pInputText formControlName="phone" class="w-full" />
         </div>
         <div class="field">
-          <label>% de Participación *</label>
-          <p-inputNumber formControlName="participationPct" [min]="0.01" [max]="100"
+          <label>% de Participación @if (!isFixedBilling) { * }</label>
+          <p-inputNumber formControlName="participationPct" [min]="0" [max]="100"
             [minFractionDigits]="2" [maxFractionDigits]="2" suffix="%" class="w-full" inputStyleClass="w-full" />
         </div>
+        @if (isFixedBilling) {
+          <div class="field">
+            <label>Cuota fija personalizada</label>
+            <p-inputNumber formControlName="fixedFeeOverride" [min]="0"
+              [minFractionDigits]="2" prefix="$" class="w-full" inputStyleClass="w-full" />
+          </div>
+          <div class="field">
+            <label>Notas de cuota fija</label>
+            <input pInputText formControlName="fixedFeeNotes" class="w-full" placeholder="Ej: lote esquinero, local, convenio" />
+          </div>
+        }
         <div class="dialog-footer">
           <button pButton type="button" label="Cancelar" class="p-button-outlined" (click)="showDialog = false"></button>
           <button pButton type="submit" label="Guardar" [loading]="saving" [disabled]="form.invalid"></button>
@@ -245,7 +272,7 @@
     <!-- Mora Adjustment Dialog -->
     <p-dialog [(visible)]="showMoraDialog" header="Ajustar Mora" [modal]="true" [style]="{width: '380px'}">
       @if (moraOwner) {
-        <p><strong>{{ moraOwner.fullName }}</strong> — Depto. {{ moraOwner.apartmentNumber }}</p>
+        <p><strong>{{ moraOwner.fullName }}</strong> — {{ unitDisplay(moraOwner.apartmentNumber) }}</p>
         <p>Mora actual: <strong class="mora-badge">${{ moraOwner.moraAmount | number:'1.2-2' }}</strong></p>
         <div class="field">
           <label>Operación</label>

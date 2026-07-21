@@ -1,6 +1,6 @@
 <p-toast />
 <div class="page">
-  <h2 class="page-title">Configuración del Condominio</h2>
+  <h2 class="page-title">Configuración de {{ form.controls.moduleLabel.value || 'Condominio' }}</h2>
 
   <form [formGroup]="form" (ngSubmit)="save()">
 
@@ -8,7 +8,7 @@
     <p-card header="Información general" styleClass="config-card">
       <div class="config-grid">
         <div class="field">
-          <label>Nombre del condominio *</label>
+          <label>Nombre de {{ (form.controls.moduleLabel.value || 'condominio').toLowerCase() }} *</label>
           <input pInputText formControlName="name" class="w-full" placeholder="Ej: Edificio Las Palmas" />
         </div>
         <div class="field">
@@ -19,11 +19,52 @@
       </div>
     </p-card>
 
+    <!-- Terminología -->
+    <p-card header="Terminología" styleClass="config-card mt-3">
+      <div class="field">
+        <label>Tipo de administración</label>
+        <p-selectButton formControlName="terminologyPreset" [options]="terminologyPresets"
+          optionLabel="label" optionValue="value" (onChange)="applyTerminologyPreset($event.value)" />
+      </div>
+      <div class="config-grid">
+        <div class="field">
+          <label>Nombre del módulo</label>
+          <input pInputText formControlName="moduleLabel" class="w-full" />
+        </div>
+        <div class="field">
+          <label>Etiqueta de unidad</label>
+          <input pInputText formControlName="unitLabel" class="w-full" />
+        </div>
+        <div class="field">
+          <label>Etiqueta corta</label>
+          <input pInputText formControlName="unitLabelShort" class="w-full" />
+        </div>
+        <div class="field">
+          <label>Ejemplo de identificador</label>
+          <input pInputText formControlName="unitPlaceholder" class="w-full" />
+        </div>
+      </div>
+    </p-card>
+
+    <!-- Modo de cobro -->
+    <p-card header="Modo de cobro" styleClass="config-card mt-3">
+      <div class="field">
+        <label>Fórmula para generar alícuotas</label>
+        <p-selectButton formControlName="billingMode" [options]="billingModeOptions" optionLabel="label" optionValue="value" />
+      </div>
+      @if (form.controls.billingMode.value === 'FIXED_FEE') {
+        <div class="field">
+          <label>Cuota base mensual por propiedad</label>
+          <p-inputNumber formControlName="defaultFixedFee" [min]="0" [minFractionDigits]="2" prefix="$" styleClass="w-full" inputStyleClass="w-full" />
+        </div>
+      }
+    </p-card>
+
     <!-- Gastos fijos de respaldo -->
     <p-card header="Gastos fijos (valores de respaldo)" styleClass="config-card mt-3">
       <p class="section-hint">
         Estos montos se usan únicamente cuando no hay un catálogo de gastos configurado.
-        Se recomienda gestionar los gastos desde <strong>Gastos del Condominio</strong>.
+        Se recomienda gestionar los gastos desde <strong>Gastos de {{ form.controls.moduleLabel.value || 'Condominio' }}</strong>.
       </p>
       <div class="config-grid-4">
         <div class="field">
@@ -88,4 +129,3 @@
 </div>
 
 <p-confirmDialog />
-

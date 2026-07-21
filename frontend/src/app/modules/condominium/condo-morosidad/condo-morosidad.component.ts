@@ -11,8 +11,11 @@ import { InputNumberModule } from 'primeng/inputnumber';
 import { InputTextModule } from 'primeng/inputtext';
 import { ToastModule } from 'primeng/toast';
 import { MessageService } from 'primeng/api';
+import { forkJoin, of } from 'rxjs';
+import { catchError } from 'rxjs/operators';
 import { CondominiumService } from '../../../shared/models/condominium.service';
-import { CondoOwner } from '../../../shared/models/models';
+import { CondoConfig, CondoOwner } from '../../../shared/models/models';
+import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
 
 const MONTHS = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 
@@ -30,6 +33,7 @@ export class CondoMorosidadComponent implements OnInit {
   private msg = inject(MessageService);
   private sanitizer = inject(DomSanitizer);
   owners: CondoOwner[] = [];
+  config: CondoConfig | null = null;
   loading = false;
   showDebtPeriods = false;
   showMoraPayment = false;
@@ -44,6 +48,8 @@ export class CondoMorosidadComponent implements OnInit {
   proofPreviewResource: SafeResourceUrl | null = null;
 
   get totalMora() { return this.owners.reduce((s, o) => s + Number(o.moraAmount), 0); }
+  get unitLabelShort() { return terminologyFromConfig(this.config).unitLabelShort; }
+  unitDisplay(value?: string | number | null, short = true) { return unitDisplay(value, this.config, short); }
 
   ngOnInit() {
     this.load();
@@ -51,8 +57,12 @@ export class CondoMorosidadComponent implements OnInit {
 
   load() {
     this.loading = true;
-    this.svc.getMorosidadReport().subscribe({
-      next: (owners) => {
+    forkJoin({
+      owners: this.svc.getMorosidadReport(),
+      config: this.svc.getConfig().pipe(catchError(() => of(null))),
+    }).subscribe({
+      next: ({ owners, config }) => {
+        this.config = config;
         this.owners = [...owners]
           .map(owner => ({
             ...owner,

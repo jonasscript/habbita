@@ -196,10 +196,103 @@ const OWNER_COLS = `
   phone,
   unit_number       AS "apartmentNumber",
   participation_pct::float AS "participationPct",
+  fixed_fee_override::float AS "fixedFeeOverride",
+  fixed_fee_notes    AS "fixedFeeNotes",
   mora_amount::float       AS "moraAmount",
   is_active         AS "isActive",
   created_at        AS "createdAt"
 `;
+
+function effectiveBillingMode(row) {
+  return row?.billing_mode || row?.billingMode || 'EXPENSE_PERCENTAGE';
+}
+
+function terminologyFromConfig(row = {}) {
+  return {
+    module_label: row.module_label || 'Condominio',
+    unit_label: row.unit_label || 'Departamento',
+    unit_label_short: row.unit_label_short || 'Depto.',
+    unit_placeholder: row.unit_placeholder || 'Ej: 101, A-3',
+  };
+}
+
+function fixedFeeSource(owner) {
+  return owner.fixed_fee_override !== null && owner.fixed_fee_override !== undefined
+    ? 'OWNER_OVERRIDE'
+    : 'DEFAULT';
+}
+
+function fixedFeeAmount(owner, defaultFixedFee) {
+  const ownerOverride = owner.fixed_fee_override !== null && owner.fixed_fee_override !== undefined
+    ? parseFloat(owner.fixed_fee_override)
+    : null;
+  return Math.round((ownerOverride ?? defaultFixedFee) * 100) / 100;
+}
+
+async function seedFixedFeesForPeriod(client, { periodId, defaultFixedFee, userId, replaceNonOverrides = false }) {
+  const ownersRes = await client.query(
+    'SELECT id, fixed_fee_override, fixed_fee_notes FROM condo_owners WHERE is_active = TRUE ORDER BY unit_number'
+  );
+  for (const owner of ownersRes.rows) {
+    const amount = fixedFeeAmount(owner, defaultFixedFee);
+    const source = fixedFeeSource(owner);
+    const notes = source === 'OWNER_OVERRIDE' ? owner.fixed_fee_notes : null;
+    await client.query(
+      `INSERT INTO condo_period_fixed_fees
+         (id, period_id, owner_id, amount, source, notes, created_by, updated_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$7)
+       ON CONFLICT (period_id, owner_id) DO UPDATE SET
+         amount = CASE
+           WHEN condo_period_fixed_fees.source = 'PERIOD_OVERRIDE' AND $8 = FALSE
+             THEN condo_period_fixed_fees.amount
+           ELSE EXCLUDED.amount
+         END,
+         source = CASE
+           WHEN condo_period_fixed_fees.source = 'PERIOD_OVERRIDE' AND $8 = FALSE
+             THEN condo_period_fixed_fees.source
+           ELSE EXCLUDED.source
+         END,
+         notes = CASE
+           WHEN condo_period_fixed_fees.source = 'PERIOD_OVERRIDE' AND $8 = FALSE
+             THEN condo_period_fixed_fees.notes
+           ELSE EXCLUDED.notes
+         END,
+         updated_by = EXCLUDED.updated_by`,
+      [newId(), periodId, owner.id, amount, source, notes, userId, replaceNonOverrides]
+    );
+  }
+}
+
+async function getFixedFeesForPeriod(periodId) {
+  const { rows } = await query(
+    `SELECT
+       pff.id,
+       pff.period_id AS "periodId",
+       pff.owner_id AS "ownerId",
+       pff.amount::float AS amount,
+       pff.source,
+       pff.notes,
+       pff.created_at AS "createdAt",
+       pff.updated_at AS "updatedAt",
+       JSON_BUILD_OBJECT(
+         'id', o.id,
+         'fullName', o.name,
+         'apartmentNumber', o.unit_number,
+         'participationPct', o.participation_pct::float,
+         'fixedFeeOverride', o.fixed_fee_override::float,
+         'fixedFeeNotes', o.fixed_fee_notes,
+         'moraAmount', o.mora_amount::float,
+         'email', o.email,
+         'isActive', o.is_active
+       ) AS owner
+     FROM condo_period_fixed_fees pff
+     JOIN condo_owners o ON o.id = pff.owner_id
+     WHERE pff.period_id = $1
+     ORDER BY o.unit_number`,
+    [periodId]
+  );
+  return rows;
+}
 
 const ADMIN_EXPENSE_COLS = `
   ae.id,
@@ -576,16 +669,22 @@ router.put('/config', authorize('ADMIN'), async (req, res) => {
   const data = z.object({
     name:               z.string().optional(),
     adminEmail:         z.string().email().optional(),
-    fixedMaintenance:   z.number().min(0).optional(),
-    fixedSecurity:      z.number().min(0).optional(),
-    fixedCleaning:      z.number().min(0).optional(),
-    fixedOther:         z.number().min(0).optional(),
+    moduleLabel:        z.string().trim().min(2).max(80).optional(),
+    unitLabel:          z.string().trim().min(2).max(80).optional(),
+    unitLabelShort:     z.string().trim().min(1).max(30).optional(),
+    unitPlaceholder:    z.string().trim().min(2).max(120).optional(),
+    fixedMaintenance:   z.coerce.number().min(0).optional(),
+    fixedSecurity:      z.coerce.number().min(0).optional(),
+    fixedCleaning:      z.coerce.number().min(0).optional(),
+    fixedOther:         z.coerce.number().min(0).optional(),
+    billingMode:        z.enum(['EXPENSE_PERCENTAGE','FIXED_FEE']).optional(),
+    defaultFixedFee:    z.coerce.number().min(0).optional(),
     moraEnabled:        z.boolean().optional(),
-    moraRate:           z.number().min(0).max(1).optional(),
-    moraGraceDays:      z.number().int().min(0).optional(),
-    capitalReservePct:  z.number().min(0).optional(),
+    moraRate:           z.coerce.number().min(0).max(1).optional(),
+    moraGraceDays:      z.coerce.number().int().min(0).optional(),
+    capitalReservePct:  z.coerce.number().min(0).optional(),
     capitalReserveType: z.enum(['PERCENTAGE','FIXED']).optional(),
-    badDebtPct:         z.number().min(0).optional(),
+    badDebtPct:         z.coerce.number().min(0).optional(),
     badDebtType:        z.enum(['PERCENTAGE','FIXED']).optional(),
   }).parse(req.body);
 
@@ -594,19 +693,27 @@ router.put('/config', authorize('ADMIN'), async (req, res) => {
   if (!existing.rows[0]) {
     const { rows } = await query(
       `INSERT INTO condo_config
-         (id, name, admin_email, fixed_maintenance, fixed_security, fixed_cleaning, fixed_other,
+         (id, name, admin_email, module_label, unit_label, unit_label_short, unit_placeholder,
+          fixed_maintenance, fixed_security, fixed_cleaning, fixed_other,
+          billing_mode, default_fixed_fee,
           mora_enabled, mora_rate, mora_grace_days,
           capital_reserve_pct, capital_reserve_type, bad_debt_pct, bad_debt_type,
           created_by, updated_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15) RETURNING *`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$21) RETURNING *`,
       [
         newId(),
         data.name || 'Condominio',
         data.adminEmail || null,
+        data.moduleLabel || 'Condominio',
+        data.unitLabel || 'Departamento',
+        data.unitLabelShort || 'Depto.',
+        data.unitPlaceholder || 'Ej: 101, A-3',
         data.fixedMaintenance || 0,
         data.fixedSecurity    || 0,
         data.fixedCleaning    || 0,
         data.fixedOther       || 0,
+        data.billingMode      || 'EXPENSE_PERCENTAGE',
+        data.defaultFixedFee  || 0,
         data.moraEnabled      ?? true,
         data.moraRate         || 0.02,
         data.moraGraceDays    || 5,
@@ -621,26 +728,35 @@ router.put('/config', authorize('ADMIN'), async (req, res) => {
   }
 
   const { rows } = await query(
-    `UPDATE condo_config SET
+      `UPDATE condo_config SET
        name                 = COALESCE($1,  name),
        admin_email          = COALESCE($2,  admin_email),
-       fixed_maintenance    = COALESCE($3,  fixed_maintenance),
-       fixed_security       = COALESCE($4,  fixed_security),
-       fixed_cleaning       = COALESCE($5,  fixed_cleaning),
-       fixed_other          = COALESCE($6,  fixed_other),
-       mora_enabled         = COALESCE($7,  mora_enabled),
-       mora_rate            = COALESCE($8,  mora_rate),
-       mora_grace_days      = COALESCE($9,  mora_grace_days),
-       capital_reserve_pct  = COALESCE($10, capital_reserve_pct),
-       capital_reserve_type = COALESCE($11, capital_reserve_type),
-       bad_debt_pct         = COALESCE($12, bad_debt_pct),
-       bad_debt_type        = COALESCE($13, bad_debt_type),
-       updated_by           = $14
-     WHERE id = $15 RETURNING *`,
+       module_label         = COALESCE($3,  module_label),
+       unit_label           = COALESCE($4,  unit_label),
+       unit_label_short     = COALESCE($5,  unit_label_short),
+       unit_placeholder     = COALESCE($6,  unit_placeholder),
+       fixed_maintenance    = COALESCE($7,  fixed_maintenance),
+       fixed_security       = COALESCE($8,  fixed_security),
+       fixed_cleaning       = COALESCE($9,  fixed_cleaning),
+       fixed_other          = COALESCE($10, fixed_other),
+       billing_mode         = COALESCE($11, billing_mode),
+       default_fixed_fee    = COALESCE($12, default_fixed_fee),
+       mora_enabled         = COALESCE($13, mora_enabled),
+       mora_rate            = COALESCE($14, mora_rate),
+       mora_grace_days      = COALESCE($15, mora_grace_days),
+       capital_reserve_pct  = COALESCE($16, capital_reserve_pct),
+       capital_reserve_type = COALESCE($17, capital_reserve_type),
+       bad_debt_pct         = COALESCE($18, bad_debt_pct),
+       bad_debt_type        = COALESCE($19, bad_debt_type),
+       updated_by           = $20
+     WHERE id = $21 RETURNING *`,
     [
       data.name || null, data.adminEmail || null,
+      data.moduleLabel || null, data.unitLabel || null,
+      data.unitLabelShort || null, data.unitPlaceholder || null,
       data.fixedMaintenance  ?? null, data.fixedSecurity    ?? null,
       data.fixedCleaning     ?? null, data.fixedOther       ?? null,
+      data.billingMode       || null, data.defaultFixedFee  ?? null,
       data.moraEnabled       ?? null, data.moraRate         ?? null,
       data.moraGraceDays     ?? null,
       data.capitalReservePct  ?? null, data.capitalReserveType || null,
@@ -655,9 +771,12 @@ router.put('/config', authorize('ADMIN'), async (req, res) => {
 // ── Propietarios ──────────────────────────────────────────────
 
 // GET /condominium/owners
-router.get('/owners', async (_req, res) => {
+router.get('/owners', async (req, res) => {
+  const activeOnly = String(req.query.activeOnly || '').toLowerCase() === 'true';
   const { rows } = await query(
-    `SELECT ${OWNER_COLS} FROM condo_owners ORDER BY unit_number`
+    `SELECT ${OWNER_COLS} FROM condo_owners
+     ${activeOnly ? 'WHERE is_active = TRUE' : ''}
+     ORDER BY unit_number`
   );
   const totalParticipationPct = Math.round(
     rows.reduce((s, o) => s + (o.participationPct || 0), 0) * 100
@@ -872,14 +991,22 @@ router.post('/owners', authorize('ADMIN'), async (req, res) => {
     email:            z.string().email().optional(),
     phone:            z.string().optional(),
     apartmentNumber:  z.string().min(1),
-    participationPct: z.number().min(0).max(100),
+    participationPct: z.number().min(0).max(100).default(0),
+    fixedFeeOverride: z.number().min(0).nullable().optional(),
+    fixedFeeNotes:    z.string().nullable().optional(),
   }).parse(req.body);
 
   const { rows } = await query(
-    `INSERT INTO condo_owners (id, name, email, phone, unit_number, participation_pct, created_by, updated_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$7)
+    `INSERT INTO condo_owners
+       (id, name, email, phone, unit_number, participation_pct, fixed_fee_override, fixed_fee_notes, created_by, updated_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)
      RETURNING ${OWNER_COLS}`,
-    [newId(), data.fullName, data.email || null, data.phone || null, data.apartmentNumber, data.participationPct, req.user.id]
+    [
+      newId(), data.fullName, data.email || null, data.phone || null,
+      data.apartmentNumber, data.participationPct,
+      data.fixedFeeOverride ?? null, data.fixedFeeNotes || null,
+      req.user.id,
+    ]
   );
   success(res, rows[0], 201);
 });
@@ -911,15 +1038,20 @@ router.post('/owners/import', authorize('ADMIN'), (req, res, next) => {
   for (let i = dataStart; i < allRows.length; i++) {
     const row  = allRows[i];
     const raw0 = row[0], raw1 = row[1], raw2 = row[2];
+    const raw3 = row[3], raw4 = row[4];
 
     // Fila vacía → fin del bloque de datos
     if (raw0 === null && raw1 === null) continue;
 
     const unitNumber = raw0 !== null ? String(raw0).trim() : null;
     const name       = raw1 !== null ? String(raw1).trim() : null;
-    const pct        = raw2 !== null ? parseFloat(raw2) : NaN;
+    const pct        = raw2 !== null ? parseFloat(raw2) : 0;
+    const fixedFee   = raw3 !== null && raw3 !== undefined && raw3 !== ''
+      ? parseFloat(raw3)
+      : null;
+    const fixedNotes = raw4 !== null && raw4 !== undefined ? String(raw4).trim() : null;
 
-    if (!unitNumber || !name || isNaN(pct) || pct <= 0) {
+    if (!unitNumber || !name || isNaN(pct) || pct < 0 || (fixedFee !== null && (isNaN(fixedFee) || fixedFee < 0))) {
       errors.push({ row: i + 1, unit: unitNumber ?? '—', reason: 'Datos incompletos o inválidos' });
       continue;
     }
@@ -932,16 +1064,21 @@ router.post('/owners/import', authorize('ADMIN'), (req, res, next) => {
     if (existing.rows.length) {
       await query(
         `UPDATE condo_owners
-            SET name = $1, participation_pct = $2, updated_by = $3
-          WHERE unit_number = $4`,
-        [name, pct, req.user.id, unitNumber]
+            SET name = $1,
+                participation_pct = $2,
+                fixed_fee_override = $3,
+                fixed_fee_notes = $4,
+                updated_by = $5
+          WHERE unit_number = $6`,
+        [name, pct, fixedFee, fixedNotes, req.user.id, unitNumber]
       );
       updated++;
     } else {
       await query(
-        `INSERT INTO condo_owners (id, name, unit_number, participation_pct, created_by, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $5)`,
-        [newId(), name, unitNumber, pct, req.user.id]
+        `INSERT INTO condo_owners
+           (id, name, unit_number, participation_pct, fixed_fee_override, fixed_fee_notes, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $7)`,
+        [newId(), name, unitNumber, pct, fixedFee, fixedNotes, req.user.id]
       );
       inserted++;
     }
@@ -963,6 +1100,8 @@ const updateOwnerHandler = async (req, res) => {
     phone:            z.string().optional().nullable(),
     apartmentNumber:  z.string().min(1).optional(),
     participationPct: z.number().min(0).max(100).optional(),
+    fixedFeeOverride: z.number().min(0).nullable().optional(),
+    fixedFeeNotes:    z.string().nullable().optional(),
     isActive:         z.boolean().optional(),
   }).parse(req.body);
 
@@ -973,13 +1112,19 @@ const updateOwnerHandler = async (req, res) => {
        phone             = COALESCE($3, phone),
        unit_number       = COALESCE($4, unit_number),
        participation_pct = COALESCE($5, participation_pct),
-       is_active         = COALESCE($6, is_active),
-       updated_by        = $7
-     WHERE id = $8
+       fixed_fee_override = CASE WHEN $6 THEN $7 ELSE fixed_fee_override END,
+       fixed_fee_notes    = CASE WHEN $8 THEN $9 ELSE fixed_fee_notes END,
+       is_active         = COALESCE($10, is_active),
+       updated_by        = $11
+     WHERE id = $12
      RETURNING ${OWNER_COLS}`,
     [
       data.fullName || null, data.email ?? null, data.phone ?? null,
       data.apartmentNumber || null, data.participationPct ?? null,
+      Object.prototype.hasOwnProperty.call(data, 'fixedFeeOverride'),
+      data.fixedFeeOverride ?? null,
+      Object.prototype.hasOwnProperty.call(data, 'fixedFeeNotes'),
+      data.fixedFeeNotes ?? null,
       data.isActive ?? null, req.user.id, req.params.id,
     ]
   );
@@ -1353,11 +1498,17 @@ async function getPeriodSummaryPdfData(periodId) {
        ORDER BY fe.entry_date ASC, fe.created_at ASC`,
       [periodId]
     ),
-    query('SELECT name FROM condo_config LIMIT 1'),
+    query('SELECT name, module_label, unit_label, unit_label_short, unit_placeholder FROM condo_config LIMIT 1'),
   ]);
+  const terminology = terminologyFromConfig(cfgRes.rows[0]);
 
   return {
     condoName: cfgRes.rows[0]?.name || 'Condominio',
+    moduleLabel: terminology.module_label,
+    unitLabel: terminology.unit_label,
+    unitLabelShort: terminology.unit_label_short,
+    unitPlaceholder: terminology.unit_placeholder,
+    terminology,
     period,
     expenseItems: itemsRes.rows,
     provisions: provisionsRes.rows,
@@ -1439,10 +1590,13 @@ async function buildAliquotEmailAttachments(payment, sharedPeriodPdfs = null) {
   const previous = previousMonthOf(payment.year, payment.month);
   const previousBalancePdf = sharedPeriodPdfs?.previousBalancePdf ||
     await buildBalancePdfBuffer(previous);
+  const unitSlug = String(periodSummaryData.unitLabelShort || 'unidad')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'unidad';
 
   return [
     {
-      filename: `resumen-alicuota-depto-${payment.unit_number}-${payment.year}-${String(payment.month).padStart(2, '0')}.pdf`,
+      filename: `resumen-alicuota-${unitSlug}-${payment.unit_number}-${payment.year}-${String(payment.month).padStart(2, '0')}.pdf`,
       content: await generateAliquotEmailSummaryPdf({ ...periodSummaryData, payment, extras, moraDebts }),
       contentType: 'application/pdf',
     },
@@ -1462,7 +1616,10 @@ router.get('/periods', async (_req, res) => {
     `SELECT cep.*,
             COUNT(ap.id)::int     AS total_payments,
             SUM(CASE WHEN ap.status = 'PAID' THEN 1 ELSE 0 END)::int AS paid_count,
-            COALESCE(SUM(ap.paid_amount), 0) AS total_collected
+            COALESCE(SUM(ap.paid_amount), 0) AS total_collected,
+            COALESCE((
+              SELECT SUM(pff.amount) FROM condo_period_fixed_fees pff WHERE pff.period_id = cep.id
+            ), 0)::float AS fixed_fee_total
      FROM condo_expense_periods cep
      LEFT JOIN aliquot_payments ap ON ap.period_id = cep.id
      GROUP BY cep.id
@@ -1536,6 +1693,8 @@ router.get('/periods/:id', async (req, res) => {
          'fullName',       o.name,
          'apartmentNumber',o.unit_number,
          'participationPct', o.participation_pct::float,
+         'fixedFeeOverride', o.fixed_fee_override::float,
+         'fixedFeeNotes', o.fixed_fee_notes,
          'moraAmount',     o.mora_amount::float,
          'email',          o.email
        ) AS owner,
@@ -1572,7 +1731,18 @@ router.get('/periods/:id', async (req, res) => {
     [req.params.id]
   );
 
-  success(res, { ...periodRes.rows[0], payments: paymentsRes.rows, provisions: provisionsRes.rows });
+  const fixedFees = effectiveBillingMode(periodRes.rows[0]) === 'FIXED_FEE'
+    ? await getFixedFeesForPeriod(req.params.id)
+    : [];
+  const fixedFeeTotal = fixedFees.reduce((sum, row) => sum + Number(row.amount || 0), 0);
+
+  success(res, {
+    ...periodRes.rows[0],
+    fixed_fee_total: fixedFeeTotal,
+    payments: paymentsRes.rows,
+    provisions: provisionsRes.rows,
+    fixedFees,
+  });
 });
 
 // POST /condominium/periods
@@ -1592,6 +1762,7 @@ router.post('/periods', authorize('ADMIN'), async (req, res) => {
     variableExpenses: z.number().min(0).default(0),
     variableNotes:    z.string().optional(),
     notes:            z.string().optional(),
+    defaultFixedFee:  z.number().min(0).optional(),
     // Provisiones seleccionadas (IDs del catálogo). Si se omite → todas las activas.
     provisionIds:     z.array(z.string()).optional(),
     // Montos para provisiones VARIABLE (provision_id → amount)
@@ -1600,12 +1771,16 @@ router.post('/periods', authorize('ADMIN'), async (req, res) => {
 
   const configRes = await query('SELECT * FROM condo_config LIMIT 1');
   const cfg = configRes.rows[0];
-  if (!cfg) throw new AppError('Configure el condominio primero', 400);
+  if (!cfg) throw new AppError('Configure la administración primero', 400);
 
   const periodId = newId();
+  const billingMode = effectiveBillingMode(cfg);
+  const defaultFixedFee = data.defaultFixedFee ?? (parseFloat(cfg.default_fixed_fee) || 0);
   let snapshotItems = [];
 
-  if (data.items && data.items.length > 0) {
+  if (billingMode === 'FIXED_FEE') {
+    if (defaultFixedFee <= 0) throw new AppError('Configura una cuota fija mensual mayor a cero', 400);
+  } else if (data.items && data.items.length > 0) {
     // Usar los ítems enviados por la UI (con montos ya decididos por el usuario)
     snapshotItems = data.items.map(i => ({
       expenseItemId: i.expenseItemId ?? null,
@@ -1662,17 +1837,19 @@ router.post('/periods', authorize('ADMIN'), async (req, res) => {
     await client.query('BEGIN');
 
     // Calcular provisiones desde el catálogo (activas y en la selección del usuario)
-    const hasProvisionSelection = Array.isArray(data.provisionIds);
+    const hasProvisionSelection = billingMode !== 'FIXED_FEE' && Array.isArray(data.provisionIds);
     const provFilter = hasProvisionSelection
       ? `AND id = ANY($1)`
       : '';
     const provParams = hasProvisionSelection
       ? [data.provisionIds]
       : [];
-    const provCatalog = await query(
-      `SELECT * FROM provision_catalog WHERE is_active = TRUE ${provFilter} ORDER BY sort_order, created_at`,
-      provParams
-    );
+    const provCatalog = billingMode === 'FIXED_FEE'
+      ? { rows: [] }
+      : await query(
+          `SELECT * FROM provision_catalog WHERE is_active = TRUE ${provFilter} ORDER BY sort_order, created_at`,
+          provParams
+        );
     const nonPercentageProvisionTotal = provCatalog.rows.reduce((sum, p) => {
       const pVal = parseFloat(p.value) || 0;
       if (p.calc_type === 'FIXED') return sum + pVal;
@@ -1708,14 +1885,14 @@ router.post('/periods', authorize('ADMIN'), async (req, res) => {
          (id, month, year, fixed_maintenance, fixed_security, fixed_cleaning, fixed_other,
           variable_expenses, variable_notes, total_expenses,
           capital_reserve, bad_debt_provision, total_provisions, grand_total,
-          notes, created_by, updated_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16) RETURNING *`,
+          billing_mode, default_fixed_fee, notes, created_by, updated_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$18) RETURNING *`,
       [
         periodId, data.month, data.year,
         fixedMaintenance, fixedSecurity, fixedCleaning, fixedOther,
         variableTotal, data.variableNotes || null, totalExpenses,
         capitalReserve, badDebtProvision, totalProvisions, grandTotal,
-        data.notes || null, req.user.id,
+        billingMode, defaultFixedFee, data.notes || null, req.user.id,
       ]
     );
 
@@ -1741,6 +1918,15 @@ router.post('/periods', authorize('ADMIN'), async (req, res) => {
       );
     }
 
+    if (billingMode === 'FIXED_FEE') {
+      await seedFixedFeesForPeriod(client, {
+        periodId,
+        defaultFixedFee,
+        userId: req.user.id,
+        replaceNonOverrides: true,
+      });
+    }
+
     await client.query('COMMIT');
     success(res, rows[0], 201);
   } catch (err) {
@@ -1762,9 +1948,10 @@ router.patch('/periods/:id', authorize('ADMIN'), async (req, res) => {
       category:      z.enum(['MAINTENANCE','SECURITY','CLEANING','UTILITIES','ADMINISTRATION','OTHER']).default('OTHER'),
       expenseType:   z.enum(['FIXED','VARIABLE']).default('FIXED'),
       amount:        z.number().min(0),
-    })).min(1),
+    })).optional().default([]),
     variableNotes:    z.string().optional(),
     notes:            z.string().optional(),
+    defaultFixedFee:  z.number().min(0).optional(),
     provisionIds:     z.array(z.string()).optional(),
     provisionAmounts: z.record(z.string(), z.number().min(0)).optional(),
   }).parse(req.body);
@@ -1776,7 +1963,6 @@ router.patch('/periods/:id', authorize('ADMIN'), async (req, res) => {
     expenseType:   i.expenseType,
     amount:        parseFloat(String(i.amount)) || 0,
   })).filter(i => i.amount > 0);
-  if (!snapshotItems.length) throw new AppError('Agrega al menos un gasto con monto mayor a cero', 400);
 
   const sumCat = (cat) => snapshotItems.filter(i => i.category === cat && i.expenseType === 'FIXED').reduce((s, i) => s + i.amount, 0);
   const fixedMaintenance = sumCat('MAINTENANCE');
@@ -1796,8 +1982,16 @@ router.patch('/periods/:id', authorize('ADMIN'), async (req, res) => {
     const period = periodRes.rows[0];
     if (!period) throw new AppError('Período no encontrado', 404);
     if (period.status !== 'DRAFT') throw new AppError('Solo se pueden editar períodos en borrador', 400);
+    const billingMode = effectiveBillingMode(period);
+    const defaultFixedFee = data.defaultFixedFee ?? (parseFloat(period.default_fixed_fee) || 0);
+    if (billingMode === 'FIXED_FEE' && defaultFixedFee <= 0) {
+      throw new AppError('Configura una cuota fija mensual mayor a cero', 400);
+    }
+    if (billingMode !== 'FIXED_FEE' && !snapshotItems.length) {
+      throw new AppError('Agrega al menos un gasto con monto mayor a cero', 400);
+    }
 
-    const hasProvisionSelection = Array.isArray(data.provisionIds);
+    const hasProvisionSelection = billingMode !== 'FIXED_FEE' && Array.isArray(data.provisionIds);
     const provCatalog = hasProvisionSelection && data.provisionIds.length
       ? await client.query(
           `SELECT * FROM provision_catalog WHERE id = ANY($1) ORDER BY sort_order, created_at`,
@@ -1845,8 +2039,9 @@ router.patch('/periods/:id', authorize('ADMIN'), async (req, res) => {
            bad_debt_provision = $12,
            total_provisions = $13,
            grand_total = $14,
-           notes = $15,
-           updated_by = $16
+           default_fixed_fee = $15,
+           notes = $16,
+           updated_by = $17
        WHERE id = $1
        RETURNING *`,
       [
@@ -1854,7 +2049,7 @@ router.patch('/periods/:id', authorize('ADMIN'), async (req, res) => {
         fixedMaintenance, fixedSecurity, fixedCleaning, fixedOther,
         variableTotal, data.variableNotes || null, totalExpenses,
         totalProvisions, 0, totalProvisions, grandTotal,
-        data.notes || null, req.user.id,
+        defaultFixedFee, data.notes || null, req.user.id,
       ]
     );
 
@@ -1885,6 +2080,14 @@ router.patch('/periods/:id', authorize('ADMIN'), async (req, res) => {
       );
     }
 
+    if (billingMode === 'FIXED_FEE') {
+      await seedFixedFeesForPeriod(client, {
+        periodId: req.params.id,
+        defaultFixedFee,
+        userId: req.user.id,
+      });
+    }
+
     await client.query('COMMIT');
     success(res, rows[0]);
   } catch (err) {
@@ -1908,6 +2111,77 @@ router.get('/periods/:id/expense-items', async (req, res) => {
   success(res, rows);
 });
 
+// GET /condominium/periods/:id/fixed-fees — snapshot de cuotas fijas del período
+router.get('/periods/:id/fixed-fees', async (req, res) => {
+  const periodRes = await query('SELECT * FROM condo_expense_periods WHERE id = $1', [req.params.id]);
+  const period = periodRes.rows[0];
+  if (!period) throw new AppError('Período no encontrado', 404);
+  if (effectiveBillingMode(period) !== 'FIXED_FEE') {
+    throw new AppError('Este período no usa cuota fija', 400);
+  }
+  success(res, await getFixedFeesForPeriod(req.params.id));
+});
+
+// PATCH /condominium/periods/:id/fixed-fees — editar cuotas fijas en borrador
+router.patch('/periods/:id/fixed-fees', authorize('ADMIN'), async (req, res) => {
+  const data = z.object({
+    defaultFixedFee: z.number().min(0).optional(),
+    fees: z.array(z.object({
+      ownerId: z.string().min(1),
+      amount:  z.number().min(0),
+      notes:   z.string().nullable().optional(),
+    })).default([]),
+  }).parse(req.body);
+
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    const periodRes = await client.query('SELECT * FROM condo_expense_periods WHERE id = $1 FOR UPDATE', [req.params.id]);
+    const period = periodRes.rows[0];
+    if (!period) throw new AppError('Período no encontrado', 404);
+    if (effectiveBillingMode(period) !== 'FIXED_FEE') throw new AppError('Este período no usa cuota fija', 400);
+    if (period.status !== 'DRAFT') throw new AppError('Solo se pueden editar cuotas en períodos en borrador', 400);
+
+    const defaultFixedFee = data.defaultFixedFee ?? (parseFloat(period.default_fixed_fee) || 0);
+    if (defaultFixedFee <= 0) throw new AppError('Configura una cuota fija mensual mayor a cero', 400);
+
+    if (data.defaultFixedFee !== undefined) {
+      await client.query(
+        'UPDATE condo_expense_periods SET default_fixed_fee = $1, updated_by = $2 WHERE id = $3',
+        [defaultFixedFee, req.user.id, period.id]
+      );
+    }
+
+    await seedFixedFeesForPeriod(client, {
+      periodId: period.id,
+      defaultFixedFee,
+      userId: req.user.id,
+    });
+
+    for (const fee of data.fees) {
+      await client.query(
+        `INSERT INTO condo_period_fixed_fees
+           (id, period_id, owner_id, amount, source, notes, created_by, updated_by)
+         VALUES ($1,$2,$3,$4,'PERIOD_OVERRIDE',$5,$6,$6)
+         ON CONFLICT (period_id, owner_id) DO UPDATE SET
+           amount = EXCLUDED.amount,
+           source = 'PERIOD_OVERRIDE',
+           notes = EXCLUDED.notes,
+           updated_by = EXCLUDED.updated_by`,
+        [newId(), period.id, fee.ownerId, fee.amount, fee.notes || null, req.user.id]
+      );
+    }
+
+    await client.query('COMMIT');
+    success(res, await getFixedFeesForPeriod(req.params.id));
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
 // POST /condominium/periods/:id/generate — generar alícuotas
 router.post('/periods/:id/generate', authorize('ADMIN'), async (req, res) => {
   const periodRes = await query('SELECT * FROM condo_expense_periods WHERE id = $1', [req.params.id]);
@@ -1915,28 +2189,58 @@ router.post('/periods/:id/generate', authorize('ADMIN'), async (req, res) => {
   if (!period) throw new AppError('Período no encontrado', 404);
   if (period.status !== 'DRAFT') throw new AppError('Solo se pueden generar alícuotas desde un período en borrador', 400);
 
-  const ownersRes = await query('SELECT * FROM condo_owners WHERE is_active = TRUE');
+  const billingMode = effectiveBillingMode(period);
+  const ownersRes = await query('SELECT * FROM condo_owners WHERE is_active = TRUE ORDER BY unit_number');
   const owners = ownersRes.rows;
   if (!owners.length) throw new AppError('No hay propietarios activos', 400);
 
-  // Validar suma 100%
-  const totalPct = owners.reduce((s, o) => s + parseFloat(o.participation_pct), 0);
-  if (Math.abs(totalPct - 100) > 0.01) {
-    throw new AppError(`Suma de porcentajes es ${totalPct.toFixed(4)}% — debe ser 100%`, 400);
+  if (billingMode !== 'FIXED_FEE') {
+    // Validar suma 100% solo para edificios por porcentaje.
+    const totalPct = owners.reduce((s, o) => s + parseFloat(o.participation_pct), 0);
+    if (Math.abs(totalPct - 100) > 0.01) {
+      throw new AppError(`Suma de porcentajes es ${totalPct.toFixed(4)}% — debe ser 100%`, 400);
+    }
   }
 
   const client = await getClient();
   try {
     await client.query('BEGIN');
 
-    for (const owner of owners) {
-      // Usar grand_total si existe (períodos con provisiones), si no total_expenses (retrocompat)
+    let rowsToGenerate;
+    if (billingMode === 'FIXED_FEE') {
+      const defaultFixedFee = parseFloat(period.default_fixed_fee) || 0;
+      if (defaultFixedFee <= 0) throw new AppError('Configura una cuota fija mensual mayor a cero', 400);
+      await seedFixedFeesForPeriod(client, {
+        periodId: period.id,
+        defaultFixedFee,
+        userId: req.user.id,
+      });
+      const fixedFeeRes = await client.query(
+        `SELECT pff.owner_id AS id, pff.amount::float AS aliquot_amount
+         FROM condo_period_fixed_fees pff
+         JOIN condo_owners o ON o.id = pff.owner_id
+         WHERE pff.period_id = $1 AND o.is_active = TRUE
+         ORDER BY o.unit_number`,
+        [period.id]
+      );
+      rowsToGenerate = fixedFeeRes.rows.map(row => ({
+        id: row.id,
+        aliquotAmount: Math.round((parseFloat(row.aliquot_amount) || 0) * 100) / 100,
+      }));
+    } else {
       const base = parseFloat(period.grand_total) > 0
         ? parseFloat(period.grand_total)
         : parseFloat(period.total_expenses);
-      const aliquotAmount = Math.round(
-        base * parseFloat(owner.participation_pct) / 100 * 100
-      ) / 100;
+      rowsToGenerate = owners.map(owner => ({
+        id: owner.id,
+        aliquotAmount: Math.round(
+          base * parseFloat(owner.participation_pct) / 100 * 100
+        ) / 100,
+      }));
+    }
+
+    for (const owner of rowsToGenerate) {
+      const aliquotAmount = owner.aliquotAmount;
 
       await client.query(
         `INSERT INTO aliquot_payments
@@ -1958,7 +2262,7 @@ router.post('/periods/:id/generate', authorize('ADMIN'), async (req, res) => {
     );
 
     await client.query('COMMIT');
-    success(res, null, 200, `Alícuotas generadas para ${owners.length} propietarios`);
+    success(res, null, 200, `Alícuotas generadas para ${rowsToGenerate.length} propietarios`);
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -1982,10 +2286,13 @@ router.post('/periods/:id/send-emails', authorize('ADMIN'), async (req, res) => 
     `SELECT ap.*, o.name AS owner_name, o.email AS owner_email, o.unit_number,
             o.participation_pct, o.mora_amount::float AS owner_mora_amount,
             cep.month, cep.year, cep.total_expenses,
-            cep.total_provisions, cep.grand_total
+            cep.total_provisions, cep.grand_total,
+            cep.billing_mode, cep.default_fixed_fee,
+            cfg.module_label, cfg.unit_label, cfg.unit_label_short, cfg.unit_placeholder
      FROM aliquot_payments ap
      JOIN condo_owners o ON o.id = ap.owner_id
      JOIN condo_expense_periods cep ON cep.id = ap.period_id
+     LEFT JOIN condo_config cfg ON TRUE
      WHERE ap.period_id = $1 AND o.email IS NOT NULL
        AND ap.status IN ('PENDING', 'PARTIAL', 'OVERDUE')`,
     [req.params.id]
@@ -2016,10 +2323,13 @@ router.post('/periods/:id/payments/:paymentId/send-email', authorize('ADMIN'), a
     `SELECT ap.*, o.name AS owner_name, o.email AS owner_email, o.unit_number,
             o.participation_pct, o.mora_amount::float AS owner_mora_amount,
             cep.month, cep.year, cep.total_expenses,
-            cep.total_provisions, cep.grand_total
+            cep.total_provisions, cep.grand_total,
+            cep.billing_mode, cep.default_fixed_fee,
+            cfg.module_label, cfg.unit_label, cfg.unit_label_short, cfg.unit_placeholder
      FROM aliquot_payments ap
      JOIN condo_owners o ON o.id = ap.owner_id
      JOIN condo_expense_periods cep ON cep.id = ap.period_id
+     LEFT JOIN condo_config cfg ON TRUE
      WHERE ap.period_id = $1
        AND ap.id = $2
        AND ap.status IN ('PENDING', 'PARTIAL', 'OVERDUE')`,
@@ -2563,10 +2873,13 @@ router.delete('/payments/:paymentId/proof', authorize('ADMIN'), async (req, res)
 router.get('/payments/:paymentId/pdf', async (req, res) => {
   const { rows } = await query(
     `SELECT ap.*, o.name AS owner_name, o.unit_number, o.email AS owner_email,
-            cep.month, cep.year, cep.total_expenses
+            cep.month, cep.year, cep.total_expenses,
+            cep.billing_mode, cep.default_fixed_fee,
+            cfg.module_label, cfg.unit_label, cfg.unit_label_short, cfg.unit_placeholder
      FROM aliquot_payments ap
      JOIN condo_owners o ON o.id = ap.owner_id
      JOIN condo_expense_periods cep ON cep.id = ap.period_id
+     LEFT JOIN condo_config cfg ON TRUE
      WHERE ap.id = $1`,
     [req.params.paymentId]
   );

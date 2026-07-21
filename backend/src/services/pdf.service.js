@@ -6,6 +6,7 @@ const MONTHS_ES = [
 ];
 
 const fmt = (n) => `$${parseFloat(n || 0).toFixed(2)}`;
+const configuredUnitLabel = (value) => value || 'Unidad';
 const roundMoney = (n) => Math.round((parseFloat(n || 0)) * 100) / 100;
 const actualProvisionSavings = (expectedProvision, totalCollected, totalOperatingExpenses) => {
   const expected = parseFloat(expectedProvision) || 0;
@@ -119,7 +120,7 @@ const generateAliquotPdf = (payment) =>
 
     doc.fontSize(11).fillColor('#1e293b');
     doc.text(`Propietario: ${payment.owner_name}`);
-    doc.text(`Unidad:      ${payment.unit_number}`);
+    doc.text(`${configuredUnitLabel(payment.unit_label)}:      ${payment.unit_number}`);
     doc.moveDown();
 
     doc.moveTo(40, doc.y).lineTo(395, doc.y).stroke('#94a3b8');
@@ -168,6 +169,7 @@ const generateOwnerExtrasPdf = ({ payment, extras = [] }) =>
     const participationPct = parseFloat(payment.participation_pct) || 0;
     const aliquotAmount = parseFloat(payment.aliquot_amount) || 0;
     const totalToPay = aliquotAmount + totalExtras;
+    const isFixedFee = payment.billing_mode === 'FIXED_FEE';
 
     doc.fontSize(16).fillColor('#1e40af').text('RESUMEN MENSUAL DEL PROPIETARIO', { align: 'center' });
     doc.fontSize(11).fillColor('#334155').text(`${monthName} ${payment.year}`, { align: 'center' });
@@ -175,13 +177,18 @@ const generateOwnerExtrasPdf = ({ payment, extras = [] }) =>
 
     doc.fontSize(11).fillColor('#1e293b');
     doc.text(`Propietario: ${payment.owner_name}`);
-    doc.text(`Unidad:      ${payment.unit_number}`);
+    doc.text(`${configuredUnitLabel(payment.unit_label)}:      ${payment.unit_number}`);
     doc.moveDown();
     doc.moveTo(40, doc.y).lineTo(395, doc.y).stroke('#94a3b8');
     doc.moveDown(0.5);
 
-    row(doc, 'Total del mes del período', fmt(periodTotal));
-    row(doc, `Participación del propietario`, `${participationPct.toFixed(4)}%`);
+    if (isFixedFee) {
+      row(doc, 'Modo de cobro', 'Cuota fija');
+      row(doc, 'Cuota base del período', fmt(payment.default_fixed_fee || 0));
+    } else {
+      row(doc, 'Total del mes del período', fmt(periodTotal));
+      row(doc, `Participación del propietario`, `${participationPct.toFixed(4)}%`);
+    }
     row(doc, 'Alícuota del mes', fmt(aliquotAmount));
     doc.moveDown(0.2);
 
@@ -205,7 +212,7 @@ const generateOwnerExtrasPdf = ({ payment, extras = [] }) =>
  * Genera el resumen del período que se crea/genera en condo-periods:
  * gastos fijos, variables, provisiones y total base de alícuotas.
  */
-const generatePeriodSummaryPdf = ({ condoName, period, expenseItems = [], provisions = [] }) =>
+const generatePeriodSummaryPdf = ({ condoName, moduleLabel, period, expenseItems = [], provisions = [] }) =>
   new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 40, size: 'A4' });
     const chunks = [];
@@ -224,19 +231,25 @@ const generatePeriodSummaryPdf = ({ condoName, period, expenseItems = [], provis
     const totalExpenses = parseFloat(period.total_expenses) || fixedTotal + variableTotal;
     const totalProvisions = parseFloat(period.total_provisions) || 0;
     const grandTotal = parseFloat(period.grand_total) > 0 ? parseFloat(period.grand_total) : totalExpenses + totalProvisions;
+    const isFixedFee = period.billing_mode === 'FIXED_FEE';
 
     doc.fontSize(16).fillColor('#1e40af').text('RESUMEN DEL PERÍODO', { align: 'center' });
-    doc.fontSize(11).fillColor('#334155').text(condoName || 'Condominio', { align: 'center' });
+    doc.fontSize(11).fillColor('#334155').text(condoName || moduleLabel || 'Condominio', { align: 'center' });
     doc.fontSize(10).fillColor('#64748b').text(`${monthName} ${period.year}`, { align: 'center' });
     doc.moveDown();
     balanceDivider(doc, '#94a3b8');
 
     balanceHeading(doc, 'RESUMEN DE CÁLCULO');
-    balanceRow(doc, 'Gastos fijos', fmt(fixedTotal));
-    balanceRow(doc, 'Gastos variables', fmt(variableTotal));
-    balanceRow(doc, 'Total gastos del período', fmt(totalExpenses), { bold: true });
-    balanceRow(doc, 'Provisiones', fmt(totalProvisions));
-    balanceRow(doc, 'Total base para alícuotas', fmt(grandTotal), { bold: true, color: '#1e40af' });
+    if (isFixedFee) {
+      balanceRow(doc, 'Modo de cobro', 'Cuota fija');
+      balanceRow(doc, 'Cuota base por propiedad', fmt(period.default_fixed_fee || 0), { bold: true, color: '#1e40af' });
+    } else {
+      balanceRow(doc, 'Gastos fijos', fmt(fixedTotal));
+      balanceRow(doc, 'Gastos variables', fmt(variableTotal));
+      balanceRow(doc, 'Total gastos del período', fmt(totalExpenses), { bold: true });
+      balanceRow(doc, 'Provisiones', fmt(totalProvisions));
+      balanceRow(doc, 'Total base para alícuotas', fmt(grandTotal), { bold: true, color: '#1e40af' });
+    }
 
     if (period.notes || period.variable_notes) {
       doc.moveDown(0.3);
@@ -244,27 +257,29 @@ const generatePeriodSummaryPdf = ({ condoName, period, expenseItems = [], provis
       if (period.variable_notes) balanceRow(doc, 'Notas variables', String(period.variable_notes), { labelColor: '#475569' });
     }
 
-    doc.moveDown(0.5);
-    balanceHeading(doc, 'DETALLE DE GASTOS', '#f8fafc');
-    if (expenseItems.length) {
-      for (const item of expenseItems) {
-        balanceRow(doc, item.name || 'Gasto', fmt(item.amount), {
-          note: item.category || '',
-          labelColor: '#475569',
-        });
+    if (!isFixedFee) {
+      doc.moveDown(0.5);
+      balanceHeading(doc, 'DETALLE DE GASTOS', '#f8fafc');
+      if (expenseItems.length) {
+        for (const item of expenseItems) {
+          balanceRow(doc, item.name || 'Gasto', fmt(item.amount), {
+            note: item.category || '',
+            labelColor: '#475569',
+          });
+        }
+      } else {
+        balanceRow(doc, 'Sin gastos registrados', fmt(0), { labelColor: '#64748b' });
       }
-    } else {
-      balanceRow(doc, 'Sin gastos registrados', fmt(0), { labelColor: '#64748b' });
-    }
 
-    doc.moveDown(0.5);
-    balanceHeading(doc, 'PROVISIONES', '#f8fafc');
-    if (provisions.length) {
-      for (const provision of provisions) {
-        balanceRow(doc, provision.name || 'Provisión', fmt(provision.amount), { labelColor: '#475569' });
+      doc.moveDown(0.5);
+      balanceHeading(doc, 'PROVISIONES', '#f8fafc');
+      if (provisions.length) {
+        for (const provision of provisions) {
+          balanceRow(doc, provision.name || 'Provisión', fmt(provision.amount), { labelColor: '#475569' });
+        }
+      } else {
+        balanceRow(doc, 'Sin provisiones aplicadas', fmt(0), { labelColor: '#64748b' });
       }
-    } else {
-      balanceRow(doc, 'Sin provisiones aplicadas', fmt(0), { labelColor: '#64748b' });
     }
 
     doc.fontSize(8).fillColor('#94a3b8')
@@ -279,7 +294,10 @@ const generatePeriodSummaryPdf = ({ condoName, period, expenseItems = [], provis
  * 2) resumen de mora, solo si existe;
  * 3) resumen del período usado para calcular las alícuotas.
  */
-const generateAliquotEmailSummaryPdf = ({ condoName, payment, extras = [], period, expenseItems = [], provisions = [], moraDebts = [] }) =>
+const generateAliquotEmailSummaryPdf = ({
+  condoName, moduleLabel, unitLabel, payment, extras = [], period,
+  expenseItems = [], provisions = [], moraDebts = [],
+}) =>
   new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 40, size: 'A4' });
     const chunks = [];
@@ -295,22 +313,28 @@ const generateAliquotEmailSummaryPdf = ({ condoName, payment, extras = [], perio
       : parseFloat(payment.total_expenses) || 0;
     const participationPct = parseFloat(payment.participation_pct) || 0;
     const aliquotAmount = parseFloat(payment.aliquot_amount) || 0;
+    const isFixedFee = payment.billing_mode === 'FIXED_FEE';
     const moraAmount = Math.max(0, parseFloat(payment.owner_mora_amount ?? payment.mora_at_billing ?? 0) || 0);
     const moraDebtsTotal = moraDebts.reduce((sum, debt) => sum + (parseFloat(debt.pending_amount ?? debt.pendingAmount) || 0), 0);
     const moraTotal = Math.max(moraAmount, moraDebtsTotal);
     const totalToPay = aliquotAmount + totalExtras;
 
     doc.fontSize(16).fillColor('#1e40af').text('RESUMEN MENSUAL DEL PROPIETARIO', { align: 'center' });
-    doc.fontSize(11).fillColor('#334155').text(condoName || 'Condominio', { align: 'center' });
+    doc.fontSize(11).fillColor('#334155').text(condoName || moduleLabel || 'Condominio', { align: 'center' });
     doc.fontSize(10).fillColor('#64748b').text(`${monthName} ${payment.year}`, { align: 'center' });
     doc.moveDown();
     balanceDivider(doc, '#94a3b8');
 
     balanceHeading(doc, 'PROPIETARIO');
     balanceRow(doc, 'Propietario', payment.owner_name || 'Propietario');
-    balanceRow(doc, 'Unidad', payment.unit_number || '—');
-    balanceRow(doc, 'Total del mes del período', fmt(periodTotal));
-    balanceRow(doc, 'Participación del propietario', `${participationPct.toFixed(4)}%`);
+    balanceRow(doc, configuredUnitLabel(payment.unit_label || unitLabel), payment.unit_number || '—');
+    if (isFixedFee) {
+      balanceRow(doc, 'Modo de cobro', 'Cuota fija');
+      balanceRow(doc, 'Cuota base del período', fmt(payment.default_fixed_fee || 0));
+    } else {
+      balanceRow(doc, 'Total del mes del período', fmt(periodTotal));
+      balanceRow(doc, 'Participación del propietario', `${participationPct.toFixed(4)}%`);
+    }
     balanceRow(doc, 'Alícuota del mes', fmt(aliquotAmount));
 
     doc.moveDown(0.4);
@@ -329,11 +353,11 @@ const generateAliquotEmailSummaryPdf = ({ condoName, payment, extras = [], perio
     doc.fontSize(8).fillColor('#94a3b8')
       .text(`Generado el ${new Date().toLocaleDateString('es-EC')}`, 40, 760, { align: 'right' });
 
-    doc.addPage();
+    if (!isFixedFee || moraTotal > 0) doc.addPage();
 
     if (moraTotal > 0) {
       doc.fontSize(16).fillColor('#dc2626').text('RESUMEN DE MORA PENDIENTE', { align: 'center' });
-      doc.fontSize(11).fillColor('#334155').text(condoName || 'Condominio', { align: 'center' });
+      doc.fontSize(11).fillColor('#334155').text(condoName || moduleLabel || 'Condominio', { align: 'center' });
       doc.fontSize(10).fillColor('#64748b').text(payment.owner_name || 'Propietario', { align: 'center' });
       doc.moveDown();
       balanceDivider(doc, '#fca5a5');
@@ -364,7 +388,12 @@ const generateAliquotEmailSummaryPdf = ({ condoName, payment, extras = [], perio
       doc.fontSize(8).fillColor('#94a3b8')
         .text(`Generado el ${new Date().toLocaleDateString('es-EC')}`, 40, 760, { align: 'right' });
 
-      doc.addPage();
+      if (!isFixedFee) doc.addPage();
+    }
+
+    if (isFixedFee) {
+      doc.end();
+      return;
     }
 
     const periodMonthName = MONTHS_ES[period.month];
@@ -379,7 +408,7 @@ const generateAliquotEmailSummaryPdf = ({ condoName, payment, extras = [], perio
     const grandTotal = parseFloat(period.grand_total) > 0 ? parseFloat(period.grand_total) : totalExpenses + totalProvisions;
 
     doc.fontSize(16).fillColor('#1e40af').text('RESUMEN DEL PERÍODO', { align: 'center' });
-    doc.fontSize(11).fillColor('#334155').text(condoName || 'Condominio', { align: 'center' });
+    doc.fontSize(11).fillColor('#334155').text(condoName || moduleLabel || 'Condominio', { align: 'center' });
     doc.fontSize(10).fillColor('#64748b').text(`${periodMonthName} ${period.year}`, { align: 'center' });
     doc.moveDown();
     balanceDivider(doc, '#94a3b8');

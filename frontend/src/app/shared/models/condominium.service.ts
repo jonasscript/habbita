@@ -6,7 +6,7 @@ import {
   CondoAdminExpenseCategory, CondoAdminExpenseType, CondoAdminPaymentMethod,
   CondoConfig, CondoExpenseItem, CondoExpenseItemsResponse,
   CondoExpensePeriod, CondoFundEntry, CondoFundSummary, CondoOwner, CondoOwnerPaymentHistoryReport, CondoPeriodExpenseItem,
-  MovementImportResult, OcrScanResult, PaymentExtra, ProvisionCatalogItem,
+  CondoPeriodFixedFee, MovementImportResult, OcrScanResult, PaymentExtra, ProvisionCatalogItem,
 } from '../models/models';
 
 @Injectable({ providedIn: 'root' })
@@ -96,12 +96,18 @@ export class CondominiumService extends ApiService {
     variableExpenses?: number;
     variableNotes?: string;
     notes?: string;
+    defaultFixedFee?: number;
     provisionIds?: string[];
     provisionAmounts?: Record<string, number>;
   }): Observable<CondoExpensePeriod> {
     return this.post('/condominium/periods', data);
   }
   updatePeriod(id: string, data: any): Observable<CondoExpensePeriod> { return this.patch(`/condominium/periods/${id}`, data); }
+  getPeriodFixedFees(id: string): Observable<CondoPeriodFixedFee[]> { return this.get(`/condominium/periods/${id}/fixed-fees`); }
+  updatePeriodFixedFees(id: string, data: {
+    defaultFixedFee?: number;
+    fees?: { ownerId: string; amount: number; notes?: string | null }[];
+  }): Observable<CondoPeriodFixedFee[]> { return this.patch(`/condominium/periods/${id}/fixed-fees`, data); }
   generateAliquots(id: string): Observable<CondoExpensePeriod> { return this.post(`/condominium/periods/${id}/generate`, {}); }
   sendAliquotEmails(id: string): Observable<{ sent: number; total: number; skippedWithoutEmail: number }> {
     return this.post(`/condominium/periods/${id}/send-emails`, {});

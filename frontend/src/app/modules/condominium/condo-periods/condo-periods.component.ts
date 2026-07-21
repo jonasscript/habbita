@@ -7,6 +7,7 @@ import { TableModule } from 'primeng/table';
 import { ButtonModule } from 'primeng/button';
 import { DialogModule } from 'primeng/dialog';
 import { InputTextModule } from 'primeng/inputtext';
+import { InputNumberModule } from 'primeng/inputnumber';
 import { DropdownModule } from 'primeng/dropdown';
 import { SelectButtonModule } from 'primeng/selectbutton';
 import { CheckboxModule } from 'primeng/checkbox';
@@ -18,7 +19,8 @@ import { DividerModule } from 'primeng/divider';
 import { MessageService, ConfirmationService } from 'primeng/api';
 import { ConfirmDialogModule } from 'primeng/confirmdialog';
 import { CondominiumService } from '../../../shared/models/condominium.service';
-import { AliquotPayment, CondoExpensePeriod, ExpenseCategory, ExpenseType, OcrOwnerMatch, OcrScanResult, ProvisionCatalogItem } from '../../../shared/models/models';
+import { AliquotPayment, CondoBillingMode, CondoConfig, CondoExpensePeriod, CondoFixedFeeSource, CondoOwner, ExpenseCategory, ExpenseType, OcrOwnerMatch, OcrScanResult, ProvisionCatalogItem } from '../../../shared/models/models';
+import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
 
 interface PeriodLineItem {
   expenseItemId: string | null;
@@ -29,6 +31,15 @@ interface PeriodLineItem {
   selected: boolean;
   isRecurring: boolean;
   isAdHoc: boolean;
+}
+
+interface FixedFeeDraftRow {
+  ownerId: string;
+  apartmentNumber: string;
+  fullName: string;
+  amount: number;
+  source: CondoFixedFeeSource;
+  notes?: string | null;
 }
 
 type BulkReceiptStatus = 'queued' | 'scanning' | 'ready' | 'error' | 'confirming' | 'confirmed';
@@ -57,7 +68,7 @@ type TagSeverity = 'success' | 'info' | 'secondary' | 'contrast' | 'warning' | '
   imports: [
     CommonModule, FormsModule, RouterModule,
     TableModule, ButtonModule, DialogModule, ConfirmDialogModule,
-    InputTextModule, DropdownModule,
+    InputTextModule, InputNumberModule, DropdownModule,
     SelectButtonModule, CheckboxModule, TagModule,
     ToastModule, TooltipModule, SkeletonModule, DividerModule,
   ],
@@ -72,6 +83,7 @@ export class CondoPeriodsComponent implements OnInit {
   private router  = inject(Router);
 
   periods: CondoExpensePeriod[] = [];
+  config: CondoConfig | null = null;
   loading   = false;
   saving    = false;
   deleting  = false;
@@ -94,6 +106,8 @@ export class CondoPeriodsComponent implements OnInit {
   adHocItems: PeriodLineItem[] = [];
   loadingItems = false;
   periodNotes  = '';
+  defaultFixedFee = 0;
+  fixedFeeRows: FixedFeeDraftRow[] = [];
 
   // Provision selection (from catalog, toggled per-period)
   provisionCatalog: ProvisionCatalogItem[] = [];
@@ -134,6 +148,36 @@ export class CondoPeriodsComponent implements OnInit {
     { label: 'Variable', value: 'VARIABLE' as ExpenseType },
   ];
 
+  get billingMode(): CondoBillingMode {
+    return this.config?.billing_mode || 'EXPENSE_PERCENTAGE';
+  }
+
+  get isFixedBilling(): boolean {
+    return this.billingMode === 'FIXED_FEE';
+  }
+
+  get isDialogFixedBilling(): boolean {
+    return this.editingPeriod
+      ? this.editingPeriod.billing_mode === 'FIXED_FEE'
+      : this.isFixedBilling;
+  }
+
+  get fixedFeeTotal(): number {
+    return this.fixedFeeRows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
+  }
+
+  get unitLabel(): string {
+    return terminologyFromConfig(this.config).unitLabel;
+  }
+
+  get unitLabelShort(): string {
+    return terminologyFromConfig(this.config).unitLabelShort;
+  }
+
+  unitDisplay(value?: string | number | null, short = true): string {
+    return unitDisplay(value, this.config, short);
+  }
+
   // ── Computed totals ───────────────────────────────────────
   get fixedTotal(): number {
     return [...this.lineItems, ...this.adHocItems]
@@ -151,8 +195,15 @@ export class CondoPeriodsComponent implements OnInit {
 
   load() {
     this.loading = true;
-    this.svc.getPeriods().subscribe({
-      next:  (p) => { this.periods = p; this.loading = false; },
+    forkJoin({
+      config: this.svc.getConfig(),
+      periods: this.svc.getPeriods(),
+    }).subscribe({
+      next:  ({ config, periods }) => {
+        this.config = config;
+        this.periods = periods;
+        this.loading = false;
+      },
       error: () => this.loading = false,
     });
   }
@@ -164,6 +215,8 @@ export class CondoPeriodsComponent implements OnInit {
     this.adHocItems    = [];
     this.lineItems     = [];
     this.periodNotes   = '';
+    this.defaultFixedFee = Number(this.config?.default_fixed_fee || 0);
+    this.fixedFeeRows = [];
     this.loadingItems  = true;
     this.showDialog    = true;
 
@@ -171,8 +224,19 @@ export class CondoPeriodsComponent implements OnInit {
       items:     this.svc.getExpenseItems(),
       config:    this.svc.getConfig(),
       catalog:   this.svc.getProvisionCatalog(),
+      owners:    this.svc.getOwners(true),
     }).subscribe({
-      next: ({ items, config, catalog }) => {
+      next: ({ items, config, catalog, owners }) => {
+        this.config = config;
+        this.defaultFixedFee = Number(config.default_fixed_fee || 0);
+        if (config.billing_mode === 'FIXED_FEE') {
+          this.provisionCatalog = [];
+          this.provisionItems = [];
+          this.lineItems = [];
+          this.fixedFeeRows = this.fixedRowsFromOwners(owners.owners, this.defaultFixedFee);
+          this.loadingItems = false;
+          return;
+        }
         this.provisionCatalog = catalog;
         this.provisionItems   = catalog.map(p => ({
           ...p,
@@ -210,16 +274,55 @@ export class CondoPeriodsComponent implements OnInit {
     this.adHocItems    = [];
     this.lineItems     = [];
     this.periodNotes   = period.notes || '';
+    this.defaultFixedFee = Number(period.default_fixed_fee || this.config?.default_fixed_fee || 0);
+    this.fixedFeeRows = [];
     this.loadingItems  = true;
     this.showDialog    = true;
+
+    if (period.billing_mode === 'FIXED_FEE') {
+      forkJoin({
+        period: this.svc.getPeriod(period.id),
+        fixedFees: this.svc.getPeriodFixedFees(period.id),
+        config: this.svc.getConfig(),
+      }).subscribe({
+        next: ({ period: fullPeriod, fixedFees, config }) => {
+          this.config = config;
+          this.editingPeriod = fullPeriod;
+          this.selectedMonth = fullPeriod.month;
+          this.selectedYear = fullPeriod.year;
+          this.periodNotes = fullPeriod.notes || '';
+          this.defaultFixedFee = Number(fullPeriod.default_fixed_fee || 0);
+          this.lineItems = [];
+          this.adHocItems = [];
+          this.provisionItems = [];
+          this.fixedFeeRows = fixedFees.map(row => ({
+            ownerId: row.ownerId,
+            apartmentNumber: row.owner?.apartmentNumber || '',
+            fullName: row.owner?.fullName || '',
+            amount: Number(row.amount || 0),
+            source: row.source,
+            notes: row.notes,
+          }));
+          this.loadingItems = false;
+        },
+        error: err => {
+          this.loadingItems = false;
+          this.showDialog = false;
+          this.msg.add({ severity: 'error', summary: 'No se pudo cargar el período', detail: err.error?.message || 'Intenta nuevamente.' });
+        },
+      });
+      return;
+    }
 
     forkJoin({
       period:       this.svc.getPeriod(period.id),
       periodItems:  this.svc.getPeriodExpenseItems(period.id),
       items:        this.svc.getExpenseItems(),
       catalog:      this.svc.getProvisionCatalog(),
+      config:       this.svc.getConfig(),
     }).subscribe({
-      next: ({ period: fullPeriod, periodItems, items, catalog }) => {
+      next: ({ period: fullPeriod, periodItems, items, catalog, config }) => {
+        this.config = config;
         this.editingPeriod = fullPeriod;
         this.selectedMonth = fullPeriod.month;
         this.selectedYear  = fullPeriod.year;
@@ -314,6 +417,15 @@ export class CondoPeriodsComponent implements OnInit {
   removeAdHoc(i: number) { this.adHocItems.splice(i, 1); }
 
   private periodPayload() {
+    if (this.isDialogFixedBilling) {
+      return {
+        month: this.selectedMonth,
+        year: this.selectedYear,
+        defaultFixedFee: Number(this.defaultFixedFee || 0),
+        notes: this.periodNotes || undefined,
+      };
+    }
+
     const items = [
       ...this.lineItems.filter(i => i.selected),
       ...this.adHocItems.filter(i => Number(i.amount || 0) > 0 && i.name.trim()),
@@ -341,6 +453,19 @@ export class CondoPeriodsComponent implements OnInit {
     };
   }
 
+  private fixedFeePayload() {
+    return {
+      defaultFixedFee: Number(this.defaultFixedFee || 0),
+      fees: this.fixedFeeRows
+        .filter(row => row.source === 'PERIOD_OVERRIDE')
+        .map(row => ({
+          ownerId: row.ownerId,
+          amount: Number(row.amount || 0),
+          notes: row.notes || null,
+        })),
+    };
+  }
+
   savePeriod() {
     if (this.editingPeriod) {
       this.updatePeriod();
@@ -349,38 +474,66 @@ export class CondoPeriodsComponent implements OnInit {
     }
   }
 
-  create() {
-    if (this.grandTotal === 0) return;
+  async create() {
+    if ((this.isFixedBilling && this.defaultFixedFee <= 0) || (!this.isFixedBilling && this.grandTotal === 0)) return;
     this.saving = true;
-    this.svc.createPeriod(this.periodPayload()).subscribe({
-      next: () => {
+    try {
+      const period = await firstValueFrom(this.svc.createPeriod(this.periodPayload()));
+      if (this.isFixedBilling && this.fixedFeeRows.some(row => row.source === 'PERIOD_OVERRIDE')) {
+        await firstValueFrom(this.svc.updatePeriodFixedFees(period.id, this.fixedFeePayload()));
+      }
         this.msg.add({ severity: 'success', summary: 'Período creado' });
         this.showDialog = false; this.saving = false; this.load();
-      },
-      error: (err) => {
-        this.msg.add({ severity: 'error', summary: 'Error', detail: err.error?.message });
-        this.saving = false;
-      },
-    });
+    } catch (err: any) {
+      this.msg.add({ severity: 'error', summary: 'Error', detail: err.error?.message });
+      this.saving = false;
+    }
   }
 
-  updatePeriod() {
-    if (!this.editingPeriod || this.grandTotal === 0) return;
+  async updatePeriod() {
+    if (!this.editingPeriod) return;
+    const editingFixed = this.editingPeriod.billing_mode === 'FIXED_FEE';
+    if ((editingFixed && this.defaultFixedFee <= 0) || (!editingFixed && this.grandTotal === 0)) return;
     this.saving = true;
     const periodName = `${this.monthName(this.selectedMonth)} ${this.selectedYear}`;
-    this.svc.updatePeriod(this.editingPeriod.id, this.periodPayload()).subscribe({
-      next: () => {
+    try {
+      await firstValueFrom(this.svc.updatePeriod(this.editingPeriod.id, this.periodPayload()));
+      if (editingFixed) {
+        await firstValueFrom(this.svc.updatePeriodFixedFees(this.editingPeriod.id, this.fixedFeePayload()));
+      }
         this.msg.add({ severity: 'success', summary: 'Período actualizado', detail: periodName });
         this.showDialog = false;
         this.saving = false;
         this.editingPeriod = null;
         this.load();
-      },
-      error: (err) => {
-        this.msg.add({ severity: 'error', summary: 'Error', detail: err.error?.message });
-        this.saving = false;
-      },
-    });
+    } catch (err: any) {
+      this.msg.add({ severity: 'error', summary: 'Error', detail: err.error?.message });
+      this.saving = false;
+    }
+  }
+
+  fixedRowsFromOwners(owners: CondoOwner[], defaultFixedFee: number): FixedFeeDraftRow[] {
+    return owners
+      .filter(owner => owner.isActive)
+      .sort((first, second) => String(first.apartmentNumber || '').localeCompare(String(second.apartmentNumber || ''), 'es', { numeric: true, sensitivity: 'base' }))
+      .map(owner => ({
+        ownerId: owner.id,
+        apartmentNumber: owner.apartmentNumber,
+        fullName: owner.fullName,
+        amount: owner.fixedFeeOverride ?? defaultFixedFee,
+        source: owner.fixedFeeOverride !== null && owner.fixedFeeOverride !== undefined ? 'OWNER_OVERRIDE' : 'DEFAULT',
+        notes: owner.fixedFeeNotes || null,
+      }));
+  }
+
+  onDefaultFixedFeeChanged() {
+    for (const row of this.fixedFeeRows) {
+      if (row.source === 'DEFAULT') row.amount = Number(this.defaultFixedFee || 0);
+    }
+  }
+
+  markFixedFeeOverride(row: FixedFeeDraftRow) {
+    row.source = 'PERIOD_OVERRIDE';
   }
 
   // ── Helpers ───────────────────────────────────────────────
@@ -405,6 +558,7 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   effectiveTotal(p: any): number {
+    if (p.billing_mode === 'FIXED_FEE') return parseFloat(p.fixed_fee_total) || 0;
     return parseFloat(p.grand_total) > 0 ? parseFloat(p.grand_total) : parseFloat(p.total_expenses) || 0;
   }
 
@@ -562,9 +716,9 @@ export class CondoPeriodsComponent implements OnInit {
     const periodName = `${this.monthName(targetPeriod.month)} ${targetPeriod.year}`;
     this.confirm.confirm({
       header: 'Confirmar pago detectado',
-      message: `Se registrará $${receipt.amount!.toFixed(2)} en la alícuota de ${periodName}, departamento ${match.owner.apartmentNumber}, con fecha ${receipt.paymentDate}. Verifica que corresponde a este mes antes de continuar.`,
+      message: `Se registrará $${receipt.amount!.toFixed(2)} en la alícuota de ${periodName}, ${this.unitDisplay(match.owner.apartmentNumber, false)}, con fecha ${receipt.paymentDate}. Verifica que corresponde a este mes antes de continuar.`,
       icon: 'pi pi-exclamation-triangle',
-      acceptLabel: `Confirmar depto. ${match.owner.apartmentNumber}`,
+      acceptLabel: `Confirmar ${this.unitDisplay(match.owner.apartmentNumber)}`,
       rejectLabel: 'Cancelar',
       accept: () => this.persistReceipt(receipt),
     });
@@ -583,7 +737,7 @@ export class CondoPeriodsComponent implements OnInit {
       next: () => {
         receipt.status = 'confirmed';
         this.load();
-        this.msg.add({ severity: 'success', summary: 'Pago registrado', detail: `Departamento ${match.owner.apartmentNumber}` });
+        this.msg.add({ severity: 'success', summary: 'Pago registrado', detail: this.unitDisplay(match.owner.apartmentNumber, false) });
       },
       error: err => {
         receipt.status = 'ready';

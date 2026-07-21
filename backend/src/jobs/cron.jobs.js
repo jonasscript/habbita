@@ -52,10 +52,12 @@ const startCronJobs = () => {
     try {
       const { rows } = await query(
         `SELECT ap.*, o.name AS owner_name, o.email AS owner_email, o.unit_number,
-                cep.month, cep.year
+                cep.month, cep.year,
+                cfg.module_label, cfg.unit_label, cfg.unit_label_short, cfg.unit_placeholder
          FROM aliquot_payments ap
          JOIN condo_owners o ON o.id = ap.owner_id
          JOIN condo_expense_periods cep ON cep.id = ap.period_id
+         LEFT JOIN condo_config cfg ON TRUE
          WHERE ap.status IN ('PENDING', 'PARTIAL', 'OVERDUE')
            AND o.email IS NOT NULL`
       );

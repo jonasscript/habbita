@@ -15,7 +15,7 @@
       <p-table [value]="owners" [loading]="loading" stripedRows>
         <ng-template pTemplate="header">
           <tr>
-            <th>Depto.</th>
+            <th>{{ unitLabelShort }}</th>
             <th>Propietario</th>
             <th>Email</th>
             <th>% Participación</th>
@@ -57,7 +57,7 @@
         [style]="{ width: '780px', maxWidth: '96vw' }" [draggable]="false">
         @if (selectedOwner) {
           <div class="debt-dialog-owner">
-            <strong>Depto. {{ selectedOwner.apartmentNumber }}</strong>
+            <strong>{{ unitDisplay(selectedOwner.apartmentNumber) }}</strong>
             <span>{{ selectedOwner.fullName }}</span>
             <span class="mora-badge">Mora acumulada: ${{ selectedOwner.moraAmount | number:'1.2-2' }}</span>
           </div>
@@ -121,7 +121,7 @@
         [style]="{ width: '460px', maxWidth: '96vw' }" [draggable]="false">
         @if (selectedOwner) {
           <div class="mora-payment-summary">
-            <strong>Depto. {{ selectedOwner.apartmentNumber }} — {{ selectedOwner.fullName }}</strong>
+            <strong>{{ unitDisplay(selectedOwner.apartmentNumber) }} — {{ selectedOwner.fullName }}</strong>
             <span>Mora actual: <b>${{ selectedOwner.moraAmount | number:'1.2-2' }}</b></span>
           </div>
           <div class="mora-payment-field">

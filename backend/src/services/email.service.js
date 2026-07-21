@@ -175,6 +175,7 @@ const sendAliquotEmail = async (payment, attachments = []) => {
   const moraAmount = Math.max(0, parseFloat(payment.owner_mora_amount ?? payment.mora_at_billing ?? 0) || 0);
   const periodTotal = (parseFloat(payment.aliquot_amount) + extrasTotal).toFixed(2);
   const monthName = MONTHS_ES[payment.month];
+  const unitLabel = payment.unit_label || 'Unidad';
 
   await sendMail({
     from:    fromAddress('HABBITA'),
@@ -183,7 +184,7 @@ const sendAliquotEmail = async (payment, attachments = []) => {
     html: `
       <div style="font-family:Arial,sans-serif;max-width:600px;margin:auto">
         <h2 style="color:#1e40af">Notificación de Cobro</h2>
-        <p>Estimado/a <strong>${payment.owner_name}</strong> (Unidad <strong>${payment.unit_number}</strong>),</p>
+        <p>Estimado/a <strong>${payment.owner_name}</strong> (${unitLabel} <strong>${payment.unit_number}</strong>),</p>
         <p>Le informamos que su alícuota correspondiente al mes de <strong>${monthName} ${payment.year}</strong> está disponible:</p>
         <table style="width:100%;border-collapse:collapse;margin:16px 0">
           <tr style="background:#f1f5f9">

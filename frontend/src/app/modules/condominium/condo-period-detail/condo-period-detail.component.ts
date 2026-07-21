@@ -20,7 +20,8 @@ import { DropdownModule } from 'primeng/dropdown';
 import { MenuModule } from 'primeng/menu';
 import { MessageService, ConfirmationService, MenuItem } from 'primeng/api';
 import { CondominiumService } from '../../../shared/models/condominium.service';
-import { AliquotPayment, AliquotPaymentRecord, CondoExpensePeriod, CondoPeriodExpenseItem, OcrOwnerMatch, OcrScanResult, PaymentExtra, PaymentStatus } from '../../../shared/models/models';
+import { AliquotPayment, AliquotPaymentRecord, CondoConfig, CondoExpensePeriod, CondoFixedFeeSource, CondoPeriodExpenseItem, OcrOwnerMatch, OcrScanResult, PaymentExtra, PaymentStatus } from '../../../shared/models/models';
+import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
 
 const MONTHS = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 const EXPENSE_CATEGORY_LABELS: Record<string, string> = {
@@ -62,6 +63,7 @@ interface AliquotPreviewRow {
   fullName: string;
   participationPct: number;
   amount: number;
+  source?: CondoFixedFeeSource;
 }
 
 @Component({
@@ -86,6 +88,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   private sanitizer = inject(DomSanitizer);
 
   period: CondoExpensePeriod | null = null;
+  config: CondoConfig | null = null;
   expenseItems: CondoPeriodExpenseItem[] = [];
   loading = false; generating = false; sending = false; closing = false;
   saving = false; uploadingProof = false; deletingProof = false;
@@ -201,7 +204,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
 
   get canConfirmAliquotPreview(): boolean {
     return this.aliquotPreviewRows.length > 0 &&
-      !this.hasInvalidAliquotPreviewParticipation &&
+      (this.isFixedFeePeriod || !this.hasInvalidAliquotPreviewParticipation) &&
       !this.generating;
   }
 
@@ -211,6 +214,22 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
 
   get canManagePeriodPayments(): boolean {
     return !!this.period?.payments?.length && this.period.status !== 'CLOSED';
+  }
+
+  get isFixedFeePeriod(): boolean {
+    return this.period?.billing_mode === 'FIXED_FEE';
+  }
+
+  get unitLabel(): string {
+    return terminologyFromConfig(this.config).unitLabel;
+  }
+
+  get unitLabelShort(): string {
+    return terminologyFromConfig(this.config).unitLabelShort;
+  }
+
+  unitDisplay(value?: string | number | null, short = true): string {
+    return unitDisplay(value, this.config, short);
   }
 
   get headerActionItems(): MenuItem[] {
@@ -290,8 +309,10 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     forkJoin({
       period:       this.svc.getPeriod(id),
       expenseItems: this.svc.getPeriodExpenseItems(id),
+      config:       this.svc.getConfig(),
     }).subscribe({
-      next: ({ period, expenseItems }) => {
+      next: ({ period, expenseItems, config }) => {
+        this.config = config;
         this.period = {
           ...period,
           payments: [...(period.payments || [])].sort((first, second) =>
@@ -315,9 +336,35 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     this.showAliquotPreview = true;
     this.showAliquotPreviewDetails = false;
     this.aliquotPreviewRows = [];
-    this.aliquotPreviewBase = Number(this.period.grand_total || 0) > 0
-      ? Number(this.period.grand_total)
-      : Number(this.period.total_expenses || 0);
+    this.aliquotPreviewBase = this.isFixedFeePeriod
+      ? Number(this.period.default_fixed_fee || 0)
+      : Number(this.period.grand_total || 0) > 0
+        ? Number(this.period.grand_total)
+        : Number(this.period.total_expenses || 0);
+
+    if (this.isFixedFeePeriod) {
+      this.svc.getPeriodFixedFees(this.period.id).subscribe({
+        next: fixedFees => {
+          this.aliquotPreviewParticipation = 0;
+          this.aliquotPreviewRows = fixedFees
+            .filter(row => row.owner?.isActive !== false)
+            .map(row => ({
+              ownerId: row.ownerId,
+              apartmentNumber: row.owner?.apartmentNumber || '',
+              fullName: row.owner?.fullName || '',
+              participationPct: Number(row.owner?.participationPct || 0),
+              amount: Number(row.amount || 0),
+              source: row.source,
+            }));
+          this.loadingAliquotPreview = false;
+        },
+        error: err => {
+          this.loadingAliquotPreview = false;
+          this.msg.add({ severity: 'error', summary: 'No se pudo previsualizar', detail: err.error?.message || 'Intenta nuevamente.' });
+        },
+      });
+      return;
+    }
 
     this.svc.getOwners(true).subscribe({
       next: ({ owners }) => {
@@ -364,6 +411,15 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     });
   }
 
+  fixedFeeSourceLabel(source?: CondoFixedFeeSource): string {
+    const labels: Record<CondoFixedFeeSource, string> = {
+      DEFAULT: 'Base',
+      OWNER_OVERRIDE: 'Excepción',
+      PERIOD_OVERRIDE: 'Ajuste del mes',
+    };
+    return source ? labels[source] : 'Base';
+  }
+
   sendEmails() {
     if (!this.period) return;
     this.sending = true;
@@ -396,7 +452,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
         this.msg.add({
           severity: 'success',
           summary: 'Correo enviado',
-          detail: `Depto. ${r.unitNumber} — ${r.ownerEmail}`,
+          detail: `${this.unitDisplay(r.unitNumber)} — ${r.ownerEmail}`,
         });
         this.sendingPaymentId = null;
       },
@@ -836,9 +892,9 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     if (!targetPeriod || !match || !this.canConfirmReceipt(receipt)) return;
     this.confirm.confirm({
       header: 'Confirmar pago detectado',
-      message: `Se registrará $${receipt.amount!.toFixed(2)} en la alícuota de ${MONTHS[targetPeriod.month - 1]} ${targetPeriod.year}, departamento ${match.owner.apartmentNumber}, con fecha ${receipt.paymentDate}. Verifica que corresponde a este mes antes de continuar.`,
+      message: `Se registrará $${receipt.amount!.toFixed(2)} en la alícuota de ${MONTHS[targetPeriod.month - 1]} ${targetPeriod.year}, ${this.unitDisplay(match.owner.apartmentNumber, false)}, con fecha ${receipt.paymentDate}. Verifica que corresponde a este mes antes de continuar.`,
       icon: 'pi pi-exclamation-triangle',
-      acceptLabel: `Confirmar depto. ${match.owner.apartmentNumber}`,
+      acceptLabel: `Confirmar ${this.unitDisplay(match.owner.apartmentNumber)}`,
       rejectLabel: 'Cancelar',
       accept: () => this.persistReceipt(receipt),
     });
@@ -860,7 +916,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
       next: () => {
         receipt.status = 'confirmed';
         this.loadPeriod(this.period!.id);
-        this.msg.add({ severity: 'success', summary: 'Pago registrado', detail: `Departamento ${match.owner.apartmentNumber}` });
+        this.msg.add({ severity: 'success', summary: 'Pago registrado', detail: this.unitDisplay(match.owner.apartmentNumber, false) });
       },
       error: err => {
         receipt.status = 'ready';
@@ -1140,7 +1196,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     this.svc.downloadPaymentPdf(payment.id).subscribe(blob => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = url; a.download = `alicuota-depto${payment.owner?.apartmentNumber}.pdf`;
+      a.href = url; a.download = `alicuota-${this.unitLabelShort.toLowerCase().replace(/[^a-z0-9]+/gi, '-')}${payment.owner?.apartmentNumber}.pdf`;
       a.click(); URL.revokeObjectURL(url);
     });
   }

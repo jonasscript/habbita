@@ -496,10 +496,17 @@ CREATE TABLE IF NOT EXISTS condo_config (
   id                VARCHAR(36)   NOT NULL PRIMARY KEY,
   name              VARCHAR(200)  NOT NULL DEFAULT 'Condominio',
   admin_email       VARCHAR(255),
+  module_label      VARCHAR(80)   NOT NULL DEFAULT 'Condominio',
+  unit_label        VARCHAR(80)   NOT NULL DEFAULT 'Departamento',
+  unit_label_short  VARCHAR(30)   NOT NULL DEFAULT 'Depto.',
+  unit_placeholder  VARCHAR(120)  NOT NULL DEFAULT 'Ej: 101, A-3',
   fixed_maintenance NUMERIC(10,2) NOT NULL DEFAULT 0,
   fixed_security    NUMERIC(10,2) NOT NULL DEFAULT 0,
   fixed_cleaning    NUMERIC(10,2) NOT NULL DEFAULT 0,
   fixed_other       NUMERIC(10,2) NOT NULL DEFAULT 0,
+  billing_mode           VARCHAR(30)   NOT NULL DEFAULT 'EXPENSE_PERCENTAGE'
+                           CHECK (billing_mode IN ('EXPENSE_PERCENTAGE','FIXED_FEE')),
+  default_fixed_fee      NUMERIC(10,2) NOT NULL DEFAULT 0,
   mora_enabled           BOOLEAN       NOT NULL DEFAULT TRUE,
   mora_rate              NUMERIC(5,4)  NOT NULL DEFAULT 0.02,  -- porcentaje mensual (ej: 0.02 = 2%)
   mora_grace_days        SMALLINT      NOT NULL DEFAULT 5,
@@ -514,6 +521,16 @@ CREATE TABLE IF NOT EXISTS condo_config (
   created_at             TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
   updated_at             TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
+
+DO $$ BEGIN
+  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS module_label VARCHAR(80) NOT NULL DEFAULT 'Condominio';
+  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS unit_label VARCHAR(80) NOT NULL DEFAULT 'Departamento';
+  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS unit_label_short VARCHAR(30) NOT NULL DEFAULT 'Depto.';
+  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS unit_placeholder VARCHAR(120) NOT NULL DEFAULT 'Ej: 101, A-3';
+  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS billing_mode VARCHAR(30) NOT NULL DEFAULT 'EXPENSE_PERCENTAGE'
+    CHECK (billing_mode IN ('EXPENSE_PERCENTAGE','FIXED_FEE'));
+  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS default_fixed_fee NUMERIC(10,2) NOT NULL DEFAULT 0;
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 DO $$ BEGIN
   CREATE TRIGGER trg_condo_config_updated_at
@@ -531,6 +548,8 @@ CREATE TABLE IF NOT EXISTS condo_owners (
   phone             VARCHAR(30),
   unit_number       VARCHAR(20)   NOT NULL UNIQUE,
   participation_pct NUMERIC(6,4)  NOT NULL DEFAULT 0,   -- ej: 10.5000 = 10.5%
+  fixed_fee_override NUMERIC(10,2),
+  fixed_fee_notes    TEXT,
   mora_amount       NUMERIC(10,2) NOT NULL DEFAULT 0,
   is_active         BOOLEAN       NOT NULL DEFAULT TRUE,
   created_by        VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
@@ -538,6 +557,11 @@ CREATE TABLE IF NOT EXISTS condo_owners (
   created_at        TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
   updated_at        TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
+
+DO $$ BEGIN
+  ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS fixed_fee_override NUMERIC(10,2);
+  ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS fixed_fee_notes TEXT;
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 DO $$ BEGIN
   CREATE TRIGGER trg_condo_owners_updated_at
@@ -563,6 +587,9 @@ CREATE TABLE IF NOT EXISTS condo_expense_periods (
   bad_debt_provision NUMERIC(10,2) NOT NULL DEFAULT 0,    -- snapshot: provisión incobrables del período
   total_provisions   NUMERIC(10,2) NOT NULL DEFAULT 0,    -- capital_reserve + bad_debt_provision
   grand_total        NUMERIC(10,2) NOT NULL DEFAULT 0,    -- total_expenses + total_provisions
+  billing_mode       VARCHAR(30)   NOT NULL DEFAULT 'EXPENSE_PERCENTAGE'
+                       CHECK (billing_mode IN ('EXPENSE_PERCENTAGE','FIXED_FEE')),
+  default_fixed_fee  NUMERIC(10,2) NOT NULL DEFAULT 0,
   status             period_status NOT NULL DEFAULT 'DRAFT',
   notes             TEXT,
   generated_at      TIMESTAMPTZ,
@@ -575,8 +602,43 @@ CREATE TABLE IF NOT EXISTS condo_expense_periods (
 );
 
 DO $$ BEGIN
+  ALTER TABLE condo_expense_periods ADD COLUMN IF NOT EXISTS billing_mode VARCHAR(30) NOT NULL DEFAULT 'EXPENSE_PERCENTAGE'
+    CHECK (billing_mode IN ('EXPENSE_PERCENTAGE','FIXED_FEE'));
+  ALTER TABLE condo_expense_periods ADD COLUMN IF NOT EXISTS default_fixed_fee NUMERIC(10,2) NOT NULL DEFAULT 0;
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+DO $$ BEGIN
   CREATE TRIGGER trg_condo_expense_periods_updated_at
     BEFORE UPDATE ON condo_expense_periods FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+-- ============================================================
+-- CONDOMINIO — SNAPSHOT DE CUOTAS FIJAS POR PERÍODO
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS condo_period_fixed_fees (
+  id          VARCHAR(36)   NOT NULL PRIMARY KEY,
+  period_id   VARCHAR(36)   NOT NULL REFERENCES condo_expense_periods(id) ON DELETE CASCADE,
+  owner_id    VARCHAR(36)   NOT NULL REFERENCES condo_owners(id) ON DELETE CASCADE,
+  amount      NUMERIC(10,2) NOT NULL CHECK (amount >= 0),
+  source      VARCHAR(20)   NOT NULL DEFAULT 'DEFAULT'
+                CHECK (source IN ('DEFAULT','OWNER_OVERRIDE','PERIOD_OVERRIDE')),
+  notes       TEXT,
+  created_by  VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
+  updated_by  VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
+  created_at  TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+  UNIQUE (period_id, owner_id)
+);
+
+DO $$ BEGIN
+  CREATE INDEX IF NOT EXISTS idx_condo_period_fixed_fees_period ON condo_period_fixed_fees(period_id);
+  CREATE INDEX IF NOT EXISTS idx_condo_period_fixed_fees_owner ON condo_period_fixed_fees(owner_id);
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+DO $$ BEGIN
+  CREATE TRIGGER trg_condo_period_fixed_fees_updated_at
+    BEFORE UPDATE ON condo_period_fixed_fees FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 -- ============================================================

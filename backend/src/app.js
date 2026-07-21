@@ -18,6 +18,7 @@ const announcementRoutes = require('./modules/announcements/announcement.routes'
 const condominiumRoutes  = require('./modules/condominium/condominium.routes');
 const laborObligationsRoutes = require('./modules/labor-obligations/labor-obligations-global.routes');
 const obligationCatalogRoutes = require('./modules/labor-obligations/obligation-catalog.routes');
+const rbacRoutes         = require('./modules/security/rbac.routes');
 
 const { errorMiddleware } = require('./middleware/error.middleware');
 
@@ -57,6 +58,7 @@ const registerApiRoutes = (base) => {
   app.use(`${base}/condominium`,   condominiumRoutes);
   app.use(`${base}/labor-obligations`, laborObligationsRoutes);
   app.use(`${base}/obligation-catalog`, obligationCatalogRoutes);
+  app.use(`${base}`,               rbacRoutes);
 };
 
 registerApiRoutes('/api/v1');

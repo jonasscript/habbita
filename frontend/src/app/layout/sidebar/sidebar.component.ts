@@ -3,10 +3,12 @@ import { CommonModule } from '@angular/common';
 import { Router, RouterModule } from '@angular/router';
 import { AuthService } from '../../core/services/auth.service';
 import { CondominiumService } from '../../shared/models/condominium.service';
+import { SecurityService } from '../../shared/models/security.service';
+import { AppMenuOption } from '../../shared/models/models';
 
 interface NavItem {
   label: string; icon: string; route: string;
-  roles?: string[]; separator?: boolean;
+  separator?: boolean;
   exact?: boolean;
   children?: NavItem[];
 }
@@ -87,34 +89,23 @@ export class SidebarComponent implements OnInit {
   auth   = inject(AuthService);
   router = inject(Router);
   private condoSvc = inject(CondominiumService);
+  private security = inject(SecurityService);
 
   private expanded = new Set<string>();
   moduleLabel = 'Condominio';
+  menuItems: NavItem[] = [];
 
-  private readonly ALL_ITEMS: (NavItem & { exact?: boolean })[] = [
-    // { label: 'Dashboard', icon: 'pi-home', route: '/dashboard' },
-    // { label: 'Empleados', icon: 'pi-users', route: '/employees' },
-    { label: '', icon: '', route: '', separator: true },
-    // { label: 'Nómina',                icon: 'pi-money-bill', route: '/payroll',           roles: ['ADMIN', 'HR'] },
-    // { label: 'Obligaciones Laborales', icon: 'pi-briefcase',  route: '/labor-obligations', roles: ['ADMIN', 'HR'] },
-    // { label: 'Vacaciones',            icon: 'pi-sun',        route: '/vacations' },
-    { label: 'Turnos de guardias',    icon: 'pi-calendar',   route: '/shifts' },
-    { label: '', icon: '', route: '', separator: true },
-    // { label: 'Comunicados', icon: 'pi-megaphone', route: '/announcements', roles: ['ADMIN', 'HR'] },
-    { label: '', icon: '', route: '', separator: true },
+  private readonly fallbackItems: NavItem[] = [
+    { label: 'Dashboard', icon: 'pi-home', route: '/dashboard' },
+    { label: 'Turnos de guardias', icon: 'pi-calendar', route: '/shifts' },
     {
-      label: this.moduleLabel, icon: 'pi-building', route: '/condominium', roles: ['ADMIN', 'HR'],
+      label: this.moduleLabel, icon: 'pi-building', route: '/condominium',
       children: [
-        { label: 'Inicio',          icon: 'pi-home',              route: '/condominium',             exact: true },
-        { label: 'Propietarios',    icon: 'pi-users',             route: '/condominium/owners' },
-        { label: 'Períodos',        icon: 'pi-calendar',          route: '/condominium/periods' },
-        // { label: 'Gastos de periodo',          icon: 'pi-list-check',        route: '/condominium/expenses' },
-        { label: 'Gastos Admin.',    icon: 'pi-receipt',           route: '/condominium/admin-expenses' },
-        // { label: 'Fondos Reserva',  icon: 'pi-wallet',            route: '/condominium/funds' },
-        // { label: 'Provisiones',     icon: 'pi-shield',            route: '/condominium/provisions' },
-        { label: 'Morosidad',       icon: 'pi-exclamation-circle',route: '/condominium/morosidad' },
-        { label: 'Reportes',        icon: 'pi-chart-bar',         route: '/condominium/reports' },
-        // { label: 'Configuración',   icon: 'pi-cog',               route: '/condominium/config' },
+        { label: 'Inicio', icon: 'pi-home', route: '/condominium', exact: true },
+        { label: 'Propietarios', icon: 'pi-users', route: '/condominium/owners' },
+        { label: 'Períodos', icon: 'pi-calendar', route: '/condominium/periods' },
+        { label: 'Morosidad', icon: 'pi-exclamation-circle', route: '/condominium/morosidad' },
+        { label: 'Reportes', icon: 'pi-chart-bar', route: '/condominium/reports' },
       ],
     },
   ];
@@ -124,23 +115,52 @@ export class SidebarComponent implements OnInit {
       next: cfg => this.moduleLabel = cfg?.module_label || 'Condominio',
       error: () => this.moduleLabel = 'Condominio',
     });
+    this.loadMenu();
+  }
 
+  private loadMenu() {
+    this.security.getMyMenu().subscribe({
+      next: res => {
+        this.menuItems = this.toNavItems(res.data || []);
+        this.expandActiveParents();
+      },
+      error: () => {
+        this.menuItems = this.fallbackItems;
+        this.expandActiveParents();
+      },
+    });
+  }
+
+  private expandActiveParents() {
     // Auto-expand parent if a child route is currently active
-    for (const item of this.ALL_ITEMS) {
+    for (const item of this.menuItems) {
       if (item.children?.some(c => this.router.url.startsWith(c.route))) {
         this.expanded.add(item.route);
       }
     }
   }
 
+  private toNavItems(items: AppMenuOption[]): NavItem[] {
+    return items
+      .filter(item => item.is_active && item.is_navigation)
+      .map(item => {
+        const children = this.toNavItems(item.children || []);
+        return {
+          label: item.path === '/condominium' ? this.moduleLabel : item.label,
+          icon: item.icon || 'pi-circle',
+          route: item.path || '',
+          exact: item.path === '/condominium' || item.path === '/dashboard',
+          children: children.length ? children : undefined,
+        };
+      })
+      .filter(item => item.route || item.children?.length);
+  }
+
   get visibleItems(): NavItem[] {
-    return this.ALL_ITEMS.map(item =>
+    const items = this.menuItems.length ? this.menuItems : this.fallbackItems;
+    return items.map(item =>
       item.route === '/condominium' ? { ...item, label: this.moduleLabel } : item
-    ).filter(item => {
-      if (item.separator) return true;
-      if (!item.roles) return true;
-      return this.auth.hasRole(...(item.roles as any));
-    });
+    );
   }
 
   toggleMenu(item: NavItem) {

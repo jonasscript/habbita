@@ -1,0 +1,65 @@
+<p-toast />
+<section>
+  <header class="header">
+    <div>
+      <h1>Opciones de menú</h1>
+      <p>Catálogo de rutas disponibles para asignar a roles.</p>
+    </div>
+    <button pButton icon="pi pi-plus" label="Nueva opción" (click)="openNew()"></button>
+  </header>
+
+  <p-table [value]="menus" [loading]="loading" responsiveLayout="scroll" styleClass="p-datatable-sm">
+    <ng-template pTemplate="header">
+      <tr>
+        <th>Nombre</th>
+        <th>Etiqueta</th>
+        <th>Ruta</th>
+        <th>Icono</th>
+        <th>Padre</th>
+        <th>Orden</th>
+        <th>Sidebar</th>
+        <th>Estado</th>
+        <th></th>
+      </tr>
+    </ng-template>
+    <ng-template pTemplate="body" let-menu>
+      <tr>
+        <td><code>{{ menu.name }}</code></td>
+        <td>{{ menu.label }}</td>
+        <td>{{ menu.path }}</td>
+        <td><i [class]="'pi ' + (menu.icon || 'pi-circle')"></i> {{ menu.icon }}</td>
+        <td>{{ parentLabel(menu.parent_id) }}</td>
+        <td>{{ menu.sort_order }}</td>
+        <td><p-tag [severity]="menu.is_navigation ? 'info' : 'secondary'" [value]="menu.is_navigation ? 'Sí' : 'No'" /></td>
+        <td><p-tag [severity]="menu.is_active ? 'success' : 'danger'" [value]="menu.is_active ? 'Activo' : 'Inactivo'" /></td>
+        <td class="actions">
+          <button pButton icon="pi pi-pencil" text rounded (click)="openEdit(menu)"></button>
+          <button pButton icon="pi pi-ban" text rounded severity="danger" (click)="deleteMenu(menu)"></button>
+        </td>
+      </tr>
+    </ng-template>
+  </p-table>
+</section>
+
+<p-dialog [(visible)]="showDialog" [header]="editing ? 'Editar opción' : 'Nueva opción'" [modal]="true" [style]="{width:'520px'}">
+  <div class="form">
+    <label>Nombre interno</label>
+    <input pInputText [(ngModel)]="form.name" placeholder="condominium_reports" />
+    <label>Etiqueta</label>
+    <input pInputText [(ngModel)]="form.label" />
+    <label>Ruta</label>
+    <input pInputText [(ngModel)]="form.path" placeholder="/condominium/reports" />
+    <label>Icono PrimeIcons</label>
+    <input pInputText [(ngModel)]="form.icon" placeholder="pi-chart-bar" />
+    <label>Padre</label>
+    <p-dropdown [options]="parentOptions" optionLabel="label" optionValue="id" [(ngModel)]="form.parentId" placeholder="Sin padre" [showClear]="true" appendTo="body" />
+    <label>Orden</label>
+    <p-inputNumber [(ngModel)]="form.sortOrder" [min]="0" />
+    <label class="check"><p-checkbox [(ngModel)]="form.isNavigation" [binary]="true" /> Mostrar en sidebar</label>
+    <label class="check"><p-checkbox [(ngModel)]="form.isActive" [binary]="true" /> Activo</label>
+  </div>
+  <ng-template pTemplate="footer">
+    <button pButton label="Cancelar" text (click)="showDialog=false"></button>
+    <button pButton label="Guardar" icon="pi pi-save" (click)="save()"></button>
+  </ng-template>
+</p-dialog>

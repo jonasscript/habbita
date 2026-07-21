@@ -1,0 +1,39 @@
+<p-toast />
+<section class="page">
+  <header class="header">
+    <div>
+      <h1>Permisos por rol</h1>
+      <p>Define acciones disponibles para cada rol.</p>
+    </div>
+    <button pButton icon="pi pi-save" label="Guardar cambios" (click)="save()" [disabled]="!selectedRole || selectedRole.code === 'ADMIN' || saving"></button>
+  </header>
+
+  <div class="layout">
+    <aside class="roles">
+      <button class="role" *ngFor="let role of roles" [class.active]="selectedRole?.id === role.id" (click)="selectRole(role)">
+        <span>{{ role.name }}</span>
+        <small>{{ role.permission_count || 0 }} permisos</small>
+      </button>
+    </aside>
+
+    <main class="permissions" *ngIf="selectedRole; else empty">
+      <div class="notice" *ngIf="selectedRole.code === 'ADMIN'">
+        ADMIN tiene acceso total automáticamente.
+      </div>
+      <section class="group" *ngFor="let group of groupedKeys">
+        <header>
+          <h2>{{ group }}</h2>
+          <button pButton text size="small" label="Alternar grupo" (click)="toggleGroup(group)" [disabled]="selectedRole.code === 'ADMIN'"></button>
+        </header>
+        <label class="permission" *ngFor="let permission of grouped[group]">
+          <p-checkbox [binary]="true" [ngModel]="isSelected(permission.id)" (ngModelChange)="toggle(permission.id)" [disabled]="selectedRole.code === 'ADMIN'" />
+          <span>
+            <strong>{{ permission.action_name }}</strong>
+            <code>{{ permission.key }}</code>
+          </span>
+        </label>
+      </section>
+    </main>
+    <ng-template #empty><main class="empty">Selecciona un rol para configurar sus permisos.</main></ng-template>
+  </div>
+</section>

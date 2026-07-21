@@ -20,3 +20,13 @@ export const roleGuard = (...roles: UserRole[]): CanActivateFn => {
     return false;
   };
 };
+
+export const permissionGuard = (permission: string): CanActivateFn => {
+  return () => {
+    const auth = inject(AuthService);
+    const router = inject(Router);
+    if (auth.hasPermission(permission)) return true;
+    router.navigate(['/dashboard']);
+    return false;
+  };
+};

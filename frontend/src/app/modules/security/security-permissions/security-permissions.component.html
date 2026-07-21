@@ -1,0 +1,97 @@
+<p-toast />
+<section class="page">
+  <header class="header">
+    <div>
+      <h1>Permisos</h1>
+      <p>Catálogo de permisos por módulo y acción.</p>
+    </div>
+    <div class="header-actions">
+      <button pButton icon="pi pi-box" label="Componente" outlined (click)="openComponent()"></button>
+      <button pButton icon="pi pi-bolt" label="Acción" outlined (click)="openAction()"></button>
+      <button pButton icon="pi pi-plus" label="Permiso" (click)="openNew()"></button>
+    </div>
+  </header>
+
+  <p-table [value]="permissions" [loading]="loading" responsiveLayout="scroll" styleClass="p-datatable-sm" [globalFilterFields]="['key','name','component_name','action_name']">
+    <ng-template pTemplate="header">
+      <tr>
+        <th>Clave</th>
+        <th>Componente</th>
+        <th>Acción</th>
+        <th>Nombre</th>
+        <th>Roles</th>
+        <th>Estado</th>
+        <th style="width:8rem"></th>
+      </tr>
+    </ng-template>
+    <ng-template pTemplate="body" let-permission>
+      <tr>
+        <td><code>{{ permission.key }}</code></td>
+        <td>{{ permission.component_name }}</td>
+        <td>{{ permission.action_name }}</td>
+        <td>
+          <strong>{{ permission.name }}</strong>
+          <div class="muted">{{ permission.description }}</div>
+        </td>
+        <td>{{ permission.assigned_roles?.length || 0 }}</td>
+        <td>
+          <p-tag [severity]="permission.is_active ? 'success' : 'danger'" [value]="permission.is_active ? 'Activo' : 'Inactivo'" />
+        </td>
+        <td class="actions">
+          <button pButton icon="pi pi-pencil" text rounded (click)="openEdit(permission)"></button>
+          <button pButton icon="pi pi-ban" text rounded severity="danger" (click)="deletePermission(permission)"></button>
+        </td>
+      </tr>
+    </ng-template>
+  </p-table>
+</section>
+
+<p-dialog [(visible)]="showDialog" [header]="editing ? 'Editar permiso' : 'Nuevo permiso'" [modal]="true" [style]="{width:'520px'}">
+  <div class="form">
+    <label>Componente</label>
+    <p-dropdown [options]="components" optionLabel="name" optionValue="id" [(ngModel)]="form.componentId" placeholder="Seleccionar" appendTo="body" />
+    <label>Acción</label>
+    <p-dropdown [options]="actions" optionLabel="name" optionValue="id" [(ngModel)]="form.actionId" placeholder="Seleccionar" appendTo="body" />
+    <label>Clave personalizada</label>
+    <input pInputText [(ngModel)]="form.key" placeholder="Se genera como componente.accion si se deja vacío" />
+    <label>Nombre</label>
+    <input pInputText [(ngModel)]="form.name" />
+    <label>Descripción</label>
+    <input pInputText [(ngModel)]="form.description" />
+    <label class="check"><p-checkbox [(ngModel)]="form.isActive" [binary]="true" /> Activo</label>
+  </div>
+  <ng-template pTemplate="footer">
+    <button pButton label="Cancelar" text (click)="showDialog=false"></button>
+    <button pButton label="Guardar" icon="pi pi-save" (click)="save()"></button>
+  </ng-template>
+</p-dialog>
+
+<p-dialog [(visible)]="showComponentDialog" header="Nuevo componente" [modal]="true" [style]="{width:'420px'}">
+  <div class="form">
+    <label>Código</label>
+    <input pInputText [(ngModel)]="catalog.code" placeholder="condo_custom" />
+    <label>Nombre</label>
+    <input pInputText [(ngModel)]="catalog.name" />
+    <label>Descripción</label>
+    <input pInputText [(ngModel)]="catalog.description" />
+  </div>
+  <ng-template pTemplate="footer">
+    <button pButton label="Cancelar" text (click)="showComponentDialog=false"></button>
+    <button pButton label="Crear" icon="pi pi-check" (click)="saveComponent()"></button>
+  </ng-template>
+</p-dialog>
+
+<p-dialog [(visible)]="showActionDialog" header="Nueva acción" [modal]="true" [style]="{width:'420px'}">
+  <div class="form">
+    <label>Código</label>
+    <input pInputText [(ngModel)]="catalog.code" placeholder="approve" />
+    <label>Nombre</label>
+    <input pInputText [(ngModel)]="catalog.name" />
+    <label>Descripción</label>
+    <input pInputText [(ngModel)]="catalog.description" />
+  </div>
+  <ng-template pTemplate="footer">
+    <button pButton label="Cancelar" text (click)="showActionDialog=false"></button>
+    <button pButton label="Crear" icon="pi pi-check" (click)="saveAction()"></button>
+  </ng-template>
+</p-dialog>

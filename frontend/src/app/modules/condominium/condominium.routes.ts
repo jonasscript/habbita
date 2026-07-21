@@ -1,48 +1,60 @@
 import { Routes } from '@angular/router';
+import { permissionGuard } from '../../core/guards/auth.guard';
 
 export const CONDOMINIUM_ROUTES: Routes = [
   {
     path: '',
+    canActivate: [permissionGuard('condo_dashboard.view')],
     loadComponent: () => import('./condo-dashboard/condo-dashboard.component').then(m => m.CondoDashboardComponent),
   },
   {
     path: 'owners',
+    canActivate: [permissionGuard('condo_owners.view')],
     loadComponent: () => import('./condo-owners/condo-owners.component').then(m => m.CondoOwnersComponent),
   },
   {
     path: 'expenses',
+    canActivate: [permissionGuard('condo_expenses.view')],
     loadComponent: () => import('./condo-expenses/condo-expenses.component').then(m => m.CondoExpensesComponent),
   },
   {
     path: 'admin-expenses',
+    canActivate: [permissionGuard('condo_admin_expenses.view')],
     loadComponent: () => import('./condo-admin-expenses/condo-admin-expenses.component').then(m => m.CondoAdminExpensesComponent),
   },
   {
     path: 'periods',
+    canActivate: [permissionGuard('condo_periods.view')],
     loadComponent: () => import('./condo-periods/condo-periods.component').then(m => m.CondoPeriodsComponent),
   },
   {
     path: 'periods/:id',
+    canActivate: [permissionGuard('condo_periods.view')],
     loadComponent: () => import('./condo-period-detail/condo-period-detail.component').then(m => m.CondoPeriodDetailComponent),
   },
   {
     path: 'morosidad',
+    canActivate: [permissionGuard('condo_morosidad.view')],
     loadComponent: () => import('./condo-morosidad/condo-morosidad.component').then(m => m.CondoMorosidadComponent),
   },
   {
     path: 'config',
+    canActivate: [permissionGuard('condo_config.view')],
     loadComponent: () => import('./condo-config/condo-config.component').then(m => m.CondoConfigComponent),
   },
   {
     path: 'funds',
+    canActivate: [permissionGuard('condo_funds.view')],
     loadComponent: () => import('./condo-funds/condo-funds.component').then(m => m.CondoFundsComponent),
   },
   {
     path: 'provisions',
+    canActivate: [permissionGuard('condo_provisions.view')],
     loadComponent: () => import('./condo-provisions/condo-provisions.component').then(m => m.CondoProvisionsComponent),
   },
   {
     path: 'reports',
+    canActivate: [permissionGuard('condo_reports.view')],
     loadComponent: () => import('./condo-reports/condo-reports.component').then(m => m.CondoReportsComponent),
   },
 ];

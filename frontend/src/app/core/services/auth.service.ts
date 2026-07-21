@@ -23,10 +23,20 @@ export class AuthService {
   get token(): string | null { return localStorage.getItem('rrhh_token'); }
   get refreshToken(): string | null { return localStorage.getItem('rrhh_refresh'); }
   get isLoggedIn(): boolean { return !!this.token; }
-  get role(): UserRole | null { return this.currentUser?.role ?? null; }
+  get role(): UserRole | null {
+    const role = this.currentUser?.role as any;
+    return (typeof role === 'string' ? role : role?.code) ?? this.currentUser?.roleCode ?? null;
+  }
+  get isSystemAdmin(): boolean { return !!this.currentUser?.isSystemAdmin || this.role === 'ADMIN'; }
+  get permissions(): string[] { return this.currentUser?.permissions || []; }
 
   hasRole(...roles: UserRole[]): boolean {
-    return !!this.role && roles.includes(this.role);
+    const normalized = roles.map(role => role === 'HR' ? 'ADMINISTRADOR' : role);
+    return !!this.role && normalized.includes(this.role);
+  }
+
+  hasPermission(permission: string): boolean {
+    return this.isSystemAdmin || this.permissions.includes(permission);
   }
 
   login(credentials: LoginRequest): Observable<any> {
@@ -45,6 +55,19 @@ export class AuthService {
       tap((res) => {
         localStorage.setItem('rrhh_token', res.data.token);
         localStorage.setItem('rrhh_refresh', res.data.refreshToken);
+        if (res.data.user) {
+          localStorage.setItem('rrhh_user', JSON.stringify(res.data.user));
+          this.currentUserSubject.next(res.data.user);
+        }
+      })
+    );
+  }
+
+  refreshProfile(): Observable<any> {
+    return this.http.get<any>(`${this.API}/auth/me`).pipe(
+      tap((res) => {
+        localStorage.setItem('rrhh_user', JSON.stringify(res.data));
+        this.currentUserSubject.next(res.data);
       })
     );
   }

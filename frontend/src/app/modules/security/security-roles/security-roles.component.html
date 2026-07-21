@@ -1,0 +1,73 @@
+<p-toast />
+<section class="page">
+  <header class="header">
+    <div>
+      <h1>Roles</h1>
+      <p>Administra roles del sistema y asigna usuarios.</p>
+    </div>
+    <button pButton icon="pi pi-plus" label="Nuevo rol" (click)="openNew()"></button>
+  </header>
+
+  <p-table [value]="roles" [loading]="loading" responsiveLayout="scroll" styleClass="p-datatable-sm">
+    <ng-template pTemplate="header">
+      <tr>
+        <th>Código</th>
+        <th>Nombre</th>
+        <th>Usuarios</th>
+        <th>Permisos</th>
+        <th>Menú</th>
+        <th>Estado</th>
+        <th style="width:13rem"></th>
+      </tr>
+    </ng-template>
+    <ng-template pTemplate="body" let-role>
+      <tr>
+        <td><code>{{ role.code }}</code></td>
+        <td>
+          <strong>{{ role.name }}</strong>
+          <div class="muted">{{ role.description }}</div>
+        </td>
+        <td>{{ role.user_count || 0 }}</td>
+        <td>{{ role.permission_count || 0 }}</td>
+        <td>{{ role.menu_count || 0 }}</td>
+        <td>
+          <p-tag [severity]="role.is_active ? 'success' : 'danger'" [value]="role.is_active ? 'Activo' : 'Inactivo'" />
+        </td>
+        <td class="actions">
+          <button pButton icon="pi pi-user-plus" text rounded pTooltip="Asignar usuario" (click)="openAssign(role)"></button>
+          <button pButton icon="pi pi-pencil" text rounded pTooltip="Editar" (click)="openEdit(role)" [disabled]="role.code === 'ADMIN'"></button>
+          <button pButton icon="pi pi-ban" text rounded severity="danger" pTooltip="Desactivar" (click)="deleteRole(role)" [disabled]="role.is_system"></button>
+        </td>
+      </tr>
+    </ng-template>
+  </p-table>
+</section>
+
+<p-dialog [(visible)]="showDialog" [header]="editing ? 'Editar rol' : 'Nuevo rol'" [modal]="true" [style]="{width:'460px'}">
+  <div class="form">
+    <label>Código</label>
+    <input pInputText [(ngModel)]="form.code" placeholder="ADMINISTRADOR" [disabled]="!!editing?.is_system" />
+    <label>Nombre</label>
+    <input pInputText [(ngModel)]="form.name" placeholder="Administrador operativo" />
+    <label>Descripción</label>
+    <input pInputText [(ngModel)]="form.description" placeholder="Qué puede hacer este rol" />
+    <label class="check"><p-checkbox [(ngModel)]="form.isActive" [binary]="true" /> Activo</label>
+  </div>
+  <ng-template pTemplate="footer">
+    <button pButton label="Cancelar" text (click)="showDialog=false"></button>
+    <button pButton label="Guardar" icon="pi pi-save" (click)="save()"></button>
+  </ng-template>
+</p-dialog>
+
+<p-dialog [(visible)]="showAssign" header="Asignar usuario a rol" [modal]="true" [style]="{width:'430px'}">
+  <div class="form">
+    <label>Rol</label>
+    <input pInputText [value]="selectedRole?.name || ''" disabled />
+    <label>Usuario</label>
+    <p-dropdown [options]="availableUsers" optionLabel="email" optionValue="id" [(ngModel)]="selectedUserId" placeholder="Seleccionar usuario" appendTo="body" />
+  </div>
+  <ng-template pTemplate="footer">
+    <button pButton label="Cancelar" text (click)="showAssign=false"></button>
+    <button pButton label="Asignar" icon="pi pi-check" (click)="assignUser()" [disabled]="!selectedUserId"></button>
+  </ng-template>
+</p-dialog>

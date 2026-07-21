@@ -88,8 +88,9 @@ const create = async (req, res) => {
     if (data.createUser) {
       const hashed = await bcrypt.hash('Temporal123!', 12);
       const userRes = await client.query(
-        `INSERT INTO users (id, email, password, role, created_by, updated_by)
-         VALUES ($1, $2, $3, 'EMPLEADO', $4, $4) RETURNING id`,
+        `INSERT INTO users (id, email, password, role, role_id, created_by, updated_by)
+         VALUES ($1, $2, $3, 'EMPLEADO', (SELECT id FROM roles WHERE code = 'EMPLEADO'), $4, $4)
+         RETURNING id`,
         [newId(), data.email, hashed, req.user.id]
       );
       userId = userRes.rows[0].id;

@@ -3,7 +3,7 @@ const { z }      = require('zod');
 const { query, getClient } = require('../../config/db');
 const AppError   = require('../../utils/AppError');
 const { success, paginated } = require('../../utils/response');
-const { authenticate, authorize } = require('../../middleware/auth.middleware');
+const { authenticate, authorizePermission } = require('../../middleware/auth.middleware');
 const { sendAnnouncementEmail } = require('../../services/email.service');
 const { newId }  = require('../../utils/id');
 
@@ -21,7 +21,7 @@ const announcementSchema = z.object({
 });
 
 // GET /announcements
-router.get('/', async (req, res) => {
+router.get('/', authorizePermission('announcements.view'), async (req, res) => {
   const page   = parseInt(req.query.page  || '1',  10);
   const limit  = parseInt(req.query.limit || '20', 10);
   const offset = (page - 1) * limit;
@@ -47,7 +47,7 @@ router.get('/', async (req, res) => {
 });
 
 // GET /announcements/:id
-router.get('/:id', async (req, res) => {
+router.get('/:id', authorizePermission('announcements.view'), async (req, res) => {
   const { rows } = await query(
     `SELECT a.*, u.email AS created_by_email FROM announcements a
      LEFT JOIN users u ON u.id = a.created_by
@@ -59,7 +59,7 @@ router.get('/:id', async (req, res) => {
 });
 
 // POST /announcements
-router.post('/', authorize('ADMIN', 'HR'), async (req, res) => {
+router.post('/', authorizePermission('announcements.create'), async (req, res) => {
   const data = announcementSchema.parse(req.body);
 
   const status = data.scheduledAt ? 'SCHEDULED' : 'DRAFT';
@@ -93,7 +93,7 @@ router.post('/', authorize('ADMIN', 'HR'), async (req, res) => {
 });
 
 // POST /announcements/:id/send — enviar inmediatamente
-router.post('/:id/send', authorize('ADMIN', 'HR'), async (req, res) => {
+router.post('/:id/send', authorizePermission('announcements.send_email'), async (req, res) => {
   const annRes = await query(
     'SELECT * FROM announcements WHERE id = $1',
     [req.params.id]
@@ -133,7 +133,7 @@ router.post('/:id/send', authorize('ADMIN', 'HR'), async (req, res) => {
 });
 
 // DELETE /announcements/:id
-router.delete('/:id', authorize('ADMIN'), async (req, res) => {
+router.delete('/:id', authorizePermission('announcements.delete'), async (req, res) => {
   const { rows } = await query(
     `DELETE FROM announcements WHERE id = $1 AND status != 'SENT' RETURNING id`,
     [req.params.id]

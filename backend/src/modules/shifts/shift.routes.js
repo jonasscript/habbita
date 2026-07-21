@@ -3,7 +3,7 @@ const { z }      = require('zod');
 const { query, getClient }  = require('../../config/db');
 const AppError   = require('../../utils/AppError');
 const { success } = require('../../utils/response');
-const { authenticate, authorize } = require('../../middleware/auth.middleware');
+const { authenticate, authorizePermission } = require('../../middleware/auth.middleware');
 const { newId }  = require('../../utils/id');
 const { generateShiftSchedulePdf } = require('../../services/pdf.service');
 
@@ -15,7 +15,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 // ── Plantillas ────────────────────────────────────────────────
 
 // GET /shifts/templates
-router.get('/templates', async (_req, res) => {
+router.get('/templates', authorizePermission('shifts.view'), async (_req, res) => {
   const { rows } = await query(
     `SELECT * FROM shift_templates WHERE is_active = TRUE ORDER BY name`
   );
@@ -23,7 +23,7 @@ router.get('/templates', async (_req, res) => {
 });
 
 // POST /shifts/templates
-router.post('/templates', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (req, res) => {
+router.post('/templates', authorizePermission('shifts.create'), async (req, res) => {
   const { name, startTime, endTime, color } = z.object({
     name:      z.string().min(2),
     startTime: z.string().regex(/^\d{2}:\d{2}$/),
@@ -40,7 +40,7 @@ router.post('/templates', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (req, re
 });
 
 // PUT /shifts/templates/:id
-router.put('/templates/:id', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (req, res) => {
+router.put('/templates/:id', authorizePermission('shifts.update'), async (req, res) => {
   const data = z.object({
     name:      z.string().min(2).optional(),
     startTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
@@ -68,7 +68,7 @@ router.put('/templates/:id', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (req,
 // ── Asignaciones ──────────────────────────────────────────────
 
 // GET /shifts/assignments?start=YYYY-MM-DD&end=YYYY-MM-DD&employeeId=...
-router.get('/assignments', async (req, res) => {
+router.get('/assignments', authorizePermission('shifts.view'), async (req, res) => {
   const { start, end, employeeId } = req.query;
 
   const conditions = ['1=1'];
@@ -95,7 +95,7 @@ router.get('/assignments', async (req, res) => {
 });
 
 // POST /shifts/assignments
-router.post('/assignments', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (req, res) => {
+router.post('/assignments', authorizePermission('shifts.create'), async (req, res) => {
   const { employeeId, shiftTemplateId, date, notes } = z.object({
     employeeId:      z.string(),
     shiftTemplateId: z.string(),
@@ -122,7 +122,7 @@ router.post('/assignments', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (req, 
 // Si el guardia elegido ya tiene un turno en la misma fecha, se intercambian
 // las plantillas de ambos registros. Así la edición de un horario completo
 // conserva sus turnos y un solo turno por guardia y día.
-router.put('/assignments/:id', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (req, res) => {
+router.put('/assignments/:id', authorizePermission('shifts.update'), async (req, res) => {
   const data = z.object({
     employeeId: z.string(),
     shiftTemplateId: z.string(),
@@ -200,7 +200,7 @@ router.put('/assignments/:id', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (re
 });
 
 // DELETE /shifts/assignments/:id
-router.delete('/assignments/:id', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (req, res) => {
+router.delete('/assignments/:id', authorizePermission('shifts.delete'), async (req, res) => {
   const { rows } = await query(
     'DELETE FROM shift_assignments WHERE id = $1 RETURNING id',
     [req.params.id]
@@ -210,7 +210,7 @@ router.delete('/assignments/:id', authorize('ADMIN', 'HR', 'SUPERVISOR'), async 
 });
 
 // POST /shifts/assignments/bulk — asignación masiva
-router.post('/assignments/bulk', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (req, res) => {
+router.post('/assignments/bulk', authorizePermission('shifts.create'), async (req, res) => {
   const { employeeIds, shiftTemplateId, dates } = z.object({
     employeeIds:     z.array(z.string()).min(1),
     shiftTemplateId: z.string(),
@@ -238,7 +238,7 @@ router.post('/assignments/bulk', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (
 // ── Vacaciones operativas para turnos ─────────────────────────
 
 // GET /shifts/vacations?start=YYYY-MM-DD&end=YYYY-MM-DD
-router.get('/vacations', async (req, res) => {
+router.get('/vacations', authorizePermission('shifts.view'), async (req, res) => {
   const data = z.object({
     start: z.string().regex(DATE_RE),
     end:   z.string().regex(DATE_RE),
@@ -266,7 +266,7 @@ router.get('/vacations', async (req, res) => {
 });
 
 // POST /shifts/vacations — registrar vacaciones desde calendario de turnos
-router.post('/vacations', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (req, res) => {
+router.post('/vacations', authorizePermission('shifts.create'), async (req, res) => {
   const data = z.object({
     employeeId:  z.string(),
     replacementEmployeeId: z.string().optional(),
@@ -611,7 +611,7 @@ const reorganizeVacationAssignments = async (client, { employeeId, replacementEm
 // POST /shifts/rotation/generate
 // Rotación de 4 guardias sobre 3 turnos diarios y 1 descanso visible.
 // Cada día un guardia queda libre; quien sale de Noche descansa al día siguiente.
-router.post('/rotation/generate', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (req, res) => {
+router.post('/rotation/generate', authorizePermission('shifts.generate'), async (req, res) => {
   const data = z.object({
     startDate: z.string().regex(DATE_RE),
     endDate: z.string().regex(DATE_RE),
@@ -750,7 +750,7 @@ router.post('/rotation/generate', authorize('ADMIN', 'HR', 'SUPERVISOR'), async 
 });
 
 // GET /shifts/schedule/pdf?start=YYYY-MM-DD&end=YYYY-MM-DD
-router.get('/schedule/pdf', async (req, res) => {
+router.get('/schedule/pdf', authorizePermission('shifts.download_pdf'), async (req, res) => {
   const data = z.object({
     start: z.string().regex(DATE_RE),
     end: z.string().regex(DATE_RE),

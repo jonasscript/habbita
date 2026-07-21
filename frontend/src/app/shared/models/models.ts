@@ -1,11 +1,41 @@
 // ── Auth ────────────────────────────────────────────────────
 export interface LoginRequest { email: string; password: string; }
+export interface AuthRole {
+  id: string;
+  code: string;
+  name: string;
+  description?: string | null;
+  isSystem?: boolean;
+}
+export interface AppMenuOption {
+  id: string;
+  name: string;
+  label: string;
+  path?: string | null;
+  icon?: string | null;
+  parent_id?: string | null;
+  sort_order: number;
+  is_active: boolean;
+  is_navigation: boolean;
+  children?: AppMenuOption[];
+}
+export interface AuthUser {
+  id: string;
+  email: string;
+  role: AuthRole;
+  roleId: string;
+  roleCode: string;
+  roleName: string;
+  isSystemAdmin: boolean;
+  permissions: string[];
+  menu?: AppMenuOption[];
+}
 export interface AuthResponse {
   token: string;
   refreshToken: string;
-  user: { id: string; email: string; role: UserRole };
+  user: AuthUser;
 }
-export type UserRole = 'ADMIN' | 'HR' | 'SUPERVISOR' | 'EMPLEADO';
+export type UserRole = string;
 
 // ── Shared ──────────────────────────────────────────────────
 export interface ApiResponse<T> { success: boolean; message: string; data: T; }

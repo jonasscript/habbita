@@ -3,14 +3,14 @@ const { z }      = require('zod');
 const { query }  = require('../../config/db');
 const AppError   = require('../../utils/AppError');
 const { success } = require('../../utils/response');
-const { authenticate, authorize } = require('../../middleware/auth.middleware');
+const { authenticate, authorizePermission } = require('../../middleware/auth.middleware');
 const { newId }  = require('../../utils/id');
 
 const router = Router();
 router.use(authenticate);
 
 // GET /departments
-router.get('/', async (_req, res) => {
+router.get('/', authorizePermission('departments.view'), async (_req, res) => {
   const { rows } = await query(
     `SELECT d.*, COUNT(e.id)::int AS employee_count
      FROM departments d
@@ -22,14 +22,14 @@ router.get('/', async (_req, res) => {
 });
 
 // GET /departments/:id
-router.get('/:id', async (req, res) => {
+router.get('/:id', authorizePermission('departments.view'), async (req, res) => {
   const { rows } = await query('SELECT * FROM departments WHERE id = $1', [req.params.id]);
   if (!rows[0]) throw new AppError('Departamento no encontrado', 404);
   success(res, rows[0]);
 });
 
 // POST /departments
-router.post('/', authorize('ADMIN', 'HR'), async (req, res) => {
+router.post('/', authorizePermission('departments.create'), async (req, res) => {
   const { name, description } = z.object({
     name:        z.string().min(2),
     description: z.string().optional(),
@@ -44,7 +44,7 @@ router.post('/', authorize('ADMIN', 'HR'), async (req, res) => {
 });
 
 // PUT /departments/:id
-router.put('/:id', authorize('ADMIN', 'HR'), async (req, res) => {
+router.put('/:id', authorizePermission('departments.update'), async (req, res) => {
   const { name, description } = z.object({
     name:        z.string().min(2).optional(),
     description: z.string().optional().nullable(),
@@ -63,7 +63,7 @@ router.put('/:id', authorize('ADMIN', 'HR'), async (req, res) => {
 });
 
 // DELETE /departments/:id
-router.delete('/:id', authorize('ADMIN'), async (req, res) => {
+router.delete('/:id', authorizePermission('departments.delete'), async (req, res) => {
   // Desasociar empleados antes de eliminar
   await query(
     `UPDATE employees SET department_id = NULL, updated_by = $1 WHERE department_id = $2`,

@@ -1,0 +1,10 @@
+.page { display:block; }
+.header { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin-bottom:1rem; }
+h1 { margin:0; font-size:1.6rem; color:#1e293b; }
+p { margin:.25rem 0 0; color:#64748b; }
+.muted { color:#64748b; font-size:.85rem; margin-top:.2rem; }
+.actions { display:flex; justify-content:flex-end; gap:.25rem; }
+.form { display:grid; gap:.65rem; }
+.form label { font-weight:600; color:#334155; }
+.check { display:flex; align-items:center; gap:.5rem; }
+code { color:#1e40af; font-weight:700; }

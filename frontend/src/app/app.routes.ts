@@ -1,5 +1,5 @@
 import { Routes } from '@angular/router';
-import { authGuard, roleGuard } from './core/guards/auth.guard';
+import { authGuard, permissionGuard } from './core/guards/auth.guard';
 
 export const routes: Routes = [
   {
@@ -22,12 +22,12 @@ export const routes: Routes = [
       },
       {
         path: 'payroll',
-        canActivate: [roleGuard('ADMIN', 'HR')],
+        canActivate: [permissionGuard('payroll.view')],
         loadChildren: () => import('./modules/payroll/payroll.routes').then(m => m.PAYROLL_ROUTES),
       },
       {
         path: 'labor-obligations',
-        canActivate: [roleGuard('ADMIN', 'HR')],
+        canActivate: [permissionGuard('labor_obligations.view')],
         loadChildren: () => import('./modules/labor-obligations/labor-obligations.routes').then(m => m.LABOR_OBLIGATION_ROUTES),
       },
       {
@@ -44,8 +44,13 @@ export const routes: Routes = [
       },
       {
         path: 'condominium',
-        canActivate: [roleGuard('ADMIN', 'HR')],
+        canActivate: [permissionGuard('condo_dashboard.view')],
         loadChildren: () => import('./modules/condominium/condominium.routes').then(m => m.CONDOMINIUM_ROUTES),
+      },
+      {
+        path: 'security',
+        canActivate: [permissionGuard('roles.view')],
+        loadChildren: () => import('./modules/security/security.module').then(m => m.SecurityModule),
       },
     ],
   },

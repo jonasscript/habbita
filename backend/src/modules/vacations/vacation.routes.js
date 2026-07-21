@@ -3,7 +3,7 @@ const { z }      = require('zod');
 const { query, getClient } = require('../../config/db');
 const AppError   = require('../../utils/AppError');
 const { success, paginated } = require('../../utils/response');
-const { authenticate, authorize } = require('../../middleware/auth.middleware');
+const { authenticate, authorizePermission } = require('../../middleware/auth.middleware');
 const { newId }  = require('../../utils/id');
 
 const router = Router();
@@ -18,7 +18,7 @@ const requestSchema = z.object({
 });
 
 // GET /vacations/requests
-router.get('/requests', async (req, res) => {
+router.get('/requests', authorizePermission('vacations.view'), async (req, res) => {
   const page   = parseInt(req.query.page  || '1',  10);
   const limit  = parseInt(req.query.limit || '20', 10);
   const offset = (page - 1) * limit;
@@ -51,7 +51,7 @@ router.get('/requests', async (req, res) => {
 });
 
 // GET /vacations/balance/:employeeId
-router.get('/balance/:employeeId', async (req, res) => {
+router.get('/balance/:employeeId', authorizePermission('vacations.view'), async (req, res) => {
   const { rows } = await query(
     'SELECT * FROM vacation_balances WHERE employee_id = $1',
     [req.params.employeeId]
@@ -61,7 +61,7 @@ router.get('/balance/:employeeId', async (req, res) => {
 });
 
 // POST /vacations/requests
-router.post('/requests', async (req, res) => {
+router.post('/requests', authorizePermission('vacations.create'), async (req, res) => {
   const data = requestSchema.parse(req.body);
 
   // Verificar saldo disponible
@@ -84,7 +84,7 @@ router.post('/requests', async (req, res) => {
 });
 
 // PATCH /vacations/requests/:id/review
-router.patch('/requests/:id/review', authorize('ADMIN', 'HR', 'SUPERVISOR'), async (req, res) => {
+router.patch('/requests/:id/review', authorizePermission('vacations.approve'), async (req, res) => {
   const { status, reviewNotes } = z.object({
     status:      z.enum(['APPROVED', 'REJECTED']),
     reviewNotes: z.string().optional(),
@@ -139,7 +139,7 @@ router.patch('/requests/:id/review', authorize('ADMIN', 'HR', 'SUPERVISOR'), asy
 });
 
 // POST /vacations/accrue — acumular días manualmente (admin)
-router.post('/accrue', authorize('ADMIN', 'HR'), async (req, res) => {
+router.post('/accrue', authorizePermission('vacations.update'), async (req, res) => {
   const { employeeId, days } = z.object({
     employeeId: z.string(),
     days:       z.number().positive(),

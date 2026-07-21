@@ -5,7 +5,7 @@ const XLSX       = require('xlsx');
 const { query, getClient } = require('../../config/db');
 const AppError   = require('../../utils/AppError');
 const { success } = require('../../utils/response');
-const { authenticate, authorize } = require('../../middleware/auth.middleware');
+const { authenticate, authorizePermission } = require('../../middleware/auth.middleware');
 const { uploadSingle } = require('../../services/upload.service');
 const { uploadToCloudinary, deleteFromCloudinary } = require('../../services/cloudinary.service');
 const { sendAliquotEmail }   = require('../../services/email.service');
@@ -315,7 +315,7 @@ const ADMIN_EXPENSE_COLS = `
 // ── Config ────────────────────────────────────────────────────
 
 // GET /condominium/expense-items
-router.get('/expense-items', async (_req, res) => {
+router.get('/expense-items', authorizePermission('condo_expenses.view'), async (_req, res) => {
   const { rows } = await query(
     `SELECT id, name, description, category, expense_type AS "expenseType",
             amount::float, is_active AS "isActive", is_recurring AS "isRecurring",
@@ -331,7 +331,7 @@ router.get('/expense-items', async (_req, res) => {
 });
 
 // POST /condominium/expense-items
-router.post('/expense-items', authorize('ADMIN'), async (req, res) => {
+router.post('/expense-items', authorizePermission('condo_expenses.create'), async (req, res) => {
   const data = z.object({
     name:         z.string().min(2),
     description:  z.string().nullish(),
@@ -357,7 +357,7 @@ router.post('/expense-items', authorize('ADMIN'), async (req, res) => {
 });
 
 // PUT /condominium/expense-items/:id
-router.put('/expense-items/:id', authorize('ADMIN'), async (req, res) => {
+router.put('/expense-items/:id', authorizePermission('condo_expenses.update'), async (req, res) => {
   const data = z.object({
     name:         z.string().min(2).optional(),
     description:  z.string().optional().nullable(),
@@ -393,7 +393,7 @@ router.put('/expense-items/:id', authorize('ADMIN'), async (req, res) => {
 });
 
 // PATCH /condominium/expense-items/:id/toggle
-router.patch('/expense-items/:id/toggle', authorize('ADMIN'), async (req, res) => {
+router.patch('/expense-items/:id/toggle', authorizePermission('condo_expenses.update'), async (req, res) => {
   const { rows } = await query(
     `UPDATE condo_expense_items SET is_active = NOT is_active, updated_by = $1 WHERE id = $2
      RETURNING id, name, is_active AS "isActive"`,
@@ -404,7 +404,7 @@ router.patch('/expense-items/:id/toggle', authorize('ADMIN'), async (req, res) =
 });
 
 // DELETE /condominium/expense-items/:id
-router.delete('/expense-items/:id', authorize('ADMIN'), async (req, res) => {
+router.delete('/expense-items/:id', authorizePermission('condo_expenses.delete'), async (req, res) => {
   const { rows } = await query(
     'DELETE FROM condo_expense_items WHERE id = $1 RETURNING id',
     [req.params.id]
@@ -427,7 +427,7 @@ const adminExpensePayloadSchema = z.object({
 });
 
 // GET /condominium/admin-expenses
-router.get('/admin-expenses', async (req, res) => {
+router.get('/admin-expenses', authorizePermission('condo_admin_expenses.view'), async (req, res) => {
   const { year, month, date_from, date_to, type, category, limit } = req.query;
   const conditions = [];
   const params = [];
@@ -472,7 +472,7 @@ router.get('/admin-expenses', async (req, res) => {
 });
 
 // GET /condominium/admin-expenses/summary
-router.get('/admin-expenses/summary', async (req, res) => {
+router.get('/admin-expenses/summary', authorizePermission('condo_admin_expenses.view'), async (req, res) => {
   const now = new Date();
   const year = parseInt(req.query.year || String(now.getFullYear()), 10);
   const month = parseInt(req.query.month || String(now.getMonth() + 1), 10);
@@ -504,7 +504,7 @@ router.get('/admin-expenses/summary', async (req, res) => {
 });
 
 // POST /condominium/admin-expenses
-router.post('/admin-expenses', authorize('ADMIN'), uploadSingle, async (req, res) => {
+router.post('/admin-expenses', authorizePermission('condo_admin_expenses.create'), uploadSingle, async (req, res) => {
   if (!req.file) throw new AppError('El recibo de compra es obligatorio', 400);
   const data = adminExpensePayloadSchema.parse(req.body);
 
@@ -541,7 +541,7 @@ router.post('/admin-expenses', authorize('ADMIN'), uploadSingle, async (req, res
 });
 
 // PATCH /condominium/admin-expenses/:id
-router.patch('/admin-expenses/:id', authorize('ADMIN'), async (req, res) => {
+router.patch('/admin-expenses/:id', authorizePermission('condo_admin_expenses.update'), async (req, res) => {
   const data = adminExpensePayloadSchema.partial().parse(req.body);
   const { rows } = await query(
     `UPDATE condo_admin_expenses SET
@@ -573,7 +573,7 @@ router.patch('/admin-expenses/:id', authorize('ADMIN'), async (req, res) => {
 });
 
 // DELETE /condominium/admin-expenses/:id
-router.delete('/admin-expenses/:id', authorize('ADMIN'), async (req, res) => {
+router.delete('/admin-expenses/:id', authorizePermission('condo_admin_expenses.delete'), async (req, res) => {
   const { rows } = await query(
     `DELETE FROM condo_admin_expenses
      WHERE id = $1
@@ -588,7 +588,7 @@ router.delete('/admin-expenses/:id', authorize('ADMIN'), async (req, res) => {
 // ── Catálogo de Provisiones ────────────────────────────────────
 
 // GET /condominium/provision-catalog
-router.get('/provision-catalog', async (_req, res) => {
+router.get('/provision-catalog', authorizePermission('condo_provisions.view'), async (_req, res) => {
   const { rows } = await query(
     `SELECT * FROM provision_catalog ORDER BY sort_order, created_at`
   );
@@ -596,7 +596,7 @@ router.get('/provision-catalog', async (_req, res) => {
 });
 
 // POST /condominium/provision-catalog
-router.post('/provision-catalog', authorize('ADMIN'), async (req, res) => {
+router.post('/provision-catalog', authorizePermission('condo_provisions.create'), async (req, res) => {
   const data = z.object({
     name:        z.string().min(2).max(200),
     description: z.string().max(500).default(''),
@@ -614,7 +614,7 @@ router.post('/provision-catalog', authorize('ADMIN'), async (req, res) => {
 });
 
 // PATCH /condominium/provision-catalog/:id
-router.patch('/provision-catalog/:id', authorize('ADMIN'), async (req, res) => {
+router.patch('/provision-catalog/:id', authorizePermission('condo_provisions.update'), async (req, res) => {
   const data = z.object({
     name:        z.string().min(2).max(200).optional(),
     description: z.string().max(500).optional(),
@@ -643,7 +643,7 @@ router.patch('/provision-catalog/:id', authorize('ADMIN'), async (req, res) => {
 });
 
 // DELETE /condominium/provision-catalog/:id
-router.delete('/provision-catalog/:id', authorize('ADMIN'), async (req, res) => {
+router.delete('/provision-catalog/:id', authorizePermission('condo_provisions.delete'), async (req, res) => {
   const usage = await query(
     `SELECT COUNT(*)::int AS cnt FROM condo_fund_entries WHERE provision_id = $1`,
     [req.params.id]
@@ -659,13 +659,13 @@ router.delete('/provision-catalog/:id', authorize('ADMIN'), async (req, res) => 
 });
 
 // ── Config ────────────────────────────────────────────────────
-router.get('/config', async (_req, res) => {
+router.get('/config', authorizePermission('condo_config.view'), async (_req, res) => {
   const { rows } = await query('SELECT * FROM condo_config LIMIT 1');
   success(res, rows[0] || null);
 });
 
 // PUT /condominium/config
-router.put('/config', authorize('ADMIN'), async (req, res) => {
+router.put('/config', authorizePermission('condo_config.update'), async (req, res) => {
   const data = z.object({
     name:               z.string().optional(),
     adminEmail:         z.string().email().optional(),
@@ -771,7 +771,7 @@ router.put('/config', authorize('ADMIN'), async (req, res) => {
 // ── Propietarios ──────────────────────────────────────────────
 
 // GET /condominium/owners
-router.get('/owners', async (req, res) => {
+router.get('/owners', authorizePermission('condo_owners.view'), async (req, res) => {
   const activeOnly = String(req.query.activeOnly || '').toLowerCase() === 'true';
   const { rows } = await query(
     `SELECT ${OWNER_COLS} FROM condo_owners
@@ -785,7 +785,7 @@ router.get('/owners', async (req, res) => {
 });
 
 // GET /condominium/owners/payment-history — reporte de pagos y moras
-router.get('/owners/payment-history', async (req, res) => {
+router.get('/owners/payment-history', authorizePermission('condo_reports.view'), async (req, res) => {
   const filters = z.object({
     ownerId:  z.string().optional(),
     dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -985,7 +985,7 @@ router.get('/owners/payment-history', async (req, res) => {
 });
 
 // POST /condominium/owners
-router.post('/owners', authorize('ADMIN'), async (req, res) => {
+router.post('/owners', authorizePermission('condo_owners.create'), async (req, res) => {
   const data = z.object({
     fullName:         z.string().min(2),
     email:            z.string().email().optional(),
@@ -1012,7 +1012,7 @@ router.post('/owners', authorize('ADMIN'), async (req, res) => {
 });
 
 // POST /condominium/owners/import — carga masiva desde Excel
-router.post('/owners/import', authorize('ADMIN'), (req, res, next) => {
+router.post('/owners/import', authorizePermission('condo_owners.import'), (req, res, next) => {
   uploadExcel(req, res, (err) => {
     if (err) return next(err);
     next();
@@ -1131,11 +1131,11 @@ const updateOwnerHandler = async (req, res) => {
   if (!rows[0]) throw new AppError('Propietario no encontrado', 404);
   success(res, rows[0]);
 };
-router.put('/owners/:id',   authorize('ADMIN'), updateOwnerHandler);
-router.patch('/owners/:id', authorize('ADMIN'), updateOwnerHandler);
+router.put('/owners/:id',   authorizePermission('condo_owners.update'), updateOwnerHandler);
+router.patch('/owners/:id', authorizePermission('condo_owners.update'), updateOwnerHandler);
 
 // PATCH /condominium/owners/:id/toggle — invertir is_active
-router.patch('/owners/:id/toggle', authorize('ADMIN'), async (req, res) => {
+router.patch('/owners/:id/toggle', authorizePermission('condo_owners.update'), async (req, res) => {
   const { rows } = await query(
     `UPDATE condo_owners SET is_active = NOT is_active, updated_by = $1
      WHERE id = $2
@@ -1147,7 +1147,7 @@ router.patch('/owners/:id/toggle', authorize('ADMIN'), async (req, res) => {
 });
 
 // DELETE /condominium/owners/:id
-router.delete('/owners/:id', authorize('ADMIN'), async (req, res) => {
+router.delete('/owners/:id', authorizePermission('condo_owners.delete'), async (req, res) => {
   const { rows } = await query(
     'DELETE FROM condo_owners WHERE id = $1 RETURNING id',
     [req.params.id]
@@ -1157,7 +1157,7 @@ router.delete('/owners/:id', authorize('ADMIN'), async (req, res) => {
 });
 
 // PATCH /condominium/owners/:id/mora — ajuste manual de mora
-router.patch('/owners/:id/mora', authorize('ADMIN'), async (req, res) => {
+router.patch('/owners/:id/mora', authorizePermission('condo_morosidad.manage_mora'), async (req, res) => {
   const { amount, operation, notes } = z.object({
     amount:    z.number(),
     operation: z.enum(['ADD', 'SUBTRACT', 'SET']).default('ADD'),
@@ -1180,7 +1180,7 @@ router.patch('/owners/:id/mora', authorize('ADMIN'), async (req, res) => {
 });
 
 // POST /condominium/owners/:id/mora/payments — abono directo a mora con comprobante
-router.post('/owners/:id/mora/payments', authorize('ADMIN'), uploadSingle, async (req, res) => {
+router.post('/owners/:id/mora/payments', authorizePermission('condo_morosidad.register_payment'), uploadSingle, async (req, res) => {
   if (!req.file) throw new AppError('Comprobante requerido', 400);
   const data = z.object({
     amount:      z.coerce.number().positive(),
@@ -1227,7 +1227,7 @@ router.post('/owners/:id/mora/payments', authorize('ADMIN'), uploadSingle, async
 // POST /condominium/ocr/scan
 // Recibe el archivo desde la web y lo reenvía al servicio OCR. Así el
 // navegador no necesita conocer ni tener acceso a una segunda URL base.
-router.post('/ocr/scan', authorize('ADMIN'), uploadSingle, async (req, res) => {
+router.post('/ocr/scan', authorizePermission('condo_payments.scan_ocr'), uploadSingle, async (req, res) => {
   if (!req.file) throw new AppError('Archivo requerido', 400);
 
   const form = new FormData();
@@ -1293,7 +1293,7 @@ router.post('/ocr/scan', authorize('ADMIN'), uploadSingle, async (req, res) => {
 // POST /condominium/movements/scan
 // Lee un estado de movimientos bancarios en PDF. Solo devuelve ingresos (+);
 // la confirmación posterior reutiliza el flujo seguro de comprobantes OCR.
-router.post('/movements/scan', authorize('ADMIN'), uploadSingle, async (req, res) => {
+router.post('/movements/scan', authorizePermission('condo_payments.scan_ocr'), uploadSingle, async (req, res) => {
   if (!req.file) throw new AppError('Archivo requerido', 400);
   if (req.file.mimetype !== 'application/pdf' && !/\.pdf$/i.test(req.file.originalname)) {
     throw new AppError('Selecciona el PDF de movimientos bancarios', 400);
@@ -1611,7 +1611,7 @@ async function buildAliquotEmailAttachments(payment, sharedPeriodPdfs = null) {
 // ── Períodos ──────────────────────────────────────────────────
 
 // GET /condominium/periods
-router.get('/periods', async (_req, res) => {
+router.get('/periods', authorizePermission('condo_periods.view'), async (_req, res) => {
   const { rows } = await query(
     `SELECT cep.*,
             COUNT(ap.id)::int     AS total_payments,
@@ -1629,7 +1629,7 @@ router.get('/periods', async (_req, res) => {
 });
 
 // GET /condominium/periods/:id
-router.get('/periods/:id', async (req, res) => {
+router.get('/periods/:id', authorizePermission('condo_periods.view'), async (req, res) => {
   const periodRes = await query('SELECT * FROM condo_expense_periods WHERE id = $1', [req.params.id]);
   if (!periodRes.rows[0]) throw new AppError('Período no encontrado', 404);
 
@@ -1746,7 +1746,7 @@ router.get('/periods/:id', async (req, res) => {
 });
 
 // POST /condominium/periods
-router.post('/periods', authorize('ADMIN'), async (req, res) => {
+router.post('/periods', authorizePermission('condo_periods.create'), async (req, res) => {
   const data = z.object({
     month:            z.number().int().min(1).max(12),
     year:             z.number().int().min(1990),
@@ -1938,7 +1938,7 @@ router.post('/periods', authorize('ADMIN'), async (req, res) => {
 });
 
 // PATCH /condominium/periods/:id — editar período en borrador
-router.patch('/periods/:id', authorize('ADMIN'), async (req, res) => {
+router.patch('/periods/:id', authorizePermission('condo_periods.update'), async (req, res) => {
   const data = z.object({
     month:            z.number().int().min(1).max(12),
     year:             z.number().int().min(1990),
@@ -2099,7 +2099,7 @@ router.patch('/periods/:id', authorize('ADMIN'), async (req, res) => {
 });
 
 // GET /condominium/periods/:id/expense-items — ítems de gasto del período
-router.get('/periods/:id/expense-items', async (req, res) => {
+router.get('/periods/:id/expense-items', authorizePermission('condo_periods.view'), async (req, res) => {
   const { rows } = await query(
     `SELECT id, expense_item_id AS "expenseItemId", name, category,
             expense_type AS "expenseType", amount::float, notes, created_at AS "createdAt"
@@ -2112,7 +2112,7 @@ router.get('/periods/:id/expense-items', async (req, res) => {
 });
 
 // GET /condominium/periods/:id/fixed-fees — snapshot de cuotas fijas del período
-router.get('/periods/:id/fixed-fees', async (req, res) => {
+router.get('/periods/:id/fixed-fees', authorizePermission('condo_periods.view'), async (req, res) => {
   const periodRes = await query('SELECT * FROM condo_expense_periods WHERE id = $1', [req.params.id]);
   const period = periodRes.rows[0];
   if (!period) throw new AppError('Período no encontrado', 404);
@@ -2123,7 +2123,7 @@ router.get('/periods/:id/fixed-fees', async (req, res) => {
 });
 
 // PATCH /condominium/periods/:id/fixed-fees — editar cuotas fijas en borrador
-router.patch('/periods/:id/fixed-fees', authorize('ADMIN'), async (req, res) => {
+router.patch('/periods/:id/fixed-fees', authorizePermission('condo_periods.update'), async (req, res) => {
   const data = z.object({
     defaultFixedFee: z.number().min(0).optional(),
     fees: z.array(z.object({
@@ -2183,7 +2183,7 @@ router.patch('/periods/:id/fixed-fees', authorize('ADMIN'), async (req, res) => 
 });
 
 // POST /condominium/periods/:id/generate — generar alícuotas
-router.post('/periods/:id/generate', authorize('ADMIN'), async (req, res) => {
+router.post('/periods/:id/generate', authorizePermission('condo_periods.generate'), async (req, res) => {
   const periodRes = await query('SELECT * FROM condo_expense_periods WHERE id = $1', [req.params.id]);
   const period = periodRes.rows[0];
   if (!period) throw new AppError('Período no encontrado', 404);
@@ -2272,7 +2272,7 @@ router.post('/periods/:id/generate', authorize('ADMIN'), async (req, res) => {
 });
 
 // POST /condominium/periods/:id/send-emails — enviar correos de cobro
-router.post('/periods/:id/send-emails', authorize('ADMIN'), async (req, res) => {
+router.post('/periods/:id/send-emails', authorizePermission('condo_payments.send_email'), async (req, res) => {
   const totalRes = await query(
     `SELECT COUNT(*)::int AS total
      FROM aliquot_payments ap
@@ -2318,7 +2318,7 @@ router.post('/periods/:id/send-emails', authorize('ADMIN'), async (req, res) => 
 
 // POST /condominium/periods/:id/payments/:paymentId/send-email
 // Enviar correo de cobro a un solo propietario del período.
-router.post('/periods/:id/payments/:paymentId/send-email', authorize('ADMIN'), async (req, res) => {
+router.post('/periods/:id/payments/:paymentId/send-email', authorizePermission('condo_payments.send_email'), async (req, res) => {
   const { rows } = await query(
     `SELECT ap.*, o.name AS owner_name, o.email AS owner_email, o.unit_number,
             o.participation_pct, o.mora_amount::float AS owner_mora_amount,
@@ -2351,7 +2351,7 @@ router.post('/periods/:id/payments/:paymentId/send-email', authorize('ADMIN'), a
 });
 
 // POST /condominium/periods/:id/close — cerrar período
-router.post('/periods/:id/close', authorize('ADMIN'), async (req, res) => {
+router.post('/periods/:id/close', authorizePermission('condo_periods.close'), async (req, res) => {
   const periodRes = await query('SELECT * FROM condo_expense_periods WHERE id = $1', [req.params.id]);
   const period = periodRes.rows[0];
   if (!period) throw new AppError('Período no encontrado', 404);
@@ -2403,7 +2403,7 @@ router.post('/periods/:id/close', authorize('ADMIN'), async (req, res) => {
 });
 
 // DELETE /condominium/periods/:id — eliminar período y todos sus registros
-router.delete('/periods/:id', authorize('ADMIN'), async (req, res) => {
+router.delete('/periods/:id', authorizePermission('condo_periods.delete'), async (req, res) => {
   const periodRes = await query('SELECT * FROM condo_expense_periods WHERE id = $1', [req.params.id]);
   const period = periodRes.rows[0];
   if (!period) throw new AppError('Período no encontrado', 404);
@@ -2463,7 +2463,7 @@ router.delete('/periods/:id', authorize('ADMIN'), async (req, res) => {
 // ── Pagos de alícuota ─────────────────────────────────────────
 
 // POST /condominium/payments/:paymentId/register
-router.post('/payments/:paymentId/register', authorize('ADMIN'), async (req, res) => {
+router.post('/payments/:paymentId/register', authorizePermission('condo_payments.register_payment'), async (req, res) => {
   const { paidAmount, paymentDate, notes } = z.object({
     paidAmount:  z.number().positive(),
     paymentDate: z.string(),
@@ -2565,7 +2565,7 @@ router.post('/payments/:paymentId/register', authorize('ADMIN'), async (req, res
 // POST /condominium/payments/:paymentId/ocr-confirm
 // Confirma una coincidencia previamente revisada: guarda el comprobante en el
 // bucket y registra el valor contra la alícuota del mismo período.
-router.post('/payments/:paymentId/ocr-confirm', authorize('ADMIN'), uploadSingle, async (req, res) => {
+router.post('/payments/:paymentId/ocr-confirm', authorizePermission('condo_payments.scan_ocr'), uploadSingle, async (req, res) => {
   const data = z.object({
     amount:        z.coerce.number().positive(),
     paymentDate:   z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de pago inválida'),
@@ -2701,7 +2701,7 @@ router.post('/payments/:paymentId/ocr-confirm', authorize('ADMIN'), uploadSingle
 // ── Extras por pago ────────────────────────────────────────────
 
 // POST /condominium/payments/:paymentId/extras — agregar cargo extra
-router.post('/payments/:paymentId/extras', authorize('ADMIN'), async (req, res) => {
+router.post('/payments/:paymentId/extras', authorizePermission('condo_payments.update'), async (req, res) => {
   const { amount, notes } = z.object({
     amount: z.number().positive(),
     notes:  z.string().min(1).max(500),
@@ -2728,7 +2728,7 @@ router.post('/payments/:paymentId/extras', authorize('ADMIN'), async (req, res) 
 });
 
 // PATCH /condominium/extras/:extraId — editar cargo extra
-router.patch('/extras/:extraId', authorize('ADMIN'), async (req, res) => {
+router.patch('/extras/:extraId', authorizePermission('condo_payments.update'), async (req, res) => {
   const { amount, notes } = z.object({
     amount: z.number().positive(),
     notes:  z.string().min(1).max(500),
@@ -2755,7 +2755,7 @@ router.patch('/extras/:extraId', authorize('ADMIN'), async (req, res) => {
 });
 
 // DELETE /condominium/extras/:extraId — eliminar cargo extra
-router.delete('/extras/:extraId', authorize('ADMIN'), async (req, res) => {
+router.delete('/extras/:extraId', authorizePermission('condo_payments.delete'), async (req, res) => {
   const exRes = await query(
     `SELECT e.id, ap.status, cep.status AS period_status FROM aliquot_payment_extras e
      JOIN aliquot_payments ap ON ap.id = e.payment_id
@@ -2772,7 +2772,7 @@ router.delete('/extras/:extraId', authorize('ADMIN'), async (req, res) => {
 });
 
 // POST /condominium/payments/:paymentId/proof — subir comprobante
-router.post('/payments/:paymentId/proof', authorize('ADMIN'), uploadSingle, async (req, res) => {
+router.post('/payments/:paymentId/proof', authorizePermission('condo_payments.upload'), uploadSingle, async (req, res) => {
   if (!req.file) throw new AppError('Archivo requerido', 400);
 
   const apRes = await query('SELECT * FROM aliquot_payments WHERE id = $1', [req.params.paymentId]);
@@ -2850,7 +2850,7 @@ router.post('/payments/:paymentId/proof', authorize('ADMIN'), uploadSingle, asyn
 });
 
 // DELETE /condominium/payments/:paymentId/proof
-router.delete('/payments/:paymentId/proof', authorize('ADMIN'), async (req, res) => {
+router.delete('/payments/:paymentId/proof', authorizePermission('condo_payments.delete'), async (req, res) => {
   const apRes = await query(
     'SELECT proof_public_id FROM aliquot_payments WHERE id = $1',
     [req.params.paymentId]
@@ -2870,7 +2870,7 @@ router.delete('/payments/:paymentId/proof', authorize('ADMIN'), async (req, res)
 });
 
 // GET /condominium/payments/:paymentId/pdf
-router.get('/payments/:paymentId/pdf', async (req, res) => {
+router.get('/payments/:paymentId/pdf', authorizePermission('condo_payments.download_pdf'), async (req, res) => {
   const { rows } = await query(
     `SELECT ap.*, o.name AS owner_name, o.unit_number, o.email AS owner_email,
             cep.month, cep.year, cep.total_expenses,
@@ -2963,13 +2963,13 @@ const morosidadHandler = async (_req, res) => {
   );
   success(res, rows);
 };
-router.get('/morosidad',         morosidadHandler);
-router.get('/reports/morosidad', morosidadHandler);
+router.get('/morosidad',         authorizePermission('condo_morosidad.view'), morosidadHandler);
+router.get('/reports/morosidad', authorizePermission('condo_morosidad.view'), morosidadHandler);
 
 // ── Fondos de Reserva ─────────────────────────────────────────
 
 // GET /condominium/funds/summary — saldo actual por provisión
-router.get('/funds/summary', async (_req, res) => {
+router.get('/funds/summary', authorizePermission('condo_funds.view'), async (_req, res) => {
   const catalogRes = await query(
     `SELECT * FROM provision_catalog ORDER BY sort_order, created_at`
   );
@@ -3003,7 +3003,7 @@ router.get('/funds/summary', async (_req, res) => {
 });
 
 // GET /condominium/fund-entries — historial paginado del libro auxiliar
-router.get('/fund-entries', async (req, res) => {
+router.get('/fund-entries', authorizePermission('condo_funds.view'), async (req, res) => {
   const { provision_id, limit = 100, offset = 0 } = req.query;
 
   // Calcular running balance en orden cronológico
@@ -3038,7 +3038,7 @@ router.get('/fund-entries', async (req, res) => {
 });
 
 // POST /condominium/fund-entries — registrar egreso / ajuste / reversión
-router.post('/fund-entries', authorize('ADMIN'), async (req, res) => {
+router.post('/fund-entries', authorizePermission('condo_funds.create'), async (req, res) => {
   const data = z.object({
     provision_id: z.string(),
     amount:       z.number().positive(),
@@ -3068,7 +3068,7 @@ router.post('/fund-entries', authorize('ADMIN'), async (req, res) => {
 // ── Libro de Ingresos y Egresos ───────────────────────────────
 
 // GET /condominium/reports/balance
-router.get('/reports/balance', async (req, res) => {
+router.get('/reports/balance', authorizePermission('condo_reports.view'), async (req, res) => {
   const { year, month_from, month_to } = req.query;
 
   const conditions = [];
@@ -3202,7 +3202,7 @@ router.get('/reports/balance', async (req, res) => {
 });
 
 // GET /condominium/reports/balance/pdf
-router.get('/reports/balance/pdf', async (req, res) => {
+router.get('/reports/balance/pdf', authorizePermission('condo_reports.download_pdf'), async (req, res) => {
   const { year, month_from, month_to } = req.query;
 
   // Reutilizar la misma lógica del balance

@@ -1,0 +1,16 @@
+.header { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin-bottom:1rem; }
+h1 { margin:0; font-size:1.6rem; color:#1e293b; }
+p { margin:.25rem 0 0; color:#64748b; }
+.layout { display:grid; grid-template-columns:260px minmax(0,1fr); gap:1rem; align-items:start; }
+.roles { display:grid; gap:.5rem; }
+.role { text-align:left; border:1px solid #dbe3ef; background:white; border-radius:8px; padding:.75rem; cursor:pointer; color:#1e293b; }
+.role.active { border-color:#2563eb; box-shadow:0 0 0 2px #dbeafe; }
+.role span { display:block; font-weight:700; }
+.role small { color:#64748b; }
+.permissions { display:grid; gap:.75rem; }
+.group { background:white; border:1px solid #e2e8f0; border-radius:8px; padding:.85rem; }
+.group header { display:flex; justify-content:space-between; align-items:center; margin-bottom:.6rem; }
+h2 { margin:0; font-size:1rem; color:#334155; }
+.permission { display:grid; grid-template-columns:2rem 1fr; align-items:center; padding:.45rem .25rem; border-top:1px solid #f1f5f9; }
+.permission code { display:block; color:#64748b; font-size:.78rem; margin-top:.15rem; }
+.notice, .empty { background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; border-radius:8px; padding:1rem; }

@@ -4,7 +4,7 @@
 <div class="page">
   <div class="page-header">
     <h2>Períodos de Alícuotas</h2>
-    <button pButton icon="pi pi-plus" label="Nuevo período" (click)="openNewPeriod()"></button>
+    <button *appCan="periodPermissions.create" pButton icon="pi pi-plus" label="Nuevo período" (click)="openNewPeriod()"></button>
   </div>
 
   <p-table [value]="periods" [loading]="loading" stripedRows styleClass="p-datatable-sm p-datatable-gridlines">
@@ -16,7 +16,9 @@
         <th>Total general</th>
         <th>Pagos</th>
         <th>Estado</th>
-        <th style="width:150px">Acciones</th>
+        @if (canShowPeriodActions) {
+          <th style="width:150px">Acciones</th>
+        }
       </tr>
     </ng-template>
     <ng-template pTemplate="body" let-p>
@@ -35,22 +37,24 @@
           <span class="payments-pill">{{ p.paid_count || 0 }} / {{ p.total_payments || 0 }}</span>
         </td>
         <td><p-tag [value]="periodStatusLabel(p.status)" [severity]="severity(p.status)" /></td>
-        <td class="text-center">
-          <button pButton icon="pi pi-eye" [rounded]="true" [text]="true"
-            [routerLink]="['/condominium/periods', p.id]" pTooltip="Ver detalle"></button>
-          @if (p.status === 'DRAFT') {
-            <button pButton icon="pi pi-pencil" [rounded]="true" [text]="true" severity="secondary"
-              (click)="openEditPeriod(p)" pTooltip="Editar período" [disabled]="saving"></button>
-          }
-          @if (p.status !== 'CLOSED') {
-            <button pButton icon="pi pi-trash" [rounded]="true" [text]="true" severity="danger"
-              (click)="confirmDelete(p)" pTooltip="Eliminar período" [disabled]="deleting"></button>
-          }
-        </td>
+        @if (canShowPeriodActions) {
+          <td class="text-center">
+            <button *appCan="periodPermissions.view" pButton icon="pi pi-eye" [rounded]="true" [text]="true"
+              [routerLink]="['/condominium/periods', p.id]" pTooltip="Ver detalle"></button>
+            @if (p.status === 'DRAFT') {
+              <button *appCan="periodPermissions.update" pButton icon="pi pi-pencil" [rounded]="true" [text]="true" severity="secondary"
+                (click)="openEditPeriod(p)" pTooltip="Editar período" [disabled]="saving"></button>
+            }
+            @if (p.status !== 'CLOSED') {
+              <button *appCan="periodPermissions.delete" pButton icon="pi pi-trash" [rounded]="true" [text]="true" severity="danger"
+                (click)="confirmDelete(p)" pTooltip="Eliminar período" [disabled]="deleting"></button>
+            }
+          </td>
+        }
       </tr>
     </ng-template>
     <ng-template pTemplate="emptymessage">
-      <tr><td colspan="7" class="text-center p-4 text-color-secondary">No hay períodos creados aún</td></tr>
+      <tr><td [attr.colspan]="canShowPeriodActions ? 7 : 6" class="text-center p-4 text-color-secondary">No hay períodos creados aún</td></tr>
     </ng-template>
   </p-table>
 </div>
@@ -120,6 +124,7 @@
                 </div>
               </div>
               <p-inputNumber [(ngModel)]="row.amount" [min]="0" [minFractionDigits]="2" prefix="$"
+                [disabled]="!canEditDialog"
                 styleClass="amount-input" inputStyleClass="text-right" (ngModelChange)="markFixedFeeOverride(row)" />
             </div>
           }
@@ -162,7 +167,7 @@
         <div class="items-list">
           @for (item of lineItems; track item.expenseItemId) {
             <div class="item-row" [class.item-row--off]="!item.selected">
-              <p-checkbox [(ngModel)]="item.selected" [binary]="true" />
+              <p-checkbox [(ngModel)]="item.selected" [binary]="true" [disabled]="!canEditDialog" />
 
               <div class="item-info">
                 <span class="item-name">{{ item.name }}</span>
@@ -186,7 +191,7 @@
                 <input pInputText type="number"
                   [(ngModel)]="item.amount"
                   min="0" step="0.01"
-                  [disabled]="!item.selected"
+                  [disabled]="!item.selected || !canEditDialog"
                   class="amount-input text-right"
                 />
               }
@@ -205,7 +210,7 @@
           <h4 class="section-title">Gastos adicionales del mes</h4>
           <p class="section-sub">Gastos únicos o no configurados en el catálogo.</p>
         </div>
-        <button pButton icon="pi pi-plus" label="Agregar"
+        <button *appCan="[periodPermissions.create, periodPermissions.update]" pButton icon="pi pi-plus" label="Agregar"
           class="p-button-outlined p-button-sm" (click)="addAdHoc()"></button>
       </div>
 
@@ -222,7 +227,7 @@
             min="0" step="0.01"
             class="amount-input text-right"
           />
-          <button pButton icon="pi pi-times" [text]="true" [rounded]="true"
+          <button *appCan="[periodPermissions.create, periodPermissions.update]" pButton icon="pi pi-times" [text]="true" [rounded]="true"
             severity="danger" class="p-button-sm" (click)="removeAdHoc(i)"></button>
         </div>
       }
@@ -261,7 +266,7 @@
         <div class="items-list">
           @for (p of provisionItems; track p.id) {
             <div class="item-row" [class.item-row--off]="!p.selected">
-              <p-checkbox [(ngModel)]="p.selected" [binary]="true" />
+              <p-checkbox [(ngModel)]="p.selected" [binary]="true" [disabled]="!canEditDialog" />
               <div class="item-info">
                 <span class="item-name">{{ p.name }}</span>
                 <div class="item-badges">
@@ -283,7 +288,7 @@
                 <input pInputText type="number"
                   [(ngModel)]="p.customValue"
                   min="0" step="0.01"
-                  [disabled]="!p.selected"
+                  [disabled]="!p.selected || !canEditDialog"
                   class="amount-input text-right"
                 />
               } @else {
@@ -347,7 +352,7 @@
   <ng-template pTemplate="footer">
     <button pButton label="Cancelar" icon="pi pi-times" class="p-button-text p-button-secondary"
       (click)="showDialog = false"></button>
-    <button pButton [label]="editingPeriod ? 'Guardar cambios' : 'Crear período'" icon="pi pi-check"
+    <button *appCan="[periodPermissions.create, periodPermissions.update]" pButton [label]="editingPeriod ? 'Guardar cambios' : 'Crear período'" icon="pi pi-check"
       [loading]="saving" [disabled]="isDialogFixedBilling ? defaultFixedFee <= 0 : grandTotal === 0" (click)="savePeriod()"></button>
   </ng-template>
 </p-dialog>
@@ -367,7 +372,7 @@
           <strong>Lectura y registro asistido</strong>
           <p>Los archivos se leen uno por uno. Tras confirmar la coincidencia, el comprobante se sube al bucket y su valor se registra en la alícuota de este período.</p>
         </div>
-        <label for="bulk-receipts" class="p-button p-component">
+        <label *appCan="paymentPermissions.scanOcr" for="bulk-receipts" class="p-button p-component">
           <i class="pi pi-upload p-button-icon p-button-icon-left"></i>
           <span class="p-button-label">Agregar comprobantes</span>
         </label>
@@ -397,7 +402,7 @@
                 <div class="receipt-state"><i class="pi pi-spin pi-spinner"></i> Leyendo OCR…</div>
               } @else if (receipt.status === 'error') {
                 <div class="receipt-state receipt-state--error"><i class="pi pi-times-circle"></i> {{ receipt.error }}
-                  <button pButton label="Asignar manualmente" size="small" [text]="true" (click)="openManualAssignment(receipt)"></button>
+                  <button *appCan="paymentPermissions.scanOcr" pButton label="Asignar manualmente" size="small" [text]="true" (click)="openManualAssignment(receipt)"></button>
                 </div>
               } @else if (receipt.status === 'confirming') {
                 <div class="receipt-state"><i class="pi pi-spin pi-cloud-upload"></i> Subiendo al bucket y registrando pago…</div>
@@ -446,7 +451,7 @@
                         <div class="manual-confirm-grid">
                           <label class="manual-field"><span>3. Valor del comprobante</span><input pInputText type="number" [(ngModel)]="receipt.amount" min="0.01" step="0.01" class="text-right" /></label>
                           <label class="manual-field"><span>4. Fecha del comprobante</span><input pInputText [(ngModel)]="receipt.paymentDate" placeholder="YYYY-MM-DD" /></label>
-                          <button pButton icon="pi pi-check" label="Confirmar registro" [disabled]="!canConfirmReceipt(receipt)" (click)="confirmReceipt(receipt)"></button>
+                          <button *appCan="paymentPermissions.scanOcr" pButton icon="pi pi-check" label="Confirmar registro" [disabled]="!canConfirmReceipt(receipt)" (click)="confirmReceipt(receipt)"></button>
                         </div>
                         @if (!isReceiptDateInPeriod(receipt)) { <small class="receipt-warning">La fecha debe pertenecer al período seleccionado.</small> }
                       }
@@ -470,7 +475,7 @@
                           } @else if (!isReceiptDateInPeriod(receipt)) {
                             <small class="receipt-warning">La fecha debe pertenecer a {{ monthName(bulkPeriod.month) }} {{ bulkPeriod.year }}.</small>
                           }
-                          <button pButton icon="pi pi-check" [label]="'Confirmar ' + receipt.match.owner.apartmentNumber"
+                          <button *appCan="paymentPermissions.scanOcr" pButton icon="pi pi-check" [label]="'Confirmar ' + receipt.match.owner.apartmentNumber"
                             [disabled]="!canConfirmReceipt(receipt)" (click)="confirmReceipt(receipt)"></button>
                         </div>
                       }
@@ -481,7 +486,7 @@
                     <div class="receipt-warning"><i class="pi pi-exclamation-triangle"></i> No se encontró un propietario que coincida con el remitente OCR.</div>
                   }
                   @if (!receipt.showManualAssignment) {
-                    <button pButton label="Asignar manualmente" icon="pi pi-pencil" size="small" [text]="true" (click)="openManualAssignment(receipt)"></button>
+                    <button *appCan="paymentPermissions.scanOcr" pButton label="Asignar manualmente" icon="pi pi-pencil" size="small" [text]="true" (click)="openManualAssignment(receipt)"></button>
                   }
                 </div>
               }

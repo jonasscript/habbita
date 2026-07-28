@@ -9,12 +9,15 @@ import { InputNumberModule } from 'primeng/inputnumber';
 import { TagModule } from 'primeng/tag';
 import { TooltipModule } from 'primeng/tooltip';
 import { DropdownModule } from 'primeng/dropdown';
-import { MessageService } from 'primeng/api';
+import { ConfirmDialogModule } from 'primeng/confirmdialog';
+import { ConfirmationService, MessageService } from 'primeng/api';
 import { forkJoin } from 'rxjs';
 import { ToastModule } from 'primeng/toast';
+import { AuthService } from '../../../core/services/auth.service';
 import { CondominiumService } from '../../../shared/models/condominium.service';
 import { CondoConfig, CondoOwner, CondoOwnerPaymentHistoryReport, CondoOwnerPaymentHistoryRow } from '../../../shared/models/models';
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 const MONTHS = ['Enero','Febrero','Marzo','Abril','Mayo','Junio',
   'Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
@@ -34,8 +37,9 @@ const EMPTY_HISTORY_REPORT: CondoOwnerPaymentHistoryReport = {
   selector: 'app-condo-owners',
   standalone: true,
   imports: [CommonModule, FormsModule, ReactiveFormsModule, TableModule, ButtonModule, DialogModule,
-    InputTextModule, InputNumberModule, TagModule, TooltipModule, DropdownModule, ToastModule],
-  providers: [MessageService],
+    InputTextModule, InputNumberModule, TagModule, TooltipModule, DropdownModule, ConfirmDialogModule,
+    ToastModule, HasPermissionDirective],
+  providers: [MessageService, ConfirmationService],
   templateUrl: './condo-owners.component.html',
   styleUrl: './condo-owners.component.css',
 })
@@ -43,6 +47,19 @@ export class CondoOwnersComponent implements OnInit {
   private svc = inject(CondominiumService);
   private fb = inject(FormBuilder);
   private msg = inject(MessageService);
+  private confirm = inject(ConfirmationService);
+  private auth = inject(AuthService);
+
+  readonly ownerPermissions = {
+    view: 'condo_owners.view',
+    create: 'condo_owners.create',
+    update: 'condo_owners.update',
+    delete: 'condo_owners.delete',
+    import: 'condo_owners.import',
+    viewReport: 'condo_reports.view',
+    downloadReport: 'condo_reports.download_pdf',
+    manageMora: 'condo_morosidad.manage_mora',
+  } as const;
 
   owners: CondoOwner[] = [];
   config: CondoConfig | null = null;
@@ -108,7 +125,28 @@ export class CondoOwnersComponent implements OnInit {
     ];
   }
 
-  ngOnInit() { this.load(); }
+  get canShowOwnerActions(): boolean {
+    return this.canAny([
+      this.ownerPermissions.update,
+      this.ownerPermissions.delete,
+      this.ownerPermissions.manageMora,
+    ]);
+  }
+
+  can(permission: string): boolean {
+    return this.auth.hasPermission(permission);
+  }
+
+  canAny(permissions: string[]): boolean {
+    return permissions.some(permission => this.can(permission));
+  }
+
+  ngOnInit() {
+    this.auth.refreshProfile().subscribe({
+      next: () => this.load(),
+      error: () => this.load(),
+    });
+  }
 
   load() {
     this.loading = true;
@@ -132,6 +170,7 @@ export class CondoOwnersComponent implements OnInit {
   }
 
   onImportFile(event: Event) {
+    if (!this.can(this.ownerPermissions.import)) return;
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
@@ -155,6 +194,8 @@ export class CondoOwnersComponent implements OnInit {
   }
 
   openDialog(owner?: CondoOwner) {
+    if (owner && !this.can(this.ownerPermissions.update)) return;
+    if (!owner && !this.can(this.ownerPermissions.create)) return;
     this.editingOwner = owner ?? null;
     this.form.reset();
     if (owner) this.form.patchValue(owner as any);
@@ -162,6 +203,8 @@ export class CondoOwnersComponent implements OnInit {
   }
 
   save() {
+    if (this.editingOwner && !this.can(this.ownerPermissions.update)) return;
+    if (!this.editingOwner && !this.can(this.ownerPermissions.create)) return;
     if (this.form.invalid) return;
     this.saving = true;
     const data = {
@@ -189,6 +232,7 @@ export class CondoOwnersComponent implements OnInit {
   }
 
   toggleOwner(owner: CondoOwner) {
+    if (!this.can(this.ownerPermissions.update)) return;
     this.svc.toggleOwner(owner.id).subscribe({
       next: () => {
         this.msg.add({ severity: 'info', summary: 'Estado actualizado', detail: '' });
@@ -197,7 +241,35 @@ export class CondoOwnersComponent implements OnInit {
     });
   }
 
+  confirmDeleteOwner(owner: CondoOwner) {
+    if (!this.can(this.ownerPermissions.delete)) return;
+    this.confirm.confirm({
+      header: 'Eliminar propietario',
+      message: `¿Eliminar a <strong>${owner.fullName}</strong> (${this.unitDisplay(owner.apartmentNumber)})? Esta acción no se puede deshacer.`,
+      icon: 'pi pi-exclamation-triangle',
+      acceptLabel: 'Eliminar',
+      rejectLabel: 'Cancelar',
+      acceptButtonStyleClass: 'p-button-danger',
+      accept: () => this.deleteOwner(owner),
+    });
+  }
+
+  private deleteOwner(owner: CondoOwner) {
+    this.svc.deleteOwner(owner.id).subscribe({
+      next: () => {
+        this.msg.add({ severity: 'success', summary: 'Propietario eliminado', detail: '' });
+        this.load();
+      },
+      error: (err) => this.msg.add({
+        severity: 'error',
+        summary: 'No se pudo eliminar',
+        detail: err.error?.message || 'El propietario puede tener movimientos relacionados.',
+      }),
+    });
+  }
+
   openMoraDialog(owner: CondoOwner) {
+    if (!this.can(this.ownerPermissions.manageMora)) return;
     this.moraOwner = owner;
     this.moraAmount = 0;
     this.moraOperation = 'SUBTRACT';
@@ -205,6 +277,7 @@ export class CondoOwnersComponent implements OnInit {
   }
 
   applyMora() {
+    if (!this.can(this.ownerPermissions.manageMora)) return;
     if (!this.moraOwner) return;
     this.saving = true;
     this.svc.adjustMora(this.moraOwner.id, this.moraAmount, this.moraOperation).subscribe({
@@ -219,11 +292,13 @@ export class CondoOwnersComponent implements OnInit {
   }
 
   openHistoryReport() {
+    if (!this.can(this.ownerPermissions.viewReport)) return;
     this.showHistoryReport = true;
     this.loadHistoryReport();
   }
 
   loadHistoryReport() {
+    if (!this.can(this.ownerPermissions.viewReport)) return;
     this.loadingHistoryReport = true;
     this.svc.getOwnerPaymentHistoryReport({
       ownerId: this.historyOwnerId || undefined,
@@ -242,6 +317,7 @@ export class CondoOwnersComponent implements OnInit {
   }
 
   downloadHistoryCsv() {
+    if (!this.can(this.ownerPermissions.downloadReport)) return;
     const rows = this.historyReport.rows;
     if (!rows.length) return;
     const headers = [

@@ -7,12 +7,12 @@
       <p class="page-subtitle">Rotación diaria de mañana, tarde, noche y descanso.</p>
     </div>
     <div class="header-actions">
-      <p-button label="Vacaciones" icon="pi pi-sun" severity="warning" [outlined]="true"
+      <p-button *appCan="'vacations.view'" label="Vacaciones" icon="pi pi-sun" severity="warning" [outlined]="true"
         (onClick)="openVacationDialog()" />
-      <p-button label="Asignar manualmente" icon="pi pi-pencil" severity="secondary" [outlined]="true"
+      <p-button *appCan="['shifts.create', 'shifts.update']" label="Asignar manualmente" icon="pi pi-pencil" severity="secondary" [outlined]="true"
         (onClick)="openManualAssignment()" />
-      <p-button label="Generar rotación" icon="pi pi-sync" (onClick)="openGenerateDialog()" />
-      <p-button label="Exportar PDF" icon="pi pi-file-pdf" severity="danger" [outlined]="true"
+      <p-button *appCan="'shifts.generate'" label="Generar rotación" icon="pi pi-sync" (onClick)="openGenerateDialog()" />
+      <p-button *appCan="'shifts.download_pdf'" label="Exportar PDF" icon="pi pi-file-pdf" severity="danger" [outlined]="true"
         [disabled]="!scheduleComplete()" [loading]="downloading()" (onClick)="exportPdf()" />
     </div>
   </div>
@@ -72,7 +72,7 @@
                       <td [class.outside-month]="!day" [class.today]="day && isToday(day)">
                         @if (day; as activeDay) {
                           @if (getRoleAssignment(activeDay, role); as assignment) {
-                            <button type="button" class="schedule-cell assigned" [class.vacation-conflict]="isEmployeeOnVacation(assignment.employee_id, activeDay)" [style.--shift-color]="role.color"
+                            <button type="button" class="schedule-cell assigned" [class.vacation-conflict]="isEmployeeOnVacation(assignment.employee_id, activeDay)" [style.--shift-color]="role.color" [disabled]="!canManageShifts"
                               (click)="openManualAssignment(activeDay, role)">
                               <strong>{{ employeeName(assignment) }}</strong>
                               @if (isEmployeeOnVacation(assignment.employee_id, activeDay)) {
@@ -81,7 +81,7 @@
                               <small>{{ role.schedule }}</small>
                             </button>
                           } @else {
-                            <button type="button" class="schedule-cell" [style.--shift-color]="role.color"
+                            <button type="button" class="schedule-cell" [style.--shift-color]="role.color" [disabled]="!canManageShifts"
                               (click)="openManualAssignment(activeDay, role)">
                               <span class="empty-cell"><i class="pi pi-plus"></i> Asignar</span>
                             </button>

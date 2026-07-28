@@ -17,6 +17,7 @@ import { DividerModule } from 'primeng/divider';
 import { MessageService, ConfirmationService } from 'primeng/api';
 import { CondominiumService } from '../../../shared/models/condominium.service';
 import { ProvisionCatalogItem } from '../../../shared/models/models';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
   selector: 'app-condo-provisions',
@@ -26,7 +27,7 @@ import { ProvisionCatalogItem } from '../../../shared/models/models';
     TableModule, ButtonModule, TagModule, DialogModule,
     InputTextModule, InputTextareaModule, InputNumberModule,
     SelectButtonModule, ToggleButtonModule,
-    ToastModule, TooltipModule, ConfirmDialogModule, DividerModule,
+    ToastModule, TooltipModule, ConfirmDialogModule, DividerModule, HasPermissionDirective,
   ],
   providers: [MessageService, ConfirmationService],
   templateUrl: './condo-provisions.component.html',

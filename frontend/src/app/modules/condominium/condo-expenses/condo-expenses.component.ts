@@ -18,6 +18,7 @@ import { ConfirmationService, MessageService } from 'primeng/api';
 import { CondominiumService } from '../../../shared/models/condominium.service';
 import { CondoConfig, CondoExpenseItem, CondoExpenseItemsResponse, ExpenseCategory, ExpenseType } from '../../../shared/models/models';
 import { terminologyFromConfig } from '../../../shared/models/condo-terminology';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 const CATEGORY_LABELS: Record<ExpenseCategory, string> = {
   MAINTENANCE:    'Mantenimiento',
@@ -47,7 +48,7 @@ type TagSeverity = 'success' | 'info' | 'secondary' | 'contrast' | 'warning' | '
     TableModule, ButtonModule, DialogModule,
     InputTextModule, InputNumberModule, InputTextareaModule,
     SelectButtonModule, DropdownModule, TagModule,
-    ToastModule, TooltipModule, ConfirmDialogModule,
+    ToastModule, TooltipModule, ConfirmDialogModule, HasPermissionDirective,
   ],
   providers: [MessageService, ConfirmationService],
   templateUrl: './condo-expenses.component.html',

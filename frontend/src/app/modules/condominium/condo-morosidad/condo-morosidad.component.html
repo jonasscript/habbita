@@ -31,7 +31,7 @@
             <td>{{ owner.participationPct }}%</td>
             <td>
               <span class="mora-badge">${{ owner.moraAmount | number:'1.2-2' }}</span>
-              <button pButton icon="pi pi-dollar" label="Pagar mora" [text]="true" size="small"
+              <button *appCan="'condo_morosidad.manage_mora'" pButton icon="pi pi-dollar" label="Pagar mora" [text]="true" size="small"
                 class="pay-mora-btn" (click)="openMoraPayment(owner)"></button>
             </td>
             <td>
@@ -150,7 +150,7 @@
           </div>
           <div class="mora-payment-actions">
             <button pButton label="Cancelar" [outlined]="true" (click)="showMoraPayment=false"></button>
-            <button pButton label="Registrar abono" icon="pi pi-check" [loading]="savingMoraPayment"
+            <button *appCan="'condo_morosidad.manage_mora'" pButton label="Registrar abono" icon="pi pi-check" [loading]="savingMoraPayment"
               [disabled]="!moraPaymentFile || !moraPaymentAmount || moraPaymentAmount > selectedOwner.moraAmount"
               (click)="saveMoraPayment()"></button>
           </div>

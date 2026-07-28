@@ -8,11 +8,12 @@ import { MessageService } from 'primeng/api';
 import { AuthService } from '../../../core/services/auth.service';
 import { AppMenuOption } from '../../../shared/models/models';
 import { SecurityRole, SecurityService } from '../../../shared/models/security.service';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
   selector: 'app-security-role-menu-options',
   standalone: true,
-  imports: [CommonModule, FormsModule, ButtonModule, CheckboxModule, ToastModule],
+  imports: [CommonModule, FormsModule, ButtonModule, CheckboxModule, ToastModule, HasPermissionDirective],
   providers: [MessageService],
   templateUrl: './security-role-menu-options.component.html',
   styleUrl: './security-role-menu-options.component.css',
@@ -64,14 +65,19 @@ export class SecurityRoleMenuOptionsComponent implements OnInit {
 
   isSelected(id: string) { return this.selected.has(id); }
 
+  get canEditAssignments(): boolean {
+    return this.auth.hasPermission('role_menu_options.update');
+  }
+
   toggle(menu: AppMenuOption) {
+    if (!this.canEditAssignments || this.selectedRole?.code === 'ADMIN') return;
     const descendants = this.flatten([menu]).map(item => item.id);
     const add = !this.selected.has(menu.id);
     descendants.forEach(id => add ? this.selected.add(id) : this.selected.delete(id));
   }
 
   save() {
-    if (!this.selectedRole) return;
+    if (!this.selectedRole || !this.canEditAssignments) return;
     this.saving = true;
     this.svc.updateRoleMenu(this.selectedRole.id, [...this.selected]).subscribe({
       next: () => {

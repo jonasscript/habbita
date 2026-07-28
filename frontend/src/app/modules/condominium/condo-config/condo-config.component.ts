@@ -14,6 +14,7 @@ import { TagModule } from 'primeng/tag';
 import { ConfirmDialogModule } from 'primeng/confirmdialog';
 import { MessageService, ConfirmationService } from 'primeng/api';
 import { CondominiumService } from '../../../shared/models/condominium.service';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
   selector: 'app-condo-config',
@@ -21,7 +22,7 @@ import { CondominiumService } from '../../../shared/models/condominium.service';
   imports: [
     CommonModule, ReactiveFormsModule, FormsModule, RouterModule, CardModule, InputTextModule,
     InputNumberModule, SelectButtonModule, ToggleButtonModule,
-    DividerModule, ButtonModule, ToastModule, TagModule, ConfirmDialogModule,
+    DividerModule, ButtonModule, ToastModule, TagModule, ConfirmDialogModule, HasPermissionDirective,
   ],
   providers: [MessageService, ConfirmationService],
   templateUrl: './condo-config.component.html',

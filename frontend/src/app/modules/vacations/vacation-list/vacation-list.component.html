@@ -36,9 +36,9 @@
           <td><span class="status-badge {{ r.status }}">{{ r.status }}</span></td>
           <td>
             @if (r.status === 'PENDING') {
-              <p-button icon="pi pi-check" [text]="true" severity="success"
+              <p-button *appCan="'vacations.approve'" icon="pi pi-check" [text]="true" severity="success"
                         pTooltip="Aprobar" (onClick)="review(r.id, 'APPROVED')" />
-              <p-button icon="pi pi-times" [text]="true" severity="danger"
+              <p-button *appCan="'vacations.approve'" icon="pi pi-times" [text]="true" severity="danger"
                         pTooltip="Rechazar" (onClick)="review(r.id, 'REJECTED')" />
             }
           </td>

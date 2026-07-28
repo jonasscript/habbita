@@ -7,7 +7,7 @@
       <h2>Provisiones Financieras</h2>
       <p class="page-sub">Catálogo de provisiones que se aplican al generar cada período de alícuotas.</p>
     </div>
-    <button pButton icon="pi pi-plus" label="Nueva provisión" (click)="openNew()"></button>
+    <button *appCan="'condo_provisions.create'" pButton icon="pi pi-plus" label="Nueva provisión" (click)="openNew()"></button>
   </div>
 
   <p-table
@@ -52,14 +52,14 @@
         </td>
         <td class="text-center text-color-secondary">{{ p.sort_order }}</td>
         <td class="text-center">
-          <button pButton icon="pi pi-pencil" [text]="true" [rounded]="true"
+          <button *appCan="'condo_provisions.update'" pButton icon="pi pi-pencil" [text]="true" [rounded]="true"
             pTooltip="Editar" (click)="openEdit(p)"></button>
-          <button pButton
+          <button *appCan="'condo_provisions.update'" pButton
             [icon]="p.is_active ? 'pi pi-eye-slash' : 'pi pi-eye'"
             [text]="true" [rounded]="true"
             [pTooltip]="p.is_active ? 'Desactivar' : 'Activar'"
             (click)="toggleActive(p)"></button>
-          <button pButton icon="pi pi-trash" [text]="true" [rounded]="true" severity="danger"
+          <button *appCan="'condo_provisions.delete'" pButton icon="pi pi-trash" [text]="true" [rounded]="true" severity="danger"
             pTooltip="Eliminar" (click)="delete(p)"></button>
         </td>
       </tr>
@@ -157,7 +157,7 @@
   <ng-template pTemplate="footer">
     <button pButton label="Cancelar" [outlined]="true"
       (click)="showDialog = false" [disabled]="saving"></button>
-    <button pButton [label]="editing ? 'Guardar cambios' : 'Crear provisión'" icon="pi pi-check"
+    <button *appCan="['condo_provisions.create', 'condo_provisions.update']" pButton [label]="editing ? 'Guardar cambios' : 'Crear provisión'" icon="pi pi-check"
       [loading]="saving" [disabled]="!name.trim()" (click)="save()"></button>
   </ng-template>
 </p-dialog>

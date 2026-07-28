@@ -6,9 +6,9 @@
       <p>Catálogo de permisos por módulo y acción.</p>
     </div>
     <div class="header-actions">
-      <button pButton icon="pi pi-box" label="Componente" outlined (click)="openComponent()"></button>
-      <button pButton icon="pi pi-bolt" label="Acción" outlined (click)="openAction()"></button>
-      <button pButton icon="pi pi-plus" label="Permiso" (click)="openNew()"></button>
+      <button *appCan="'permissions.create'" pButton icon="pi pi-box" label="Componente" outlined (click)="openComponent()"></button>
+      <button *appCan="'permissions.create'" pButton icon="pi pi-bolt" label="Acción" outlined (click)="openAction()"></button>
+      <button *appCan="'permissions.create'" pButton icon="pi pi-plus" label="Permiso" (click)="openNew()"></button>
     </div>
   </header>
 
@@ -38,8 +38,8 @@
           <p-tag [severity]="permission.is_active ? 'success' : 'danger'" [value]="permission.is_active ? 'Activo' : 'Inactivo'" />
         </td>
         <td class="actions">
-          <button pButton icon="pi pi-pencil" text rounded (click)="openEdit(permission)"></button>
-          <button pButton icon="pi pi-ban" text rounded severity="danger" (click)="deletePermission(permission)"></button>
+          <button *appCan="'permissions.update'" pButton icon="pi pi-pencil" text rounded (click)="openEdit(permission)"></button>
+          <button *appCan="'permissions.delete'" pButton icon="pi pi-ban" text rounded severity="danger" (click)="deletePermission(permission)"></button>
         </td>
       </tr>
     </ng-template>
@@ -62,7 +62,7 @@
   </div>
   <ng-template pTemplate="footer">
     <button pButton label="Cancelar" text (click)="showDialog=false"></button>
-    <button pButton label="Guardar" icon="pi pi-save" (click)="save()"></button>
+    <button *appCan="['permissions.create', 'permissions.update']" pButton label="Guardar" icon="pi pi-save" (click)="save()"></button>
   </ng-template>
 </p-dialog>
 
@@ -77,7 +77,7 @@
   </div>
   <ng-template pTemplate="footer">
     <button pButton label="Cancelar" text (click)="showComponentDialog=false"></button>
-    <button pButton label="Crear" icon="pi pi-check" (click)="saveComponent()"></button>
+    <button *appCan="'permissions.create'" pButton label="Crear" icon="pi pi-check" (click)="saveComponent()"></button>
   </ng-template>
 </p-dialog>
 
@@ -92,6 +92,6 @@
   </div>
   <ng-template pTemplate="footer">
     <button pButton label="Cancelar" text (click)="showActionDialog=false"></button>
-    <button pButton label="Crear" icon="pi pi-check" (click)="saveAction()"></button>
+    <button *appCan="'permissions.create'" pButton label="Crear" icon="pi pi-check" (click)="saveAction()"></button>
   </ng-template>
 </p-dialog>

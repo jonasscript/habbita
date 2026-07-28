@@ -11,6 +11,7 @@ import { ConfirmDialogModule } from 'primeng/confirmdialog';
 import { ConfirmationService, MessageService } from 'primeng/api';
 import { HttpClient }    from '@angular/common/http';
 import { environment }   from '../../../../environments/environment';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
   selector: 'app-announcement-list',
@@ -19,7 +20,7 @@ import { environment }   from '../../../../environments/environment';
   styleUrl: './announcement-list.component.css',
   imports: [
     CommonModule, RouterModule, FormsModule,
-    TableModule, ButtonModule, TagModule, DropdownModule, ToastModule, ConfirmDialogModule,
+    TableModule, ButtonModule, TagModule, DropdownModule, ToastModule, ConfirmDialogModule, HasPermissionDirective,
   ],
   providers: [MessageService, ConfirmationService],
   templateUrl: './announcement-list.component.html',
@@ -49,11 +50,15 @@ export class AnnouncementListComponent implements OnInit {
   sendNow(id: string) {
     this.conf.confirm({
       message: '¿Enviar el comunicado ahora?',
-      accept: () => {
-        this.http.post<any>(`${environment.apiUrl}/announcements/${id}/send`, {}).subscribe({
-          next: (r) => { this.msg.add({ severity: 'success', summary: 'OK', detail: r.message }); this.load(); },
-          error: (e) => this.msg.add({ severity: 'error', summary: 'Error', detail: e.error?.message }),
-        });
+      accept: () => this.persistSendNow(id),
+    });
+  }
+
+  private persistSendNow(id: string) {
+    this.http.post<any>(`${environment.apiUrl}/announcements/${id}/send`, {}).subscribe({
+      next: (r) => { this.msg.add({ severity: 'success', summary: 'OK', detail: r.message }); this.load(); },
+      error: (e) => {
+        this.msg.add({ severity: 'error', summary: 'Error', detail: e.error?.message });
       },
     });
   }

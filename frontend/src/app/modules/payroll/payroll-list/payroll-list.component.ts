@@ -7,6 +7,7 @@ import { TagModule }     from 'primeng/tag';
 import { TooltipModule } from 'primeng/tooltip';
 import { MessageModule } from 'primeng/message';
 import { PayrollService } from '../../../shared/models/payroll.service';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 const MONTHS_ES = [
   '', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
@@ -18,7 +19,7 @@ const MONTHS_ES = [
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './payroll-list.component.css',
-  imports: [CommonModule, RouterModule, TableModule, ButtonModule, TagModule, TooltipModule, MessageModule],
+  imports: [CommonModule, RouterModule, TableModule, ButtonModule, TagModule, TooltipModule, MessageModule, HasPermissionDirective],
   templateUrl: './payroll-list.component.html',
 })
 export class PayrollListComponent implements OnInit {

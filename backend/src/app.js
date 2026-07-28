@@ -62,6 +62,7 @@ const registerApiRoutes = (base) => {
 };
 
 registerApiRoutes('/api/v1');
+registerApiRoutes('/api');
 // registerApiRoutes('/habbita-api/api/v1');
 // registerApiRoutes('/habbita-api');
 registerApiRoutes('/porton_del_rio_api/api/v1');

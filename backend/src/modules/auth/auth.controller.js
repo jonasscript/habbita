@@ -17,6 +17,20 @@ const changePasswordSchema = z.object({
   newPassword:     z.string().min(8),
 });
 
+const issueSession = async (userId) => {
+  const profile = await getUserSecurityProfile(userId);
+  if (!profile) throw new AppError('Usuario no encontrado o inactivo', 401);
+
+  const token = jwt.sign({ sub: userId, role: profile.role.code }, config.jwtSecret, {
+    expiresIn: config.jwtExpiresIn,
+  });
+  const refreshToken = jwt.sign({ sub: userId, type: 'refresh' }, config.jwtSecret, {
+    expiresIn: '30d',
+  });
+
+  return { token, refreshToken, user: profile };
+};
+
 // POST /auth/login
 const login = async (req, res) => {
   const { email, password } = loginSchema.parse(req.body);
@@ -31,19 +45,7 @@ const login = async (req, res) => {
   const valid = await bcrypt.compare(password, user.password);
   if (!valid) throw new AppError('Credenciales inválidas', 401);
 
-  const profile = await getUserSecurityProfile(user.id);
-  if (!profile) throw new AppError('Usuario no encontrado o inactivo', 401);
-
-  const token = jwt.sign({ sub: user.id, role: profile.role.code }, config.jwtSecret, {
-    expiresIn: config.jwtExpiresIn,
-  });
-
-  // refreshToken tiene mayor TTL para permitir renovación silenciosa
-  const refreshToken = jwt.sign({ sub: user.id, type: 'refresh' }, config.jwtSecret, {
-    expiresIn: '30d',
-  });
-
-  success(res, { token, refreshToken, user: profile });
+  success(res, await issueSession(user.id));
 };
 
 // GET /auth/me
@@ -113,4 +115,9 @@ const changePassword = async (req, res) => {
   success(res, null, 200, 'Contraseña actualizada');
 };
 
-module.exports = { login, me, refresh, changePassword };
+module.exports = {
+  login,
+  me,
+  refresh,
+  changePassword,
+};

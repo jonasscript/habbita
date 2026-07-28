@@ -14,6 +14,8 @@ import { InputTextModule } from 'primeng/inputtext';
 import { MessageService, PrimeNGConfig } from 'primeng/api';
 import { HttpClient } from '@angular/common/http';
 import { environment } from '../../../../environments/environment';
+import { AuthService } from '../../../core/services/auth.service';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 type RotationRole = 'morning' | 'afternoon' | 'night' | 'rest';
 
@@ -91,7 +93,7 @@ const CALENDAR_SPANISH_LOCALE = {
   imports: [
     CommonModule, FormsModule, ButtonModule, CalendarModule, DropdownModule,
     MultiSelectModule, CheckboxModule, InputNumberModule, DialogModule, ToastModule, TooltipModule,
-    InputTextModule,
+    InputTextModule, HasPermissionDirective,
   ],
   providers: [MessageService],
   templateUrl: './shift-calendar.component.html',
@@ -159,8 +161,12 @@ export class ShiftCalendarComponent implements OnInit {
     return weeks;
   });
 
-  constructor(private http: HttpClient, private msg: MessageService, private primeNgConfig: PrimeNGConfig) {
+  constructor(private http: HttpClient, private msg: MessageService, private primeNgConfig: PrimeNGConfig, private auth: AuthService) {
     this.primeNgConfig.setTranslation(CALENDAR_SPANISH_LOCALE);
+  }
+
+  get canManageShifts(): boolean {
+    return this.auth.hasPermission('shifts.create') || this.auth.hasPermission('shifts.update');
   }
 
   ngOnInit() {
@@ -275,6 +281,7 @@ export class ShiftCalendarComponent implements OnInit {
   }
 
   openManualAssignment(day?: Date, role?: RotationRoleView) {
+    if (!this.canManageShifts) return;
     const assignment = day && role ? this.getRoleAssignment(day, role) : undefined;
     this.manual = {
       employeeId: assignment?.employee_id || '',

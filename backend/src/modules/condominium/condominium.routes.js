@@ -5,8 +5,8 @@ const XLSX       = require('xlsx');
 const { query, getClient } = require('../../config/db');
 const AppError   = require('../../utils/AppError');
 const { success } = require('../../utils/response');
-const { authenticate, authorizePermission } = require('../../middleware/auth.middleware');
-const { uploadSingle } = require('../../services/upload.service');
+const { authenticate, authorizePermission, authorizeAnyPermission } = require('../../middleware/auth.middleware');
+const { uploadSingle, uploadSingleWithXml } = require('../../services/upload.service');
 const { uploadToCloudinary, deleteFromCloudinary } = require('../../services/cloudinary.service');
 const { sendAliquotEmail }   = require('../../services/email.service');
 const {
@@ -31,6 +31,10 @@ const uploadExcel = multer({
 
 const router = Router();
 router.use(authenticate);
+
+const ALIQUOT_EMAIL_DELAY_MS = 10_000;
+const ALIQUOT_EMAIL_STALE_MINUTES = 15;
+const aliquotEmailJobs = new Map();
 
 const OCR_IGNORED_NAME_WORDS = new Set(['DEL', 'DE', 'LA', 'LAS', 'LOS', 'Y', 'EL']);
 
@@ -64,6 +68,209 @@ function findPaymentAmountMatches(amount, payments) {
     const pending = Math.max(0, Number(payment.totalDue) - Number(payment.amountPaid));
     return payment.paymentStatus !== 'PAID' && Math.abs(pending - amount) <= 0.01;
   });
+}
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+const isActiveAliquotEmailJob = (job) => job && ['QUEUED', 'RUNNING'].includes(job.status);
+
+async function cleanupInterruptedAliquotEmailJobs(periodId) {
+  await query(
+    `UPDATE aliquot_payments
+     SET email_send_status = 'FAILED',
+         email_last_error = 'Proceso interrumpido',
+         updated_at = NOW()
+     WHERE period_id = $1
+       AND email_send_status IN ('QUEUED', 'SENDING')
+       AND COALESCE(email_last_attempt_at, updated_at) < NOW() - ($2 * INTERVAL '1 minute')`,
+    [periodId, ALIQUOT_EMAIL_STALE_MINUTES]
+  );
+}
+
+async function getAliquotEmailJobCounts(periodId, batchId = null) {
+  const params = [periodId];
+  const batchFilter = batchId ? 'AND email_batch_id = $2' : '';
+  if (batchId) params.push(batchId);
+  const { rows } = await query(
+    `SELECT
+       COUNT(*) FILTER (WHERE email_send_status = 'SENT')::int AS sent,
+       COUNT(*) FILTER (WHERE email_send_status = 'FAILED')::int AS failed,
+       COUNT(*) FILTER (WHERE email_send_status = 'QUEUED')::int AS queued,
+       COUNT(*) FILTER (WHERE email_send_status = 'SENDING')::int AS sending,
+       COUNT(*) FILTER (WHERE email_send_status = 'SKIPPED_NO_EMAIL')::int AS skipped,
+       COUNT(*) FILTER (WHERE email_send_status = 'NOT_SENT')::int AS not_sent
+     FROM aliquot_payments
+     WHERE period_id = $1 ${batchFilter}`,
+    params
+  );
+  const counts = rows[0] || {};
+  return {
+    sent: Number(counts.sent || 0),
+    failed: Number(counts.failed || 0),
+    queued: Number(counts.queued || 0),
+    sending: Number(counts.sending || 0),
+    skipped: Number(counts.skipped || 0),
+    notSent: Number(counts.not_sent || 0),
+  };
+}
+
+async function buildAliquotEmailJobStatus(periodId) {
+  await cleanupInterruptedAliquotEmailJobs(periodId);
+  const job = aliquotEmailJobs.get(periodId) || null;
+  const counts = await getAliquotEmailJobCounts(periodId, job?.batchId || null);
+  const activeTotal = job
+    ? job.total
+    : counts.sent + counts.failed + counts.queued + counts.sending + counts.skipped + counts.notSent;
+  return {
+    jobId: job?.jobId || null,
+    batchId: job?.batchId || null,
+    status: job?.status || 'IDLE',
+    total: activeTotal,
+    sent: counts.sent,
+    failed: counts.failed,
+    queued: counts.queued + counts.sending,
+    skipped: counts.skipped,
+    startedAt: job?.startedAt || null,
+    finishedAt: job?.finishedAt || null,
+  };
+}
+
+function retryDelayFromError(err) {
+  if (err?.statusCode !== 429 && err?.responseCode !== 454 && err?.responseCode !== 421) return 0;
+  const retryAfter = Number(err.retryAfterSeconds || 0);
+  const seconds = retryAfter > 0 ? Math.min(retryAfter, 120) : 60;
+  return seconds * 1000;
+}
+
+async function markAliquotEmailAttempt(paymentId, { dispatchId, batchId, senderUserId, recipient }) {
+  await query(
+    `UPDATE aliquot_payments
+     SET email_send_status = 'SENDING',
+         email_dispatch_id = $1,
+         email_batch_id = $2,
+         email_sent_by = $3,
+         email_last_recipient = $4,
+         email_last_attempt_at = NOW(),
+         email_attempt_count = COALESCE(email_attempt_count, 0) + 1,
+         email_last_error = NULL,
+         updated_by = $3
+     WHERE id = $5`,
+    [dispatchId, batchId, senderUserId, recipient, paymentId]
+  );
+}
+
+async function markAliquotEmailSuccess(paymentId, { dispatchId, batchId, senderUserId, recipient }) {
+  await query(
+    `UPDATE aliquot_payments
+     SET email_send_status = 'SENT',
+         email_dispatch_id = $1,
+         email_batch_id = $2,
+         email_sent_at = NOW(),
+         email_last_error = NULL,
+         email_sent_by = $3,
+         email_last_recipient = $4,
+         updated_by = $3
+     WHERE id = $5`,
+    [dispatchId, batchId, senderUserId, recipient, paymentId]
+  );
+}
+
+async function markAliquotEmailFailure(paymentId, { dispatchId, batchId, senderUserId, recipient, error }) {
+  await query(
+    `UPDATE aliquot_payments
+     SET email_send_status = 'FAILED',
+         email_dispatch_id = $1,
+         email_batch_id = $2,
+         email_last_error = $3,
+         email_sent_by = $4,
+         email_last_recipient = $5,
+         updated_by = $4
+     WHERE id = $6`,
+    [dispatchId, batchId, String(error?.message || error || 'No se pudo enviar el correo').slice(0, 2000), senderUserId, recipient, paymentId]
+  );
+}
+
+async function sendAliquotEmailWithTracking(payment, { senderUserId, batchId, sharedPeriodPdfs }) {
+  const dispatchId = newId();
+  const recipient = payment.owner_email;
+  const attachments = await buildAliquotEmailAttachments(payment, sharedPeriodPdfs);
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await markAliquotEmailAttempt(payment.id, { dispatchId, batchId, senderUserId, recipient });
+    try {
+      await sendAliquotEmail(payment, attachments);
+      await markAliquotEmailSuccess(payment.id, { dispatchId, batchId, senderUserId, recipient });
+      return;
+    } catch (err) {
+      const retryDelay = attempt === 0 ? retryDelayFromError(err) : 0;
+      if (retryDelay > 0) {
+        await sleep(retryDelay);
+        continue;
+      }
+      await markAliquotEmailFailure(payment.id, { dispatchId, batchId, senderUserId, recipient, error: err });
+      throw err;
+    }
+  }
+}
+
+async function loadAliquotEmailBatchPayments(periodId, batchId) {
+  const { rows } = await query(
+    `SELECT ap.*, o.name AS owner_name, o.email AS owner_email, o.unit_number,
+            o.participation_pct, o.mora_amount::float AS owner_mora_amount,
+            cep.month, cep.year, cep.total_expenses,
+            cep.total_provisions, cep.grand_total,
+            cep.billing_mode, cep.default_fixed_fee,
+            cfg.module_label, cfg.unit_label, cfg.unit_label_short, cfg.unit_placeholder
+     FROM aliquot_payments ap
+     JOIN condo_owners o ON o.id = ap.owner_id
+     JOIN condo_expense_periods cep ON cep.id = ap.period_id
+     LEFT JOIN condo_config cfg ON TRUE
+     WHERE ap.period_id = $1
+       AND ap.email_batch_id = $2
+       AND ap.email_send_status = 'QUEUED'
+       AND o.email IS NOT NULL
+       AND ap.status IN ('PENDING', 'PARTIAL', 'OVERDUE')
+     ORDER BY o.unit_number`,
+    [periodId, batchId]
+  );
+  return rows;
+}
+
+async function runAliquotEmailJob(periodId) {
+  const job = aliquotEmailJobs.get(periodId);
+  if (!job) return;
+
+  job.status = 'RUNNING';
+  try {
+    const payments = await loadAliquotEmailBatchPayments(periodId, job.batchId);
+    const sharedPeriodPdfs = payments.length
+      ? {
+          periodSummaryData: await getPeriodSummaryPdfData(payments[0].period_id),
+          previousBalancePdf: await buildBalancePdfBuffer(previousMonthOf(payments[0].year, payments[0].month)),
+        }
+      : null;
+
+    for (const payment of payments) {
+      try {
+        await sendAliquotEmailWithTracking(payment, {
+          senderUserId: job.senderUserId,
+          batchId: job.batchId,
+          sharedPeriodPdfs,
+        });
+      } catch (err) {
+        console.error(`[aliquot-email-job] Error al enviar ${payment.id}:`, err.message);
+      }
+      if (payment !== payments[payments.length - 1]) await sleep(ALIQUOT_EMAIL_DELAY_MS);
+    }
+
+    const counts = await getAliquotEmailJobCounts(periodId, job.batchId);
+    job.status = counts.failed > 0 ? 'DONE_WITH_ERRORS' : 'DONE';
+  } catch (err) {
+    job.status = 'FAILED';
+    console.error(`[aliquot-email-job] Error en lote ${job.jobId}:`, err.message);
+  } finally {
+    job.finishedAt = new Date().toISOString();
+  }
 }
 
 // Un PDF de movimientos puede respaldar varios pagos. Solo se elimina del
@@ -504,7 +711,7 @@ router.get('/admin-expenses/summary', authorizePermission('condo_admin_expenses.
 });
 
 // POST /condominium/admin-expenses
-router.post('/admin-expenses', authorizePermission('condo_admin_expenses.create'), uploadSingle, async (req, res) => {
+router.post('/admin-expenses', authorizePermission('condo_admin_expenses.create'), uploadSingleWithXml, async (req, res) => {
   if (!req.file) throw new AppError('El recibo de compra es obligatorio', 400);
   const data = adminExpensePayloadSchema.parse(req.body);
 
@@ -541,35 +748,64 @@ router.post('/admin-expenses', authorizePermission('condo_admin_expenses.create'
 });
 
 // PATCH /condominium/admin-expenses/:id
-router.patch('/admin-expenses/:id', authorizePermission('condo_admin_expenses.update'), async (req, res) => {
+router.patch('/admin-expenses/:id', authorizePermission('condo_admin_expenses.update'), uploadSingleWithXml, async (req, res) => {
   const data = adminExpensePayloadSchema.partial().parse(req.body);
-  const { rows } = await query(
-    `UPDATE condo_admin_expenses SET
-       expense_date   = COALESCE($1, expense_date),
-       expense_type   = COALESCE($2, expense_type),
-       category       = COALESCE($3, category),
-       vendor         = COALESCE($4, vendor),
-       description    = COALESCE($5, description),
-       amount         = COALESCE($6, amount),
-       payment_method = COALESCE($7, payment_method),
-       notes          = COALESCE($8, notes),
-       updated_at     = NOW(),
-       updated_by     = $9
-     WHERE id = $10
-     RETURNING id`,
-    [data.expenseDate ?? null, data.expenseType ?? null, data.category ?? null,
-     data.vendor ?? null, data.description ?? null, data.amount ?? null,
-     data.paymentMethod ?? null, data.notes ?? null, req.user.id, req.params.id]
-  );
-  if (!rows[0]) throw new AppError('Gasto administrativo no encontrado', 404);
-  const updated = await query(
-    `SELECT ${ADMIN_EXPENSE_COLS}
-     FROM condo_admin_expenses ae
-     LEFT JOIN users u ON u.id = ae.registered_by
-     WHERE ae.id = $1`,
-    [req.params.id]
-  );
-  success(res, updated.rows[0]);
+  let uploadedReceipt = null;
+  let previousReceiptPublicId = null;
+
+  try {
+    if (req.file) {
+      const existing = await query(
+        'SELECT expense_date, receipt_public_id FROM condo_admin_expenses WHERE id = $1',
+        [req.params.id]
+      );
+      if (!existing.rows[0]) throw new AppError('Gasto administrativo no encontrado', 404);
+      previousReceiptPublicId = existing.rows[0].receipt_public_id;
+      const receiptDate = data.expenseDate || String(existing.rows[0].expense_date).slice(0, 10);
+      const folder = `habbita/condominio/gastos-administrativos/${receiptDate.slice(0, 7)}`;
+      uploadedReceipt = await uploadToCloudinary(
+        req.file.buffer,
+        folder,
+        req.file.mimetype,
+        req.file.originalname
+      );
+    }
+
+    const { rows } = await query(
+      `UPDATE condo_admin_expenses SET
+         expense_date       = COALESCE($1, expense_date),
+         expense_type       = COALESCE($2, expense_type),
+         category           = COALESCE($3, category),
+         vendor             = COALESCE($4, vendor),
+         description        = COALESCE($5, description),
+         amount             = COALESCE($6, amount),
+         payment_method     = COALESCE($7, payment_method),
+         notes              = COALESCE($8, notes),
+         receipt_url        = COALESCE($9, receipt_url),
+         receipt_public_id  = COALESCE($10, receipt_public_id),
+         updated_at         = NOW(),
+         updated_by         = $11
+       WHERE id = $12
+       RETURNING id`,
+      [data.expenseDate ?? null, data.expenseType ?? null, data.category ?? null,
+       data.vendor ?? null, data.description ?? null, data.amount ?? null,
+       data.paymentMethod ?? null, data.notes ?? null, uploadedReceipt?.url ?? null,
+       uploadedReceipt?.publicId ?? null, req.user.id, req.params.id]
+    );
+    if (!rows[0]) throw new AppError('Gasto administrativo no encontrado', 404);
+    if (previousReceiptPublicId) await deleteFromCloudinary(previousReceiptPublicId);
+    const updated = await query(
+      `SELECT ${ADMIN_EXPENSE_COLS}
+       FROM condo_admin_expenses ae
+       LEFT JOIN users u ON u.id = ae.registered_by
+       WHERE ae.id = $1`,
+      [req.params.id]
+    );
+    success(res, updated.rows[0]);
+  } catch (err) {
+    if (uploadedReceipt?.publicId) await deleteFromCloudinary(uploadedReceipt.publicId);
+    throw err;
+  }
 });
 
 // DELETE /condominium/admin-expenses/:id
@@ -1227,7 +1463,7 @@ router.post('/owners/:id/mora/payments', authorizePermission('condo_morosidad.re
 // POST /condominium/ocr/scan
 // Recibe el archivo desde la web y lo reenvía al servicio OCR. Así el
 // navegador no necesita conocer ni tener acceso a una segunda URL base.
-router.post('/ocr/scan', authorizePermission('condo_payments.scan_ocr'), uploadSingle, async (req, res) => {
+router.post('/ocr/scan', authorizeAnyPermission('condo_period_detail.scan_ocr', 'condo_payments.scan_ocr'), uploadSingle, async (req, res) => {
   if (!req.file) throw new AppError('Archivo requerido', 400);
 
   const form = new FormData();
@@ -1293,7 +1529,7 @@ router.post('/ocr/scan', authorizePermission('condo_payments.scan_ocr'), uploadS
 // POST /condominium/movements/scan
 // Lee un estado de movimientos bancarios en PDF. Solo devuelve ingresos (+);
 // la confirmación posterior reutiliza el flujo seguro de comprobantes OCR.
-router.post('/movements/scan', authorizePermission('condo_payments.scan_ocr'), uploadSingle, async (req, res) => {
+router.post('/movements/scan', authorizeAnyPermission('condo_period_detail.scan_ocr', 'condo_payments.scan_ocr'), uploadSingle, async (req, res) => {
   if (!req.file) throw new AppError('Archivo requerido', 400);
   if (req.file.mimetype !== 'application/pdf' && !/\.pdf$/i.test(req.file.originalname)) {
     throw new AppError('Selecciona el PDF de movimientos bancarios', 400);
@@ -1629,7 +1865,7 @@ router.get('/periods', authorizePermission('condo_periods.view'), async (_req, r
 });
 
 // GET /condominium/periods/:id
-router.get('/periods/:id', authorizePermission('condo_periods.view'), async (req, res) => {
+router.get('/periods/:id', authorizeAnyPermission('condo_period_detail.view', 'condo_periods.view'), async (req, res) => {
   const periodRes = await query('SELECT * FROM condo_expense_periods WHERE id = $1', [req.params.id]);
   if (!periodRes.rows[0]) throw new AppError('Período no encontrado', 404);
 
@@ -1686,6 +1922,15 @@ router.get('/periods/:id', authorizePermission('condo_periods.view'), async (req
        ), '[]'::json)            AS "paymentRecords",
        ap.status,
        ap.notes,
+       ap.email_send_status      AS "emailSendStatus",
+       ap.email_dispatch_id      AS "emailDispatchId",
+       ap.email_batch_id         AS "emailBatchId",
+       ap.email_sent_at          AS "emailSentAt",
+       ap.email_last_attempt_at  AS "emailLastAttemptAt",
+       ap.email_attempt_count    AS "emailAttemptCount",
+       ap.email_last_error       AS "emailLastError",
+       ap.email_sent_by          AS "emailSentBy",
+       ap.email_last_recipient   AS "emailLastRecipient",
        ap.created_at             AS "createdAt",
        ap.updated_at             AS "updatedAt",
        JSON_BUILD_OBJECT(
@@ -2099,7 +2344,7 @@ router.patch('/periods/:id', authorizePermission('condo_periods.update'), async 
 });
 
 // GET /condominium/periods/:id/expense-items — ítems de gasto del período
-router.get('/periods/:id/expense-items', authorizePermission('condo_periods.view'), async (req, res) => {
+router.get('/periods/:id/expense-items', authorizeAnyPermission('condo_period_detail.view', 'condo_periods.view'), async (req, res) => {
   const { rows } = await query(
     `SELECT id, expense_item_id AS "expenseItemId", name, category,
             expense_type AS "expenseType", amount::float, notes, created_at AS "createdAt"
@@ -2112,7 +2357,7 @@ router.get('/periods/:id/expense-items', authorizePermission('condo_periods.view
 });
 
 // GET /condominium/periods/:id/fixed-fees — snapshot de cuotas fijas del período
-router.get('/periods/:id/fixed-fees', authorizePermission('condo_periods.view'), async (req, res) => {
+router.get('/periods/:id/fixed-fees', authorizeAnyPermission('condo_period_detail.view', 'condo_periods.view'), async (req, res) => {
   const periodRes = await query('SELECT * FROM condo_expense_periods WHERE id = $1', [req.params.id]);
   const period = periodRes.rows[0];
   if (!period) throw new AppError('Período no encontrado', 404);
@@ -2123,7 +2368,7 @@ router.get('/periods/:id/fixed-fees', authorizePermission('condo_periods.view'),
 });
 
 // PATCH /condominium/periods/:id/fixed-fees — editar cuotas fijas en borrador
-router.patch('/periods/:id/fixed-fees', authorizePermission('condo_periods.update'), async (req, res) => {
+router.patch('/periods/:id/fixed-fees', authorizeAnyPermission('condo_period_detail.update', 'condo_periods.update'), async (req, res) => {
   const data = z.object({
     defaultFixedFee: z.number().min(0).optional(),
     fees: z.array(z.object({
@@ -2183,7 +2428,7 @@ router.patch('/periods/:id/fixed-fees', authorizePermission('condo_periods.updat
 });
 
 // POST /condominium/periods/:id/generate — generar alícuotas
-router.post('/periods/:id/generate', authorizePermission('condo_periods.generate'), async (req, res) => {
+router.post('/periods/:id/generate', authorizeAnyPermission('condo_period_detail.generate', 'condo_periods.generate'), async (req, res) => {
   const periodRes = await query('SELECT * FROM condo_expense_periods WHERE id = $1', [req.params.id]);
   const period = periodRes.rows[0];
   if (!period) throw new AppError('Período no encontrado', 404);
@@ -2271,54 +2516,77 @@ router.post('/periods/:id/generate', authorizePermission('condo_periods.generate
   }
 });
 
-// POST /condominium/periods/:id/send-emails — enviar correos de cobro
-router.post('/periods/:id/send-emails', authorizePermission('condo_payments.send_email'), async (req, res) => {
-  const totalRes = await query(
-    `SELECT COUNT(*)::int AS total
-     FROM aliquot_payments ap
-     JOIN condo_owners o ON o.id = ap.owner_id
-     WHERE ap.period_id = $1
-       AND ap.status IN ('PENDING', 'PARTIAL', 'OVERDUE')`,
-    [req.params.id]
-  );
+// GET /condominium/periods/:id/email-job — progreso de envío masivo
+router.get('/periods/:id/email-job', authorizeAnyPermission('condo_period_detail.send_email', 'condo_payments.send_email'), async (req, res) => {
+  success(res, await buildAliquotEmailJobStatus(req.params.id));
+});
 
-  const { rows } = await query(
-    `SELECT ap.*, o.name AS owner_name, o.email AS owner_email, o.unit_number,
-            o.participation_pct, o.mora_amount::float AS owner_mora_amount,
-            cep.month, cep.year, cep.total_expenses,
-            cep.total_provisions, cep.grand_total,
-            cep.billing_mode, cep.default_fixed_fee,
-            cfg.module_label, cfg.unit_label, cfg.unit_label_short, cfg.unit_placeholder
-     FROM aliquot_payments ap
-     JOIN condo_owners o ON o.id = ap.owner_id
-     JOIN condo_expense_periods cep ON cep.id = ap.period_id
-     LEFT JOIN condo_config cfg ON TRUE
-     WHERE ap.period_id = $1 AND o.email IS NOT NULL
-       AND ap.status IN ('PENDING', 'PARTIAL', 'OVERDUE')`,
-    [req.params.id]
-  );
+// POST /condominium/periods/:id/send-emails — iniciar envío asíncrono de cobros
+router.post('/periods/:id/send-emails', authorizeAnyPermission('condo_period_detail.send_email', 'condo_payments.send_email'), async (req, res) => {
+  await cleanupInterruptedAliquotEmailJobs(req.params.id);
 
-  let sent = 0;
-  const sharedPeriodPdfs = rows.length
-    ? {
-        periodSummaryData: await getPeriodSummaryPdfData(rows[0].period_id),
-        previousBalancePdf: await buildBalancePdfBuffer(previousMonthOf(rows[0].year, rows[0].month)),
-      }
-    : null;
-  for (const payment of rows) {
-    await sendAliquotEmail(payment, await buildAliquotEmailAttachments(payment, sharedPeriodPdfs));
-    sent++;
+  const existingJob = aliquotEmailJobs.get(req.params.id);
+  if (isActiveAliquotEmailJob(existingJob)) {
+    return success(res, await buildAliquotEmailJobStatus(req.params.id), 202, 'Ya hay un envío en proceso');
   }
-  success(res, {
-    sent,
-    total: totalRes.rows[0]?.total || rows.length,
-    skippedWithoutEmail: Math.max(0, (totalRes.rows[0]?.total || rows.length) - rows.length),
-  }, 200, `Emails enviados: ${sent}`);
+
+  const batchId = newId();
+  const jobId = newId();
+
+  const noEmailRes = await query(
+    `UPDATE aliquot_payments ap
+     SET email_send_status = 'SKIPPED_NO_EMAIL',
+         email_batch_id = $2,
+         email_last_attempt_at = NOW(),
+         email_last_error = 'El propietario no tiene correo registrado',
+         updated_by = $3
+     FROM condo_owners o
+     WHERE o.id = ap.owner_id
+       AND ap.period_id = $1
+       AND ap.status IN ('PENDING', 'PARTIAL', 'OVERDUE')
+       AND COALESCE(ap.email_send_status, 'NOT_SENT') <> 'SENT'
+       AND NULLIF(TRIM(COALESCE(o.email, '')), '') IS NULL`,
+    [req.params.id, batchId, req.user.id]
+  );
+
+  const queuedRes = await query(
+    `UPDATE aliquot_payments ap
+     SET email_send_status = 'QUEUED',
+         email_batch_id = $2,
+         email_last_error = NULL,
+         updated_by = $3
+     FROM condo_owners o
+     WHERE o.id = ap.owner_id
+       AND ap.period_id = $1
+       AND ap.status IN ('PENDING', 'PARTIAL', 'OVERDUE')
+       AND COALESCE(ap.email_send_status, 'NOT_SENT') <> 'SENT'
+       AND NULLIF(TRIM(COALESCE(o.email, '')), '') IS NOT NULL`,
+    [req.params.id, batchId, req.user.id]
+  );
+
+  const total = Number(noEmailRes.rowCount || 0) + Number(queuedRes.rowCount || 0);
+  const job = {
+    jobId,
+    batchId,
+    periodId: req.params.id,
+    senderUserId: req.user.id,
+    status: Number(queuedRes.rowCount || 0) > 0 ? 'QUEUED' : (total > 0 ? 'DONE' : 'EMPTY'),
+    total,
+    startedAt: new Date().toISOString(),
+    finishedAt: Number(queuedRes.rowCount || 0) > 0 ? null : new Date().toISOString(),
+  };
+  aliquotEmailJobs.set(req.params.id, job);
+
+  if (total > 0 && Number(queuedRes.rowCount || 0) > 0) {
+    setImmediate(() => runAliquotEmailJob(req.params.id));
+  }
+
+  success(res, await buildAliquotEmailJobStatus(req.params.id), 202, total > 0 ? 'Envío de correos iniciado' : 'No hay correos pendientes para enviar');
 });
 
 // POST /condominium/periods/:id/payments/:paymentId/send-email
 // Enviar correo de cobro a un solo propietario del período.
-router.post('/periods/:id/payments/:paymentId/send-email', authorizePermission('condo_payments.send_email'), async (req, res) => {
+router.post('/periods/:id/payments/:paymentId/send-email', authorizeAnyPermission('condo_period_detail.send_email', 'condo_payments.send_email'), async (req, res) => {
   const { rows } = await query(
     `SELECT ap.*, o.name AS owner_name, o.email AS owner_email, o.unit_number,
             o.participation_pct, o.mora_amount::float AS owner_mora_amount,
@@ -2332,7 +2600,7 @@ router.post('/periods/:id/payments/:paymentId/send-email', authorizePermission('
      LEFT JOIN condo_config cfg ON TRUE
      WHERE ap.period_id = $1
        AND ap.id = $2
-       AND ap.status IN ('PENDING', 'PARTIAL', 'OVERDUE')`,
+       AND ap.status <> 'PAID'`,
     [req.params.id, req.params.paymentId]
   );
 
@@ -2340,18 +2608,23 @@ router.post('/periods/:id/payments/:paymentId/send-email', authorizePermission('
   if (!payment) throw new AppError('Alícuota del período no encontrada o ya pagada', 404);
   if (!payment.owner_email) throw new AppError('El propietario no tiene correo registrado', 400);
 
-  await sendAliquotEmail(payment, await buildAliquotEmailAttachments(payment));
+  await sendAliquotEmailWithTracking(payment, {
+    senderUserId: req.user.id,
+    batchId: newId(),
+    sharedPeriodPdfs: null,
+  });
   success(res, {
     sent: 1,
     paymentId: payment.id,
     ownerEmail: payment.owner_email,
     ownerName: payment.owner_name,
     unitNumber: payment.unit_number,
+    emailSendStatus: 'SENT',
   }, 200, 'Email enviado');
 });
 
 // POST /condominium/periods/:id/close — cerrar período
-router.post('/periods/:id/close', authorizePermission('condo_periods.close'), async (req, res) => {
+router.post('/periods/:id/close', authorizeAnyPermission('condo_period_detail.close', 'condo_periods.close'), async (req, res) => {
   const periodRes = await query('SELECT * FROM condo_expense_periods WHERE id = $1', [req.params.id]);
   const period = periodRes.rows[0];
   if (!period) throw new AppError('Período no encontrado', 404);
@@ -2463,7 +2736,7 @@ router.delete('/periods/:id', authorizePermission('condo_periods.delete'), async
 // ── Pagos de alícuota ─────────────────────────────────────────
 
 // POST /condominium/payments/:paymentId/register
-router.post('/payments/:paymentId/register', authorizePermission('condo_payments.register_payment'), async (req, res) => {
+router.post('/payments/:paymentId/register', authorizeAnyPermission('condo_period_detail.register_payment', 'condo_payments.register_payment'), async (req, res) => {
   const { paidAmount, paymentDate, notes } = z.object({
     paidAmount:  z.number().positive(),
     paymentDate: z.string(),
@@ -2565,7 +2838,7 @@ router.post('/payments/:paymentId/register', authorizePermission('condo_payments
 // POST /condominium/payments/:paymentId/ocr-confirm
 // Confirma una coincidencia previamente revisada: guarda el comprobante en el
 // bucket y registra el valor contra la alícuota del mismo período.
-router.post('/payments/:paymentId/ocr-confirm', authorizePermission('condo_payments.scan_ocr'), uploadSingle, async (req, res) => {
+router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_period_detail.scan_ocr', 'condo_payments.scan_ocr'), uploadSingle, async (req, res) => {
   const data = z.object({
     amount:        z.coerce.number().positive(),
     paymentDate:   z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de pago inválida'),
@@ -2701,7 +2974,7 @@ router.post('/payments/:paymentId/ocr-confirm', authorizePermission('condo_payme
 // ── Extras por pago ────────────────────────────────────────────
 
 // POST /condominium/payments/:paymentId/extras — agregar cargo extra
-router.post('/payments/:paymentId/extras', authorizePermission('condo_payments.update'), async (req, res) => {
+router.post('/payments/:paymentId/extras', authorizeAnyPermission('condo_period_detail.update', 'condo_payments.update'), async (req, res) => {
   const { amount, notes } = z.object({
     amount: z.number().positive(),
     notes:  z.string().min(1).max(500),
@@ -2728,7 +3001,7 @@ router.post('/payments/:paymentId/extras', authorizePermission('condo_payments.u
 });
 
 // PATCH /condominium/extras/:extraId — editar cargo extra
-router.patch('/extras/:extraId', authorizePermission('condo_payments.update'), async (req, res) => {
+router.patch('/extras/:extraId', authorizeAnyPermission('condo_period_detail.update', 'condo_payments.update'), async (req, res) => {
   const { amount, notes } = z.object({
     amount: z.number().positive(),
     notes:  z.string().min(1).max(500),
@@ -2755,7 +3028,7 @@ router.patch('/extras/:extraId', authorizePermission('condo_payments.update'), a
 });
 
 // DELETE /condominium/extras/:extraId — eliminar cargo extra
-router.delete('/extras/:extraId', authorizePermission('condo_payments.delete'), async (req, res) => {
+router.delete('/extras/:extraId', authorizeAnyPermission('condo_period_detail.delete', 'condo_payments.delete'), async (req, res) => {
   const exRes = await query(
     `SELECT e.id, ap.status, cep.status AS period_status FROM aliquot_payment_extras e
      JOIN aliquot_payments ap ON ap.id = e.payment_id
@@ -2772,7 +3045,7 @@ router.delete('/extras/:extraId', authorizePermission('condo_payments.delete'), 
 });
 
 // POST /condominium/payments/:paymentId/proof — subir comprobante
-router.post('/payments/:paymentId/proof', authorizePermission('condo_payments.upload'), uploadSingle, async (req, res) => {
+router.post('/payments/:paymentId/proof', authorizeAnyPermission('condo_period_detail.upload', 'condo_payments.upload'), uploadSingle, async (req, res) => {
   if (!req.file) throw new AppError('Archivo requerido', 400);
 
   const apRes = await query('SELECT * FROM aliquot_payments WHERE id = $1', [req.params.paymentId]);
@@ -2850,7 +3123,7 @@ router.post('/payments/:paymentId/proof', authorizePermission('condo_payments.up
 });
 
 // DELETE /condominium/payments/:paymentId/proof
-router.delete('/payments/:paymentId/proof', authorizePermission('condo_payments.delete'), async (req, res) => {
+router.delete('/payments/:paymentId/proof', authorizeAnyPermission('condo_period_detail.delete', 'condo_payments.delete'), async (req, res) => {
   const apRes = await query(
     'SELECT proof_public_id FROM aliquot_payments WHERE id = $1',
     [req.params.paymentId]
@@ -2870,7 +3143,7 @@ router.delete('/payments/:paymentId/proof', authorizePermission('condo_payments.
 });
 
 // GET /condominium/payments/:paymentId/pdf
-router.get('/payments/:paymentId/pdf', authorizePermission('condo_payments.download_pdf'), async (req, res) => {
+router.get('/payments/:paymentId/pdf', authorizeAnyPermission('condo_period_detail.download_pdf', 'condo_payments.download_pdf'), async (req, res) => {
   const { rows } = await query(
     `SELECT ap.*, o.name AS owner_name, o.unit_number, o.email AS owner_email,
             cep.month, cep.year, cep.total_expenses,

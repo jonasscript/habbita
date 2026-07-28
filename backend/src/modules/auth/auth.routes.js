@@ -1,5 +1,10 @@
 const { Router } = require('express');
-const { login, me, refresh, changePassword } = require('./auth.controller');
+const {
+  login,
+  me,
+  refresh,
+  changePassword,
+} = require('./auth.controller');
 const { authenticate } = require('../../middleware/auth.middleware');
 
 const router = Router();

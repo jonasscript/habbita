@@ -1,0 +1,31 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<partial-response>
+  <changes>
+    <update id="frmPrincipal:panelListaComprobantes"><![CDATA[
+      <div id="frmPrincipal:panelListaComprobantes">
+        <div id="frmPrincipal:tablaCompRecibidos" class="ui-datatable ui-widget rf-dt reporte sri-tabla">
+          <table role="grid">
+            <tbody id="frmPrincipal:tablaCompRecibidos_data" class="ui-datatable-data ui-widget-content">
+              <tr data-ri="0" class="ui-widget-content ui-datatable-even" role="row">
+                <td role="gridcell" style="text-align:center;"><div class="ui-dt-c">1</div></td>
+                <td role="gridcell" style="text-align:center;"><div class="ui-dt-c">0999999999001<br />ACME ECUADOR S.A.</div></td>
+                <td role="gridcell" style="text-align:center;"><div class="ui-dt-c">Factura  001-002-000000123</div></td>
+                <td role="gridcell" style="text-align:center;"><div class="ui-dt-c"><a id="frmPrincipal:tablaCompRecibidos:0:j_idt58" href="#">1707202601099999999900120010020000001231234567817</a></div></td>
+                <td role="gridcell" style="text-align:center;"><div class="ui-dt-c">17/07/2026 13:47:57</div></td>
+                <td role="gridcell" style="text-align:center;"><div class="ui-dt-c">17/07/2026</div></td>
+                <td role="gridcell" style="text-align:center;"><div class="ui-dt-c">7.83</div></td>
+                <td role="gridcell" style="text-align:center;"><div class="ui-dt-c">0.0</div></td>
+                <td role="gridcell" style="text-align:center;"><div class="ui-dt-c">7.83</div></td>
+                <td role="gridcell" style="text-align:center;"><div class="ui-dt-c"><a id="frmPrincipal:tablaCompRecibidos:0:lnkXml" href="#"><img src="xml.gif" /></a></div></td>
+                <td role="gridcell" style="text-align:center;"><div class="ui-dt-c"><a id="frmPrincipal:tablaCompRecibidos:0:lnkPdf" href="#"><img src="pdf.gif" /></a></div></td>
+                <td role="gridcell" style="text-align:center;"><div class="ui-dt-c"></div></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ]]></update>
+    <update id="javax.faces.ViewState"><![CDATA[-123:456]]></update>
+    <extension ln="primefaces" type="args">{"totalRecords":1}</extension>
+  </changes>
+</partial-response>

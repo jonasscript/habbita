@@ -35,4 +35,8 @@ export class ApiService {
   protected postFormData<T>(url: string, formData: FormData): Observable<T> {
     return this.http.post<any>(`${this.BASE}${url}`, formData).pipe(map(r => r.data));
   }
+
+  protected patchFormData<T>(url: string, formData: FormData): Observable<T> {
+    return this.http.patch<any>(`${this.BASE}${url}`, formData).pipe(map(r => r.data));
+  }
 }

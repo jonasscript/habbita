@@ -12,11 +12,12 @@ import { ToastModule } from 'primeng/toast';
 import { TooltipModule } from 'primeng/tooltip';
 import { MessageService } from 'primeng/api';
 import { SecurityRole, SecurityService } from '../../../shared/models/security.service';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
   selector: 'app-security-roles',
   standalone: true,
-  imports: [CommonModule, FormsModule, TableModule, ButtonModule, DialogModule, InputTextModule, CheckboxModule, DropdownModule, TagModule, ToastModule, TooltipModule],
+  imports: [CommonModule, FormsModule, TableModule, ButtonModule, DialogModule, InputTextModule, CheckboxModule, DropdownModule, TagModule, ToastModule, TooltipModule, HasPermissionDirective],
   providers: [MessageService],
   templateUrl: './security-roles.component.html',
   styleUrl: './security-roles.component.css',

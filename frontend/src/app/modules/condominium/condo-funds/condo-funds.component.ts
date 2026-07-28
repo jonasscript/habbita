@@ -16,6 +16,7 @@ import { TooltipModule } from 'primeng/tooltip';
 import { MessageService } from 'primeng/api';
 import { CondominiumService } from '../../../shared/models/condominium.service';
 import { CondoFundEntry, CondoFundFacet, ProvisionCatalogItem } from '../../../shared/models/models';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 type TagSeverity = 'success' | 'info' | 'secondary' | 'contrast' | 'warning' | 'danger' | undefined;
 
@@ -26,6 +27,7 @@ type TagSeverity = 'success' | 'info' | 'secondary' | 'contrast' | 'warning' | '
     CommonModule, FormsModule, TabViewModule, CardModule, TableModule,
     ButtonModule, DialogModule, InputNumberModule, InputTextModule,
     CalendarModule, DropdownModule, TagModule, ToastModule, TooltipModule,
+    HasPermissionDirective,
   ],
   providers: [MessageService],
   templateUrl: './condo-funds.component.html',

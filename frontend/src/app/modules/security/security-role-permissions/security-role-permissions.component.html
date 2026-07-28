@@ -1,39 +1,201 @@
 <p-toast />
+
 <section class="page">
-  <header class="header">
+  <header class="page-header">
     <div>
+      <span class="eyebrow">Seguridad</span>
       <h1>Permisos por rol</h1>
-      <p>Define acciones disponibles para cada rol.</p>
+      <p>Selecciona un rol, filtra permisos y asigna acciones por grupo.</p>
     </div>
-    <button pButton icon="pi pi-save" label="Guardar cambios" (click)="save()" [disabled]="!selectedRole || selectedRole.code === 'ADMIN' || saving"></button>
+    <div class="header-actions">
+      @if (selectedRole) {
+        <span class="changes-pill" [class.changes-pill--dirty]="hasChanges">
+          {{ hasChanges ? 'Cambios sin guardar' : 'Sin cambios pendientes' }}
+        </span>
+      }
+      <button
+        *appCan="'role_permissions.update'"
+        pButton
+        icon="pi pi-save"
+        label="Guardar cambios"
+        (click)="save()"
+        [loading]="saving"
+        [disabled]="!selectedRole || selectedRole.code === 'ADMIN' || saving || loadingRolePermissions || !hasChanges"
+      ></button>
+    </div>
   </header>
 
   <div class="layout">
-    <aside class="roles">
-      <button class="role" *ngFor="let role of roles" [class.active]="selectedRole?.id === role.id" (click)="selectRole(role)">
-        <span>{{ role.name }}</span>
-        <small>{{ role.permission_count || 0 }} permisos</small>
-      </button>
+    <aside class="roles-panel">
+      <div class="panel-heading">
+        <div>
+          <h2>Roles</h2>
+          <small>{{ filteredRoles.length }} de {{ roles.length }}</small>
+        </div>
+      </div>
+
+      <span class="search-box">
+        <i class="pi pi-search"></i>
+        <input pInputText [(ngModel)]="roleSearch" placeholder="Buscar rol..." />
+      </span>
+
+      @if (loadingRoles) {
+        <div class="loading-state"><i class="pi pi-spin pi-spinner"></i> Cargando roles...</div>
+      } @else if (filteredRoles.length === 0) {
+        <div class="empty-inline">No hay roles que coincidan.</div>
+      } @else {
+        <div class="role-list">
+          <button
+            class="role-card"
+            *ngFor="let role of filteredRoles"
+            [class.active]="selectedRole?.id === role.id"
+            (click)="selectRole(role)"
+          >
+            <span class="role-main">
+              <strong>{{ role.name }}</strong>
+              <code>{{ role.code }}</code>
+            </span>
+            <span class="role-meta">
+              <span><i class="pi pi-key"></i>{{ role.permission_count || 0 }}</span>
+              <span><i class="pi pi-users"></i>{{ role.user_count || 0 }}</span>
+            </span>
+          </button>
+        </div>
+      }
     </aside>
 
-    <main class="permissions" *ngIf="selectedRole; else empty">
-      <div class="notice" *ngIf="selectedRole.code === 'ADMIN'">
-        ADMIN tiene acceso total automáticamente.
-      </div>
-      <section class="group" *ngFor="let group of groupedKeys">
-        <header>
-          <h2>{{ group }}</h2>
-          <button pButton text size="small" label="Alternar grupo" (click)="toggleGroup(group)" [disabled]="selectedRole.code === 'ADMIN'"></button>
-        </header>
-        <label class="permission" *ngFor="let permission of grouped[group]">
-          <p-checkbox [binary]="true" [ngModel]="isSelected(permission.id)" (ngModelChange)="toggle(permission.id)" [disabled]="selectedRole.code === 'ADMIN'" />
-          <span>
-            <strong>{{ permission.action_name }}</strong>
-            <code>{{ permission.key }}</code>
-          </span>
-        </label>
+    <main class="permissions-panel" *ngIf="selectedRole; else empty">
+      <section class="selected-role">
+        <div>
+          <span class="eyebrow">Rol seleccionado</span>
+          <h2>{{ selectedRole.name }}</h2>
+          <p>{{ selectedRole.description || 'Sin descripción registrada.' }}</p>
+        </div>
+        <div class="role-stats">
+          <div>
+            <strong>{{ selectedCount }}</strong>
+            <span>asignados</span>
+          </div>
+          <div>
+            <strong>{{ totalPermissions - selectedCount }}</strong>
+            <span>sin asignar</span>
+          </div>
+          <div>
+            <strong>{{ totalPermissions }}</strong>
+            <span>total</span>
+          </div>
+        </div>
       </section>
+
+      <div class="notice" *ngIf="selectedRole.code === 'ADMIN'">
+        <i class="pi pi-shield"></i>
+        <span>ADMIN tiene acceso total automáticamente; no necesita permisos marcados manualmente.</span>
+      </div>
+
+      <section class="toolbar">
+        <span class="search-box permission-search">
+          <i class="pi pi-search"></i>
+          <input pInputText [(ngModel)]="permissionSearch" placeholder="Buscar por módulo, acción o clave..." />
+        </span>
+
+        <div class="filter-tabs" role="group" aria-label="Filtro de permisos">
+          <button type="button" [class.active]="permissionFilter === 'ALL'" (click)="setPermissionFilter('ALL')">Todos</button>
+          <button type="button" [class.active]="permissionFilter === 'SELECTED'" (click)="setPermissionFilter('SELECTED')">Asignados</button>
+          <button type="button" [class.active]="permissionFilter === 'UNSELECTED'" (click)="setPermissionFilter('UNSELECTED')">Sin asignar</button>
+        </div>
+      </section>
+
+      <section class="bulk-bar">
+        <span>{{ filteredPermissions.length }} permisos visibles, {{ filteredSelectedCount }} asignados</span>
+        <div class="bulk-actions">
+          <button
+            *appCan="'role_permissions.update'"
+            pButton
+            text
+            size="small"
+            icon="pi pi-check-square"
+            label="Asignar visibles"
+            (click)="selectFiltered()"
+            [disabled]="selectedRole.code === 'ADMIN' || filteredPermissions.length === 0"
+          ></button>
+          <button
+            *appCan="'role_permissions.update'"
+            pButton
+            text
+            size="small"
+            icon="pi pi-minus-circle"
+            label="Quitar visibles"
+            severity="secondary"
+            (click)="clearFiltered()"
+            [disabled]="selectedRole.code === 'ADMIN' || filteredPermissions.length === 0"
+          ></button>
+        </div>
+      </section>
+
+      @if (loadingPermissions || loadingRolePermissions) {
+        <div class="loading-state loading-state--large"><i class="pi pi-spin pi-spinner"></i> Cargando permisos...</div>
+      } @else if (groupedKeys.length === 0) {
+        <div class="empty-inline empty-inline--large">No hay permisos para los filtros seleccionados.</div>
+      } @else {
+        <section class="group" *ngFor="let group of groupedKeys">
+          <header class="group-header">
+            <div>
+              <h3>{{ group }}</h3>
+              <span>{{ groupSelectedCount(group) }} de {{ grouped[group].length }} permisos asignados</span>
+            </div>
+            <div class="group-actions">
+              <button
+                *appCan="'role_permissions.update'"
+                pButton
+                text
+                size="small"
+                label="Asignar grupo"
+                (click)="selectGroup(group)"
+                [disabled]="selectedRole.code === 'ADMIN'"
+              ></button>
+              <button
+                *appCan="'role_permissions.update'"
+                pButton
+                text
+                size="small"
+                severity="secondary"
+                label="Quitar grupo"
+                (click)="clearGroup(group)"
+                [disabled]="selectedRole.code === 'ADMIN'"
+              ></button>
+            </div>
+          </header>
+
+          <div class="permission-list">
+            <label class="permission" *ngFor="let permission of grouped[group]" [class.permission--selected]="isSelected(permission.id)">
+              <p-checkbox
+                [binary]="true"
+                [ngModel]="isSelected(permission.id)"
+                (ngModelChange)="toggle(permission.id)"
+                [disabled]="selectedRole.code === 'ADMIN' || !canEditAssignments"
+              />
+              <span class="permission-body">
+                <span class="permission-title">
+                  <strong>{{ permission.action_name || permission.name }}</strong>
+                  <p-tag [value]="permission.action_code || 'accion'" severity="secondary" />
+                </span>
+                <code>{{ permission.key }}</code>
+                @if (permission.description) {
+                  <small>{{ permission.description }}</small>
+                }
+              </span>
+            </label>
+          </div>
+        </section>
+      }
     </main>
-    <ng-template #empty><main class="empty">Selecciona un rol para configurar sus permisos.</main></ng-template>
+
+    <ng-template #empty>
+      <main class="empty-state">
+        <i class="pi pi-arrow-left"></i>
+        <h2>Selecciona un rol</h2>
+        <p>Usa el buscador de la izquierda para ubicar el rol y configurar sus permisos.</p>
+      </main>
+    </ng-template>
   </div>
 </section>

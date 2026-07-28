@@ -29,7 +29,7 @@ export const CONDOMINIUM_ROUTES: Routes = [
   },
   {
     path: 'periods/:id',
-    canActivate: [permissionGuard('condo_periods.view')],
+    canActivate: [permissionGuard('condo_period_detail.view')],
     loadComponent: () => import('./condo-period-detail/condo-period-detail.component').then(m => m.CondoPeriodDetailComponent),
   },
   {

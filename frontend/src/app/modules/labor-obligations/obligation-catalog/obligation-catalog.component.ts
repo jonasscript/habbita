@@ -20,6 +20,7 @@ import { ConfirmDialogModule } from 'primeng/confirmdialog';
 import { MessageService, ConfirmationService } from 'primeng/api';
 import { EmployeeService } from '../../../shared/models/employee.service';
 import { ObligationCatalogItem } from '../../../shared/models/obligation.model';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
   selector: 'app-obligation-catalog',
@@ -32,7 +33,7 @@ import { ObligationCatalogItem } from '../../../shared/models/obligation.model';
     TableModule, ButtonModule, DialogModule, TagModule,
     ToastModule, TooltipModule, InputTextModule, InputNumberModule,
     SelectButtonModule, CheckboxModule, CalendarModule, DropdownModule,
-    InputTextareaModule, ConfirmDialogModule,
+    InputTextareaModule, ConfirmDialogModule, HasPermissionDirective,
   ],
   providers: [MessageService, ConfirmationService],
 })

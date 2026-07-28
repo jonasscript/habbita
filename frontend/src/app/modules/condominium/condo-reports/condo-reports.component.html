@@ -6,7 +6,7 @@
       <h2 class="page-title">Informe financiero de {{ moduleLabel.toLowerCase() }}</h2>
       <p class="page-subtitle">Balance de ingresos, gastos, provisiones y cuentas por cobrar</p>
     </div>
-    <button pButton icon="pi pi-file-pdf" label="Exportar PDF"
+    <button *appCan="'condo_reports.download_pdf'" pButton icon="pi pi-file-pdf" label="Exportar PDF"
       severity="danger" [outlined]="true"
       [loading]="downloadingPdf" (click)="downloadPdf()"></button>
   </div>

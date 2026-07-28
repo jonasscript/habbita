@@ -10,7 +10,7 @@
       <h1 class="page-title">Catálogo de Obligaciones</h1>
       <p class="subtitle">Define los tipos de obligaciones laborales que aplican en tu organización.</p>
     </div>
-    <p-button label="Nueva obligación" icon="pi pi-plus" (onClick)="openCreate()" />
+    <p-button *appCan="'labor_obligations.create'" label="Nueva obligación" icon="pi pi-plus" (onClick)="openCreate()" />
   </div>
 
   <!-- Table -->
@@ -80,10 +80,10 @@
           }
         </td>
         <td class="text-center">
-          <p-button icon="pi pi-pencil" [text]="true" severity="secondary"
+          <p-button *appCan="'labor_obligations.update'" icon="pi pi-pencil" [text]="true" severity="secondary"
                     pTooltip="Editar" (onClick)="openEdit(item)" />
           @if (!item.is_system && item.is_active) {
-            <p-button icon="pi pi-ban" [text]="true" severity="danger"
+            <p-button *appCan="'labor_obligations.delete'" icon="pi pi-ban" [text]="true" severity="danger"
                       pTooltip="Desactivar" (onClick)="confirmDeactivate(item)" />
           }
         </td>
@@ -213,6 +213,6 @@
   <ng-template pTemplate="footer">
     <p-button label="Cancelar" icon="pi pi-times" severity="secondary" [text]="true"
               (onClick)="dialogVisible.set(false)" />
-    <p-button label="Guardar" icon="pi pi-check" [loading]="saving()" (onClick)="save()" />
+    <p-button *appCan="['labor_obligations.create', 'labor_obligations.update']" label="Guardar" icon="pi pi-check" [loading]="saving()" (onClick)="save()" />
   </ng-template>
 </p-dialog>

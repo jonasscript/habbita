@@ -155,6 +155,7 @@ FROM (VALUES
   ('condo_expenses', 'Gastos de período', 'Catálogo de gastos de período'),
   ('condo_admin_expenses', 'Gastos administrativos', 'Gastos administrativos reales'),
   ('condo_periods', 'Períodos', 'Períodos de alícuotas/cuotas'),
+  ('condo_period_detail', 'Detalle de período', 'Detalle, generación, cierre, pagos, comprobantes y correos del período'),
   ('condo_payments', 'Pagos', 'Pagos, comprobantes, OCR y cargos extras'),
   ('condo_morosidad', 'Morosidad', 'Morosidad y pagos de mora'),
   ('condo_reports', 'Reportes', 'Reportes del módulo'),
@@ -289,7 +290,7 @@ JOIN permission_actions a ON a.id = p.action_id
 WHERE r.code = 'SUPERVISOR'
   AND (
     (c.code IN ('dashboard','vacations','shifts') AND a.code IN ('view','create','update','delete','approve','generate','download_pdf'))
-    OR (c.code IN ('employees','condo_dashboard','condo_owners','condo_periods','condo_morosidad','condo_reports') AND a.code = 'view')
+    OR (c.code IN ('employees','condo_dashboard','condo_owners','condo_periods','condo_period_detail','condo_morosidad','condo_reports') AND a.code = 'view')
   )
 ON CONFLICT DO NOTHING;
 

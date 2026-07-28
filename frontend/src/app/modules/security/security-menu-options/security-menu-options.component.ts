@@ -13,11 +13,12 @@ import { ToastModule } from 'primeng/toast';
 import { MessageService } from 'primeng/api';
 import { AppMenuOption } from '../../../shared/models/models';
 import { SecurityService } from '../../../shared/models/security.service';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
   selector: 'app-security-menu-options',
   standalone: true,
-  imports: [CommonModule, FormsModule, TableModule, ButtonModule, DialogModule, DropdownModule, InputTextModule, InputNumberModule, CheckboxModule, TagModule, ToastModule],
+  imports: [CommonModule, FormsModule, TableModule, ButtonModule, DialogModule, DropdownModule, InputTextModule, InputNumberModule, CheckboxModule, TagModule, ToastModule, HasPermissionDirective],
   providers: [MessageService],
   templateUrl: './security-menu-options.component.html',
   styleUrl: './security-menu-options.component.css',

@@ -46,11 +46,11 @@ ng serve
 |----------|-------------|
 | `DATABASE_URL` | Cadena de conexión PostgreSQL |
 | `JWT_SECRET` | Clave secreta JWT |
-| `EMAIL_HOST` / `EMAIL_PORT` | Servidor SMTP. Outlook.com personal: `smtp-mail.outlook.com`; Microsoft 365: `smtp.office365.com`; puerto `587` |
-| `EMAIL_USER` / `EMAIL_FROM` | Correo remitente y nombre visible |
-| `EMAIL_DELIVERY` | `GRAPH` para Outlook personal; `SMTP` para SMTP tradicional |
-| `EMAIL_AUTH_METHOD` | `OAUTH2` recomendado para Outlook, o `PASSWORD` si tu cuenta permite contraseña SMTP/app password |
-| `EMAIL_OAUTH2_CLIENT_ID` / `EMAIL_OAUTH2_CLIENT_SECRET` / `EMAIL_OAUTH2_REFRESH_TOKEN` | Credenciales OAuth2 de Microsoft para envío por Outlook |
+| `EMAIL_HOST` / `EMAIL_PORT` | Servidor SMTP. Amazon SES us-east-2: `email-smtp.us-east-2.amazonaws.com`; puerto `587` |
+| `EMAIL_USER` / `EMAIL_PASS` | Credenciales SMTP creadas desde Amazon SES |
+| `EMAIL_DELIVERY` | Debe quedar en `SES` |
+| `EMAIL_AUTH_METHOD` | Debe quedar en `PASSWORD` para Amazon SES SMTP |
+| `AWS_SES_REGION` / `AWS_SES_DOMAIN` | Región y dominio verificado en SES. Por defecto: `us-east-2` y `nubbik.com` |
 | `CLOUDINARY_CLOUD_NAME` | Cloudinary cloud name |
 | `CLOUDINARY_API_KEY` | Cloudinary API key |
 | `CLOUDINARY_API_SECRET` | Cloudinary API secret |
@@ -68,15 +68,12 @@ http://localhost:3000/api/v1
 | Actualización mora | Cada lunes | Marca pagos vencidos y acumula mora |
 # HABBITA
 
-## Configurar envío con Outlook
+## Configurar envío con Amazon SES
 
-1. Registra una aplicación en Microsoft Entra/Azure Portal.
-2. En Authentication agrega como Redirect URI de tipo Web:
-   `http://localhost:3002/outlook-oauth2/callback`
-3. Crea un Client Secret y copia el `Application (client) ID` y el valor del secreto en `backend/.env`.
-4. En `backend/.env` usa:
-   `EMAIL_DELIVERY=GRAPH` si es Outlook.com/Hotmail personal. Mantén `EMAIL_AUTH_METHOD=OAUTH2`, `EMAIL_USER=tu_correo`, `EMAIL_FROM="HABBITA <tu_correo>"`.
-5. Ejecuta `cd backend && npm run email:outlook-oauth`, abre la URL que imprime la terminal, inicia sesión con el correo remitente y copia el `EMAIL_OAUTH2_REFRESH_TOKEN` generado al `.env`.
+1. Verifica en Amazon SES que el dominio `nubbik.com` esté aprobado en la región `us-east-2`.
+2. Crea credenciales SMTP de SES para esa región.
+3. En `backend/.env` usa:
+   `EMAIL_DELIVERY=SES`, `EMAIL_HOST=email-smtp.us-east-2.amazonaws.com`, `EMAIL_PORT=587`, `EMAIL_AUTH_METHOD=PASSWORD`.
+4. Configura `EMAIL_USER` y `EMAIL_PASS` con las credenciales SMTP de SES.
+5. Mantén `AWS_SES_FROM_LOCAL_PART=no-reply` y `AWS_SES_DOMAIN=nubbik.com`. El sistema fuerza el remitente como `no-reply@nubbik.com`.
 6. Reinicia el backend y prueba desde Condominio > período > Enviar correos.
-
-Para cuentas Microsoft 365 empresariales con `EMAIL_DELIVERY=SMTP`, confirma además que SMTP AUTH esté habilitado para el buzón remitente y usa tu tenant id/dominio en `EMAIL_OAUTH2_TENANT` en lugar de `consumers`.

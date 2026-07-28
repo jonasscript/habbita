@@ -16,6 +16,7 @@ import { ToastModule }        from 'primeng/toast';
 import { TooltipModule }      from 'primeng/tooltip';
 import { MessageService }     from 'primeng/api';
 import { EmployeeService }    from '../../../shared/models/employee.service';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 import {
   ObligationCatalogItem,
   EmployeeObligationValue,
@@ -32,7 +33,7 @@ import { forkJoin }           from 'rxjs';
   imports: [
     CommonModule, RouterModule, FormsModule, ReactiveFormsModule,
     TableModule, ButtonModule, InputTextModule, InputNumberModule,
-    CheckboxModule, SelectButtonModule, DialogModule, TagModule, ToastModule, TooltipModule,
+    CheckboxModule, SelectButtonModule, DialogModule, TagModule, ToastModule, TooltipModule, HasPermissionDirective,
   ],
   providers: [MessageService],
 })

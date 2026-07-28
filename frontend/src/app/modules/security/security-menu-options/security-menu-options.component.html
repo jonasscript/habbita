@@ -5,7 +5,7 @@
       <h1>Opciones de menú</h1>
       <p>Catálogo de rutas disponibles para asignar a roles.</p>
     </div>
-    <button pButton icon="pi pi-plus" label="Nueva opción" (click)="openNew()"></button>
+    <button *appCan="'menu_options.create'" pButton icon="pi pi-plus" label="Nueva opción" (click)="openNew()"></button>
   </header>
 
   <p-table [value]="menus" [loading]="loading" responsiveLayout="scroll" styleClass="p-datatable-sm">
@@ -33,8 +33,8 @@
         <td><p-tag [severity]="menu.is_navigation ? 'info' : 'secondary'" [value]="menu.is_navigation ? 'Sí' : 'No'" /></td>
         <td><p-tag [severity]="menu.is_active ? 'success' : 'danger'" [value]="menu.is_active ? 'Activo' : 'Inactivo'" /></td>
         <td class="actions">
-          <button pButton icon="pi pi-pencil" text rounded (click)="openEdit(menu)"></button>
-          <button pButton icon="pi pi-ban" text rounded severity="danger" (click)="deleteMenu(menu)"></button>
+          <button *appCan="'menu_options.update'" pButton icon="pi pi-pencil" text rounded (click)="openEdit(menu)"></button>
+          <button *appCan="'menu_options.delete'" pButton icon="pi pi-ban" text rounded severity="danger" (click)="deleteMenu(menu)"></button>
         </td>
       </tr>
     </ng-template>
@@ -60,6 +60,6 @@
   </div>
   <ng-template pTemplate="footer">
     <button pButton label="Cancelar" text (click)="showDialog=false"></button>
-    <button pButton label="Guardar" icon="pi pi-save" (click)="save()"></button>
+    <button *appCan="['menu_options.create', 'menu_options.update']" pButton label="Guardar" icon="pi pi-save" (click)="save()"></button>
   </ng-template>
 </p-dialog>

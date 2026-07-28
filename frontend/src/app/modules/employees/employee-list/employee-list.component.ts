@@ -11,6 +11,7 @@ import { ConfirmDialogModule } from 'primeng/confirmdialog';
 import { ConfirmationService, MessageService } from 'primeng/api';
 import { ToastModule }     from 'primeng/toast';
 import { EmployeeService } from '../../../shared/models/employee.service';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
   selector: 'app-employee-list',
@@ -20,7 +21,7 @@ import { EmployeeService } from '../../../shared/models/employee.service';
   imports: [
     CommonModule, RouterModule, FormsModule,
     TableModule, ButtonModule, InputTextModule,
-    TagModule, TooltipModule, ConfirmDialogModule, ToastModule,
+    TagModule, TooltipModule, ConfirmDialogModule, ToastModule, HasPermissionDirective,
   ],
   providers: [ConfirmationService, MessageService],
   templateUrl: './employee-list.component.html',

@@ -253,6 +253,7 @@ export interface CondoPeriodProvision {
 }
 
 export type PaymentStatus = 'PENDING' | 'PARTIAL' | 'PAID' | 'OVERDUE';
+export type AliquotEmailSendStatus = 'NOT_SENT' | 'QUEUED' | 'SENDING' | 'SENT' | 'FAILED' | 'SKIPPED_NO_EMAIL';
 
 export interface PaymentExtra {
   id: string;
@@ -295,6 +296,15 @@ export interface AliquotPayment {
   paymentRecordId?: string;
   paymentRecords?: AliquotPaymentRecord[];
   status: PaymentStatus; notes?: string;
+  emailSendStatus?: AliquotEmailSendStatus;
+  emailDispatchId?: string;
+  emailBatchId?: string;
+  emailSentAt?: string;
+  emailLastAttemptAt?: string;
+  emailAttemptCount?: number;
+  emailLastError?: string;
+  emailSentBy?: string;
+  emailLastRecipient?: string;
   createdAt: string; updatedAt: string;
   owner?: CondoOwner;
   period?: CondoExpensePeriod;

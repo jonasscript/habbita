@@ -9,7 +9,7 @@
       <h1 class="page-title">Obligaciones Laborales</h1>
       <p class="subtitle">Administra las obligaciones del sistema y por colaborador.</p>
     </div>
-    <a routerLink="catalog">
+    <a *appCan="'labor_obligations.update'" routerLink="catalog">
       <p-button icon="pi pi-cog" label="Catálogo" severity="secondary" [text]="true"
                 pTooltip="Administrar catálogo de obligaciones" />
     </a>
@@ -106,6 +106,7 @@
         </td>
         <td class="text-center">
           <p-button
+            *appCan="'labor_obligations.update'"
             icon="pi pi-pencil"
             [text]="true"
             severity="secondary"
@@ -241,7 +242,7 @@
   <ng-template pTemplate="footer">
     <p-button label="Cancelar" icon="pi pi-times" severity="secondary" [text]="true"
               (onClick)="dialogVisible.set(false)" />
-    <p-button label="Guardar cambios" icon="pi pi-check"
+    <p-button *appCan="'labor_obligations.update'" label="Guardar cambios" icon="pi pi-check"
               [loading]="saving()" (onClick)="saveEdit()" />
   </ng-template>
 </p-dialog>

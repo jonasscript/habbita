@@ -25,8 +25,7 @@ const errorMiddleware = (err, _req, res, _next) => {
 
   const statusCode = err.statusCode || 500;
   const message    = err.isOperational ? err.message : 'Error interno del servidor';
-  res.status(statusCode).json({ success: false, message });
+  res.status(statusCode).json({ success: false, message, ...(err.code ? { code: err.code } : {}) });
 };
 
 module.exports = { errorMiddleware };
-

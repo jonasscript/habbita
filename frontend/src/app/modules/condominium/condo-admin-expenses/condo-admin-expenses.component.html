@@ -7,7 +7,10 @@
       <h2>Gastos administrativos</h2>
       <p>Registra compras, servicios del edificio y mantenimientos eventuales con su recibo obligatorio.</p>
     </div>
-    <button pButton icon="pi pi-plus" label="Nuevo gasto" [outlined]="true" (click)="startNew()"></button>
+    <div class="page-actions">
+      <button *appCan="'condo_admin_expenses.create'" pButton icon="pi pi-upload" label="Subir facturas" [outlined]="true" (click)="startBulkUpload()"></button>
+      <button *appCan="'condo_admin_expenses.create'" pButton icon="pi pi-plus" label="Nuevo gasto" (click)="startNew()"></button>
+    </div>
   </header>
 
   <section class="summary-grid">
@@ -81,8 +84,8 @@
             </button>
           </td>
           <td class="actions">
-            <button pButton icon="pi pi-pencil" [text]="true" [rounded]="true" pTooltip="Editar" (click)="edit(item)"></button>
-            <button pButton icon="pi pi-trash" [text]="true" [rounded]="true" severity="danger" pTooltip="Eliminar" (click)="confirmDelete(item)"></button>
+            <button *appCan="'condo_admin_expenses.update'" pButton icon="pi pi-pencil" [text]="true" [rounded]="true" pTooltip="Editar" (click)="edit(item)"></button>
+            <button *appCan="'condo_admin_expenses.delete'" pButton icon="pi pi-trash" [text]="true" [rounded]="true" severity="danger" pTooltip="Eliminar" (click)="confirmDelete(item)"></button>
           </td>
         </tr>
       </ng-template>
@@ -149,6 +152,42 @@
 
       @if (currentStep === 1) {
         <div class="step-content">
+          <div class="receipt-drop" [class.receipt-drop--ok]="selectedReceipt || editing">
+            <i class="pi" [ngClass]="parsingReceipt ? 'pi-spin pi-spinner' : selectedReceipt || editing ? 'pi-check-circle' : 'pi-upload'"></i>
+            <div>
+              <strong>{{ selectedReceipt ? selectedReceipt.name : editing ? 'Comprobante existente conservado' : 'Adjuntar factura SRI' }}</strong>
+              <span>XML autorizado para autollenar datos, o PDF para adjuntar. Máximo 5 MB.</span>
+            </div>
+            <label class="file-action">
+              <input type="file" accept="application/xml,text/xml,.xml,application/pdf,.pdf,image/jpeg,image/png,image/webp" hidden (change)="onReceiptSelected($event)" />
+              Seleccionar
+            </label>
+          </div>
+
+          @if (extractedInvoice) {
+            <div class="invoice-read">
+              <div class="invoice-read__meta">
+                <span>Factura {{ extractedInvoice.invoiceNumber || 'SRI' }}</span>
+                <strong>{{ extractedInvoice.total || 0 | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+              </div>
+              <div class="invoice-read__grid">
+                <span>Proveedor</span><strong>{{ extractedInvoice.vendor || 'Sin proveedor' }}</strong>
+                <span>RUC</span><strong>{{ extractedInvoice.vendorRuc || 'No detectado' }}</strong>
+                <span>Fecha</span><strong>{{ extractedInvoice.issueDate || 'No detectada' }}</strong>
+              </div>
+              @if (extractedInvoice.details.length) {
+                <div class="invoice-details">
+                  @for (detail of extractedInvoice.details; track detail.description + detail.total) {
+                    <div>
+                      <span>{{ detail.quantity | number:'1.0-2' }} x {{ detail.description }}</span>
+                      <strong>{{ detail.total | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+          }
+
           <label class="field">
             <span>Proveedor o comercio</span>
             <input pInputText formControlName="vendor" placeholder="Ej. Ferretería Central" />
@@ -177,13 +216,13 @@
       @if (currentStep === 2) {
         <div class="step-content">
           <div class="receipt-drop" [class.receipt-drop--ok]="selectedReceipt || editing">
-            <i class="pi" [ngClass]="selectedReceipt || editing ? 'pi-check-circle' : 'pi-upload'"></i>
+            <i class="pi" [ngClass]="parsingReceipt ? 'pi-spin pi-spinner' : selectedReceipt || editing ? 'pi-check-circle' : 'pi-upload'"></i>
             <div>
-              <strong>{{ selectedReceipt ? selectedReceipt.name : editing ? 'Recibo existente conservado' : 'Adjuntar recibo obligatorio' }}</strong>
-              <span>JPG, PNG, WEBP o PDF. Máximo 5 MB.</span>
+              <strong>{{ selectedReceipt ? selectedReceipt.name : editing ? 'Comprobante existente conservado' : 'Adjuntar comprobante obligatorio' }}</strong>
+              <span>XML, PDF, JPG, PNG o WEBP. Máximo 5 MB.</span>
             </div>
             <label class="file-action">
-              <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" hidden (change)="onReceiptSelected($event)" />
+              <input type="file" accept="application/xml,text/xml,.xml,application/pdf,.pdf,image/jpeg,image/png,image/webp" hidden (change)="onReceiptSelected($event)" />
               Seleccionar
             </label>
           </div>
@@ -208,9 +247,81 @@
           [disabled]="(currentStep === 0 && stepOneInvalid) || (currentStep === 1 && stepTwoInvalid)"
           (click)="nextStep()"></button>
       } @else {
-        <button pButton [label]="editing ? 'Guardar cambios' : 'Registrar gasto'" icon="pi pi-check"
+        <button *appCan="['condo_admin_expenses.create', 'condo_admin_expenses.update']" pButton [label]="editing ? 'Guardar cambios' : 'Registrar gasto'" icon="pi pi-check"
           [loading]="saving" [disabled]="!canSave" (click)="save()"></button>
       }
+    </div>
+  </ng-template>
+</p-dialog>
+
+<p-dialog
+  [(visible)]="showBulkUpload"
+  header="Subir facturas SRI"
+  [modal]="true"
+  [draggable]="false"
+  [style]="{ width: 'min(980px, 96vw)' }"
+  styleClass="admin-expense-dialog"
+>
+  <div class="bulk-panel">
+    <div class="receipt-drop" [class.receipt-drop--ok]="bulkReadyCount > 0">
+      <i class="pi" [ngClass]="parsingBulk ? 'pi-spin pi-spinner' : bulkReadyCount > 0 ? 'pi-check-circle' : 'pi-upload'"></i>
+      <div>
+        <strong>{{ bulkInvoices.length ? bulkInvoices.length + ' archivo(s) seleccionado(s)' : 'Seleccionar varias facturas' }}</strong>
+        <span>Selecciona varios XML autorizados del SRI. Los PDF se listan, pero requieren registro manual.</span>
+      </div>
+      <label class="file-action">
+        <input type="file" multiple accept="application/xml,text/xml,.xml,application/pdf,.pdf" hidden (change)="onBulkReceiptsSelected($event)" />
+        Seleccionar
+      </label>
+    </div>
+
+    @if (bulkInvoices.length) {
+      <div class="review-box">
+        <div><span>Listas</span><strong>{{ bulkReadyCount }}</strong></div>
+        <div><span>Total leído</span><strong>{{ bulkTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
+      </div>
+
+      <div class="bulk-list">
+        @for (item of bulkInvoices; track item.id) {
+          <article class="bulk-invoice" [class.bulk-invoice--error]="item.status === 'error'" [class.bulk-invoice--saved]="item.status === 'saved'">
+            <div class="bulk-invoice__head">
+              <i class="pi" [ngClass]="item.status === 'saving' ? 'pi-spin pi-spinner' : item.status === 'saved' ? 'pi-check-circle' : item.status === 'error' ? 'pi-exclamation-triangle' : 'pi-file'"></i>
+              <div>
+                <strong>{{ item.invoice?.invoiceNumber || item.file.name }}</strong>
+                <span>{{ item.file.name }}</span>
+              </div>
+              <button pButton icon="pi pi-times" [text]="true" [rounded]="true" severity="secondary" [disabled]="savingBulk" (click)="removeBulkInvoice(item)"></button>
+            </div>
+
+            @if (item.invoice) {
+              <div class="bulk-invoice__grid">
+                <span>Proveedor</span><strong>{{ item.invoice.vendor || 'No detectado' }}</strong>
+                <span>Fecha</span><strong>{{ item.invoice.issueDate || 'No detectada' }}</strong>
+                <span>Monto</span><strong>{{ item.invoice.total || 0 | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+                <span>Detalle</span><strong>{{ invoiceDescription(item.invoice) || 'Sin detalle' }}</strong>
+              </div>
+            }
+
+            @if (item.error) {
+              <div class="bulk-invoice__error">{{ item.error }}</div>
+            }
+          </article>
+        }
+      </div>
+    } @else {
+      <div class="empty-state">
+        <i class="pi pi-file-import"></i>
+        <span>No hay facturas seleccionadas.</span>
+      </div>
+    }
+  </div>
+
+  <ng-template pTemplate="footer">
+    <div class="wizard-actions">
+      <button pButton label="Cancelar" icon="pi pi-times" [text]="true" severity="secondary" [disabled]="savingBulk" (click)="showBulkUpload = false"></button>
+      <button pButton label="Limpiar" icon="pi pi-trash" [text]="true" severity="secondary" [disabled]="savingBulk || !bulkInvoices.length" (click)="clearBulkInvoices()"></button>
+      <span class="wizard-actions__spacer"></span>
+      <button *appCan="'condo_admin_expenses.create'" pButton label="Registrar facturas" icon="pi pi-check" [loading]="savingBulk" [disabled]="bulkReadyCount === 0" (click)="saveBulkInvoices()"></button>
     </div>
   </ng-template>
 </p-dialog>

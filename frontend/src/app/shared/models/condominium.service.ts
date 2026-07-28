@@ -9,6 +9,19 @@ import {
   CondoPeriodFixedFee, MovementImportResult, OcrScanResult, PaymentExtra, ProvisionCatalogItem,
 } from '../models/models';
 
+export interface AliquotEmailJobStatus {
+  jobId: string | null;
+  batchId: string | null;
+  status: 'IDLE' | 'QUEUED' | 'RUNNING' | 'DONE' | 'DONE_WITH_ERRORS' | 'FAILED' | 'EMPTY';
+  total: number;
+  sent: number;
+  failed: number;
+  queued: number;
+  skipped: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
 @Injectable({ providedIn: 'root' })
 export class CondominiumService extends ApiService {
 
@@ -59,7 +72,15 @@ export class CondominiumService extends ApiService {
     amount: number;
     paymentMethod: CondoAdminPaymentMethod;
     notes: string;
-  }>): Observable<CondoAdminExpense> {
+  }>, receipt?: File | null): Observable<CondoAdminExpense> {
+    if (receipt) {
+      const formData = new FormData();
+      formData.append('file', receipt);
+      Object.entries(data).forEach(([key, value]) => {
+        if (value !== undefined && value !== null) formData.append(key, String(value));
+      });
+      return this.patchFormData(`/condominium/admin-expenses/${id}`, formData);
+    }
     return this.patch(`/condominium/admin-expenses/${id}`, data);
   }
   deleteAdminExpense(id: string): Observable<void> { return this.delete(`/condominium/admin-expenses/${id}`); }
@@ -76,6 +97,7 @@ export class CondominiumService extends ApiService {
   }
   updateOwner(id: string, data: Partial<CondoOwner>): Observable<CondoOwner> { return this.patch(`/condominium/owners/${id}`, data); }
   toggleOwner(id: string): Observable<CondoOwner> { return this.patch(`/condominium/owners/${id}/toggle`, {}); }
+  deleteOwner(id: string): Observable<void> { return this.delete(`/condominium/owners/${id}`); }
   adjustMora(id: string, amount: number, operation: 'ADD' | 'SUBTRACT' | 'SET', notes?: string): Observable<CondoOwner> {
     return this.patch(`/condominium/owners/${id}/mora`, { amount, operation, notes });
   }
@@ -109,8 +131,11 @@ export class CondominiumService extends ApiService {
     fees?: { ownerId: string; amount: number; notes?: string | null }[];
   }): Observable<CondoPeriodFixedFee[]> { return this.patch(`/condominium/periods/${id}/fixed-fees`, data); }
   generateAliquots(id: string): Observable<CondoExpensePeriod> { return this.post(`/condominium/periods/${id}/generate`, {}); }
-  sendAliquotEmails(id: string): Observable<{ sent: number; total: number; skippedWithoutEmail: number }> {
+  sendAliquotEmails(id: string): Observable<AliquotEmailJobStatus> {
     return this.post(`/condominium/periods/${id}/send-emails`, {});
+  }
+  getAliquotEmailJob(id: string): Observable<AliquotEmailJobStatus> {
+    return this.get(`/condominium/periods/${id}/email-job`);
   }
   sendAliquotEmail(id: string, paymentId: string): Observable<{
     sent: number; paymentId: string; ownerEmail: string; ownerName: string; unitNumber: string;

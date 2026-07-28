@@ -8,7 +8,7 @@
       <h2>Gastos de {{ moduleLabel }}</h2>
       <p class="header-subtitle">Configura los ítems de gasto que se usarán para calcular las alícuotas mensuales.</p>
     </div>
-    <button pButton icon="pi pi-plus" label="Nuevo ítem" class="p-button-sm" (click)="openCreate()"></button>
+    <button *appCan="'condo_expenses.create'" pButton icon="pi pi-plus" label="Nuevo ítem" class="p-button-sm" (click)="openCreate()"></button>
   </div>
 
   <!-- Summary cards -->
@@ -96,14 +96,14 @@
           />
         </td>
         <td class="actions-cell">
-          <button pButton icon="pi pi-pencil" class="p-button-text p-button-sm p-button-rounded"
+          <button *appCan="'condo_expenses.update'" pButton icon="pi pi-pencil" class="p-button-text p-button-sm p-button-rounded"
             pTooltip="Editar" (click)="openEdit(item)"></button>
-          <button pButton
+          <button *appCan="'condo_expenses.update'" pButton
             [icon]="item.isActive ? 'pi pi-eye-slash' : 'pi pi-eye'"
             class="p-button-text p-button-sm p-button-rounded p-button-secondary"
             [pTooltip]="item.isActive ? 'Desactivar' : 'Activar'"
             (click)="toggle(item)"></button>
-          <button pButton icon="pi pi-trash" class="p-button-text p-button-sm p-button-rounded p-button-danger"
+          <button *appCan="'condo_expenses.delete'" pButton icon="pi pi-trash" class="p-button-text p-button-sm p-button-rounded p-button-danger"
             pTooltip="Eliminar" (click)="confirmDelete(item)"></button>
         </td>
       </tr>
@@ -115,7 +115,7 @@
           <div class="empty-state">
             <i class="pi pi-inbox"></i>
             <p>No hay ítems de gasto configurados.</p>
-            <button pButton label="Agregar el primero" icon="pi pi-plus" class="p-button-outlined p-button-sm" (click)="openCreate()"></button>
+            <button *appCan="'condo_expenses.create'" pButton label="Agregar el primero" icon="pi pi-plus" class="p-button-outlined p-button-sm" (click)="openCreate()"></button>
           </div>
         </td>
       </tr>
@@ -214,7 +214,7 @@
   <ng-template pTemplate="footer">
     <button pButton label="Cancelar" icon="pi pi-times" class="p-button-text p-button-secondary"
       (click)="showDialog = false"></button>
-    <button pButton [label]="editing ? 'Guardar cambios' : 'Crear ítem'" icon="pi pi-check"
+    <button *appCan="['condo_expenses.create', 'condo_expenses.update']" pButton [label]="editing ? 'Guardar cambios' : 'Crear ítem'" icon="pi pi-check"
       [loading]="saving" [disabled]="form.invalid" (click)="save()"></button>
   </ng-template>
 </p-dialog>

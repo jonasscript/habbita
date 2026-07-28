@@ -1,7 +1,7 @@
 import { APP_INITIALIZER, ApplicationConfig, LOCALE_ID } from '@angular/core';
 import { registerLocaleData } from '@angular/common';
 import localeEsEc from '@angular/common/locales/es-EC';
-import { provideRouter, withViewTransitions } from '@angular/router';
+import { provideRouter, withHashLocation, withViewTransitions } from '@angular/router';
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { provideAnimations } from '@angular/platform-browser/animations';
 import { PrimeNGConfig } from 'primeng/api';
@@ -40,7 +40,7 @@ export const appConfig: ApplicationConfig = {
       deps: [PrimeNGConfig],
       multi: true,
     },
-    provideRouter(routes, withViewTransitions()),
+    provideRouter(routes, withViewTransitions(), withHashLocation()),
     provideHttpClient(withInterceptors([authInterceptor])),
     provideAnimations(),
   ],

@@ -12,9 +12,9 @@
           <div class="header-actions">
             <input #movementPdfInput type="file" accept="application/pdf,.pdf" hidden (change)="onMovementPdfSelected($event)" />
             @if (period.status === 'DRAFT') {
-              <button pButton icon="pi pi-refresh" label="Generar alícuotas" (click)="openAliquotPreview()" [loading]="loadingAliquotPreview || generating"></button>
+              <button *appCan="periodDetailPermissions.generate" pButton icon="pi pi-refresh" label="Generar alícuotas" (click)="openAliquotPreview()" [loading]="loadingAliquotPreview || generating"></button>
             } @else if (canManagePeriodPayments) {
-              <button pButton icon="pi pi-images" label="Cargar comprobantes" severity="info" (click)="openBulkUpload()"></button>
+              <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-images" label="Cargar comprobantes" severity="info" (click)="openBulkUpload()"></button>
             }
             <button pButton icon="pi pi-ellipsis-v" label="Más acciones" severity="secondary" [outlined]="true"
               (click)="headerActionsMenu.toggle($event)"></button>
@@ -61,6 +61,35 @@
           }
         </div>
 
+        @if (emailJob && isEmailJobActive) {
+          <div class="flex align-items-center justify-content-between gap-3 mb-3 p-3 border-round border-1"
+            [ngStyle]="{
+              'background': '#eff6ff',
+              'border-color': '#bfdbfe',
+              'color': '#1e3a5f'
+            }">
+            <div class="flex align-items-center gap-2">
+              <i class="pi pi-spin pi-spinner"></i>
+              <div class="flex flex-column gap-1">
+                <strong>Enviando alícuotas</strong>
+                <span class="text-sm text-color-secondary">{{ emailJob.sent }} enviados · {{ emailJob.failed }} fallidos · {{ emailJob.queued }} en cola · {{ emailJob.skipped }} sin correo</span>
+              </div>
+            </div>
+            <div class="flex align-items-center gap-2" style="min-width:160px">
+              <span class="text-sm font-bold">{{ emailJobProgressPct }}%</span>
+              <div class="flex-1 border-round overflow-hidden" style="height:7px;background:rgba(15,23,42,.12)">
+                <i class="block h-full border-round" style="background:#2563eb" [style.width.%]="emailJobProgressPct"></i>
+              </div>
+            </div>
+          </div>
+        } @else if (emailJob && emailJob.status !== 'IDLE') {
+          <div class="flex justify-content-end mb-3">
+            <button pButton type="button" icon="pi pi-envelope" label="Ver resumen de correos"
+              severity="secondary" [outlined]="true" size="small"
+              (click)="showEmailJobSummary = true"></button>
+          </div>
+        }
+
         <!-- Tabla de pagos -->
         <p-table
           [value]="period.payments || []"
@@ -80,8 +109,11 @@
               <th>Pendiente</th>
               <th>F. Pago</th>
               <th>Comprobante</th>
+              <th>Correo</th>
               <th>Estado</th>
-              <th style="width:150px">Acciones</th>
+              @if (canShowPaymentActions) {
+                <th style="width:150px">Acciones</th>
+              }
             </tr>
           </ng-template>
           <ng-template pTemplate="body" let-payment>
@@ -92,14 +124,14 @@
               <td>${{ payment.aliquotAmount | number:'1.2-2' }}</td>
               <td>
                 @if (payment.extras.length > 0) {
-                  <span class="extra-charge" (click)="openExtraDialog(payment)" style="cursor:pointer"
+                  <span class="extra-charge" (click)="canAny([periodDetailPermissions.update, periodDetailPermissions.delete]) && openExtraDialog(payment)" [style.cursor]="canAny([periodDetailPermissions.update, periodDetailPermissions.delete]) ? 'pointer' : 'default'"
                     [pTooltip]="payment.extras.length + ' cargo(s) extra'"
                     tooltipPosition="top" [appendTo]="'body'" [fitContent]="true">
                     ${{ payment.extrasTotal | number:'1.2-2' }}
                   </span>
                 } @else {
                   @if (canManagePaymentExtras(payment)) {
-                    <button pButton icon="pi pi-plus" [text]="true" [rounded]="true" size="small"
+                    <button *appCan="periodDetailPermissions.update" pButton icon="pi pi-plus" [text]="true" [rounded]="true" size="small"
                       severity="secondary" (click)="openExtraDialog(payment)"
                       pTooltip="Agregar cargo extra" [appendTo]="'body'" [fitContent]="true"></button>
                   } @else {
@@ -128,6 +160,16 @@
                 }
               </td>
               <td>
+                <p-tag
+                  [value]="emailStatusLabel(payment)"
+                  [severity]="emailStatusSeverity(payment)"
+                  [pTooltip]="emailStatusTooltip(payment)"
+                  tooltipPosition="top"
+                  [appendTo]="'body'"
+                  [fitContent]="true"
+                />
+              </td>
+              <td>
                 <div class="flex flex-column gap-1 align-items-start">
                   <p-tag [value]="paymentStatusLabel(payment.status)"
                     [severity]="paymentStatusSeverity(payment.status)" />
@@ -136,20 +178,24 @@
                   }
                 </div>
               </td>
-              <td class="payment-actions">
-                <button pButton icon="pi pi-dollar" [rounded]="true" [text]="true"
-                  (click)="openPaymentDialog(payment)" pTooltip="Registrar pago y comprobante" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"
-                  [disabled]="payment.status === 'PAID'"></button>
-                <button pButton icon="pi pi-file-pdf" [rounded]="true" [text]="true" severity="secondary"
-                  (click)="downloadPdf(payment)" pTooltip="Descargar PDF" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"></button>
-                <button pButton [icon]="sendingPaymentId === payment.id ? 'pi pi-spin pi-spinner' : 'pi pi-send'" [rounded]="true" [text]="true" severity="success"
-                  (click)="sendEmailToPayment(payment)" pTooltip="Enviar correo solo a este propietario" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"
-                  [disabled]="sendingPaymentId !== null || sending || payment.status === 'PAID' || !payment.owner?.email"></button>
-              </td>
+              @if (canShowPaymentActions) {
+                <td class="payment-actions">
+                  @if (canRegisterAndUploadPayment) {
+                    <button pButton icon="pi pi-dollar" [rounded]="true" [text]="true"
+                      (click)="openPaymentDialog(payment)" pTooltip="Registrar pago y comprobante" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"
+                      [disabled]="payment.status === 'PAID'"></button>
+                  }
+                  <button *appCan="periodDetailPermissions.downloadPdf" pButton icon="pi pi-file-pdf" [rounded]="true" [text]="true" severity="secondary"
+                    (click)="downloadPdf(payment)" pTooltip="Descargar PDF" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"></button>
+                  <button *appCan="periodDetailPermissions.sendEmail" pButton [icon]="sendingPaymentId === payment.id || isPaymentEmailBusy(payment) ? 'pi pi-spin pi-spinner' : 'pi pi-send'" [rounded]="true" [text]="true" severity="success"
+                    (click)="sendEmailToPayment(payment)" [pTooltip]="emailActionTooltip(payment)" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"
+                    [disabled]="!canSendPaymentEmail(payment)"></button>
+                </td>
+              }
             </tr>
           </ng-template>
           <ng-template pTemplate="emptymessage">
-            <tr><td colspan="13" class="text-center p-4 text-color-secondary">
+            <tr><td [attr.colspan]="paymentTableColumnCount" class="text-center p-4 text-color-secondary">
               No hay alícuotas generadas. Haz clic en "Generar alícuotas" para calcularlas.
             </td></tr>
           </ng-template>
@@ -177,6 +223,34 @@
         <strong>Analizando los movimientos del PDF…</strong>
         <span class="text-color-secondary text-sm">Estamos leyendo los ingresos y buscando coincidencias con los propietarios.</span>
       </div>
+    </p-dialog>
+
+    <p-dialog [(visible)]="showEmailJobSummary" header="Resumen de correos" [modal]="true"
+      [style]="{ width: '420px', maxWidth: '92vw' }" [draggable]="false">
+      @if (emailJob) {
+        <div class="flex flex-column gap-3 p-3 border-round border-1"
+          style="border-color:#bbf7d0;background:#f0fdf4;color:#166534">
+          <div class="flex align-items-center gap-3">
+            <i [class]="isEmailJobActive ? 'pi pi-spin pi-spinner' : 'pi pi-check-circle'"></i>
+            <div class="flex flex-column gap-1">
+              <strong>{{ isEmailJobActive ? 'Enviando alícuotas' : 'Proceso finalizado' }}</strong>
+              <span class="text-sm text-color-secondary">{{ emailJob.sent }} enviados · {{ emailJob.failed }} fallidos · {{ emailJob.queued }} en cola · {{ emailJob.skipped }} sin correo</span>
+            </div>
+          </div>
+          <div class="flex align-items-center gap-2">
+            <span class="text-sm font-bold text-right" style="min-width:36px">{{ emailJobProgressPct }}%</span>
+            <div class="flex-1 border-round overflow-hidden" style="height:7px;background:rgba(15,23,42,.12)">
+              <i class="block h-full border-round" style="background:#2563eb" [style.width.%]="emailJobProgressPct"></i>
+            </div>
+          </div>
+          <div class="grid">
+            <div class="col-6"><div class="p-2 border-round bg-white-alpha-70"><span class="block text-xs text-color-secondary">Total</span><strong>{{ emailJob.total }}</strong></div></div>
+            <div class="col-6"><div class="p-2 border-round bg-white-alpha-70"><span class="block text-xs text-color-secondary">Enviados</span><strong>{{ emailJob.sent }}</strong></div></div>
+            <div class="col-6"><div class="p-2 border-round bg-white-alpha-70"><span class="block text-xs text-color-secondary">Fallidos</span><strong>{{ emailJob.failed }}</strong></div></div>
+            <div class="col-6"><div class="p-2 border-round bg-white-alpha-70"><span class="block text-xs text-color-secondary">Sin correo</span><strong>{{ emailJob.skipped }}</strong></div></div>
+          </div>
+        </div>
+      }
     </p-dialog>
 
     <p-dialog [(visible)]="showAliquotPreview" header="Previsualización de alícuotas" [modal]="true"
@@ -360,7 +434,7 @@
 
       <ng-template pTemplate="footer">
         <button pButton label="Cancelar" [outlined]="true" severity="secondary" (click)="showAliquotPreview = false"></button>
-        <button pButton label="Generar alícuotas" icon="pi pi-check" [loading]="generating"
+        <button *appCan="periodDetailPermissions.generate" pButton label="Generar alícuotas" icon="pi pi-check" [loading]="generating"
           [disabled]="!canConfirmAliquotPreview" (click)="generate()"></button>
       </ng-template>
     </p-dialog>
@@ -532,7 +606,9 @@
           </div>
           <div class="dialog-footer">
             <button pButton type="button" label="Cancelar" class="p-button-outlined" (click)="showPaymentDialog = false"></button>
-            <button pButton type="submit" label="Registrar y subir" [loading]="saving || uploadingProof" [disabled]="paymentForm.invalid || !selectedFile || !paymentAmountAllowed"></button>
+            @if (canRegisterAndUploadPayment) {
+              <button pButton type="submit" label="Registrar y subir" [loading]="saving || uploadingProof" [disabled]="paymentForm.invalid || !selectedFile || !paymentAmountAllowed"></button>
+            }
           </div>
         </form>
       }
@@ -638,7 +714,7 @@
               <strong>{{ monthName }} {{ period.year }}</strong>
               <p>Los comprobantes y movimientos se revisan uno por uno. Confirma cada coincidencia antes de registrarla en la alícuota.</p>
             </div>
-            <label for="detail-bulk-receipts" class="p-button p-component">
+            <label *appCan="periodDetailPermissions.scanOcr" for="detail-bulk-receipts" class="p-button p-component">
               <i class="pi pi-upload p-button-icon p-button-icon-left"></i>
               <span class="p-button-label">Agregar comprobantes</span>
             </label>
@@ -671,13 +747,13 @@
                           pTooltip="Previsualizar comprobante" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"></button>
                       }
                       @if (receipt.status !== 'scanning' && receipt.status !== 'confirming' && receipt.status !== 'confirmed') {
-                        <button pButton icon="pi pi-refresh" [rounded]="true" [text]="true" size="small"
+                        <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-refresh" [rounded]="true" [text]="true" size="small"
                           severity="secondary" (click)="retryReceiptOcr(receipt)"
                           [pTooltip]="receipt.source === 'movement-pdf' || receipt.source === 'movement-row' ? 'Volver a importar movimientos' : 'Volver a ejecutar OCR'"
                           tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"></button>
                       }
                       @if (receipt.status !== 'scanning' && receipt.status !== 'confirming') {
-                        <button pButton icon="pi pi-trash" [rounded]="true" [text]="true" size="small"
+                        <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-trash" [rounded]="true" [text]="true" size="small"
                           severity="danger" (click)="removeBulkReceipt(receipt)"
                           pTooltip="Quitar comprobante de la lista" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"></button>
                       }
@@ -688,8 +764,8 @@
                     <div class="receipt-state"><i class="pi pi-spin pi-spinner"></i> Leyendo OCR…</div>
                   } @else if (receipt.status === 'error') {
                     <div class="receipt-state receipt-state--error"><i class="pi pi-times-circle"></i> {{ receipt.error }}
-                      <button pButton label="Reintentar OCR" icon="pi pi-refresh" size="small" [text]="true" (click)="retryReceiptOcr(receipt)"></button>
-                      <button pButton label="Asignar manualmente" size="small" [text]="true" (click)="openManualAssignment(receipt)"></button>
+                      <button *appCan="periodDetailPermissions.scanOcr" pButton label="Reintentar OCR" icon="pi pi-refresh" size="small" [text]="true" (click)="retryReceiptOcr(receipt)"></button>
+                      <button *appCan="periodDetailPermissions.scanOcr" pButton label="Asignar manualmente" size="small" [text]="true" (click)="openManualAssignment(receipt)"></button>
                     </div>
                   } @else if (receipt.status === 'confirming') {
                     <div class="receipt-state"><i class="pi pi-spin pi-cloud-upload"></i> Registrando pago con el PDF de movimientos…</div>
@@ -797,7 +873,7 @@
                             <div class="manual-confirm-grid">
                               <label class="manual-field"><span>3. Valor del comprobante</span><input pInputText type="number" [(ngModel)]="receipt.amount" min="0.01" step="0.01" class="text-right" /></label>
                               <label class="manual-field"><span>4. Fecha del comprobante</span><input pInputText [(ngModel)]="receipt.paymentDate" placeholder="YYYY-MM-DD" /></label>
-                              <button pButton icon="pi pi-check" label="Confirmar registro" [disabled]="!canConfirmReceipt(receipt)" (click)="confirmReceipt(receipt)"></button>
+                              <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-check" label="Confirmar registro" [disabled]="!canConfirmReceipt(receipt)" (click)="confirmReceipt(receipt)"></button>
                             </div>
                             <!-- @if (!isReceiptDateInPeriod(receipt)) { <small class="receipt-warning">La fecha debe pertenecer al período seleccionado.</small> } -->
                           }
@@ -851,7 +927,7 @@
                               } @else if (!isReceiptDateInPeriod(receipt)) {
                                 <small class="receipt-warning">La fecha debe pertenecer a {{ monthName }} {{ period.year }}.</small>
                               }
-                              <button pButton icon="pi pi-check" [label]="'Confirmar ' + receipt.match.owner.apartmentNumber" [disabled]="!canConfirmReceipt(receipt)" (click)="confirmReceipt(receipt)"></button>
+                              <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-check" [label]="'Confirmar ' + receipt.match.owner.apartmentNumber" [disabled]="!canConfirmReceipt(receipt)" (click)="confirmReceipt(receipt)"></button>
                             </div>
                           }
                         </div>
@@ -861,7 +937,7 @@
                         <div class="receipt-warning"><i class="pi pi-exclamation-triangle"></i> No se encontró un propietario que coincida con el remitente OCR.</div>
                       }
                       @if (!receipt.showManualAssignment) {
-                        <button pButton label="Asignar manualmente" icon="pi pi-pencil" size="small" [text]="true" (click)="openManualAssignment(receipt)"></button>
+                        <button *appCan="periodDetailPermissions.scanOcr" pButton label="Asignar manualmente" icon="pi pi-pencil" size="small" [text]="true" (click)="openManualAssignment(receipt)"></button>
                       }
                     </div>
                   }
@@ -899,7 +975,7 @@
                     class="w-7rem text-right" />
                   <input pInputText [(ngModel)]="editExtraNotes" class="flex-1"
                     placeholder="Concepto..." />
-                  <button pButton icon="pi pi-check" [text]="true" [rounded]="true" severity="success"
+                  <button *appCan="periodDetailPermissions.update" pButton icon="pi pi-check" [text]="true" [rounded]="true" severity="success"
                     [loading]="savingExtra" (click)="saveEditExtra()" pTooltip="Guardar"></button>
                   <button pButton icon="pi pi-times" [text]="true" [rounded]="true" severity="secondary"
                     (click)="cancelEditExtra()" pTooltip="Cancelar"></button>
@@ -910,9 +986,9 @@
                   <span class="extra-item-amount">${{ extra.amount | number:'1.2-2' }}</span>
                   <span class="extra-item-notes flex-1">{{ extra.notes }}</span>
                   @if (canManageExtras) {
-                    <button pButton icon="pi pi-pencil" [text]="true" [rounded]="true" size="small"
+                    <button *appCan="periodDetailPermissions.update" pButton icon="pi pi-pencil" [text]="true" [rounded]="true" size="small"
                       severity="info" (click)="startEditExtra(extra)" pTooltip="Editar"></button>
-                    <button pButton icon="pi pi-trash" [text]="true" [rounded]="true" size="small"
+                    <button *appCan="periodDetailPermissions.delete" pButton icon="pi pi-trash" [text]="true" [rounded]="true" size="small"
                       severity="danger" [loading]="deletingExtra === extra.id"
                       (click)="deleteExtra(extra)" pTooltip="Eliminar"></button>
                   }
@@ -930,14 +1006,14 @@
 
         <!-- Formulario nuevo extra (solo si el período está abierto y no está PAID) -->
         @if (canManageExtras) {
-          <div class="extra-add-section">
+          <div *appCan="periodDetailPermissions.update" class="extra-add-section">
             <h4 class="extra-add-title"><i class="pi pi-plus-circle mr-1"></i>Nuevo cargo</h4>
             <div class="extra-add-row">
               <input pInputText type="number" [(ngModel)]="newExtraAmount" min="0.01" step="0.01"
                 placeholder="Monto" class="text-right" />
               <input pInputText [(ngModel)]="newExtraNotes" class=""
                 placeholder="Concepto (requerido)" />
-              <button pButton icon="pi pi-check" label="Agregar"
+              <button *appCan="periodDetailPermissions.update" pButton icon="pi pi-check" label="Agregar"
                 [loading]="savingExtra"
                 [disabled]="(newExtraAmount || 0) <= 0 || !newExtraNotes.trim()"
                 (click)="addExtra()"></button>
@@ -987,13 +1063,13 @@
 
         <div class="dialog-footer">
           <button pButton type="button" label="Cancelar" class="p-button-outlined" (click)="showProofDialog = false"></button>
-          <button pButton label="Subir comprobante" icon="pi pi-upload"
+          <button *appCan="periodDetailPermissions.upload" pButton label="Subir comprobante" icon="pi pi-upload"
             [loading]="uploadingProof" [disabled]="!selectedFile" (click)="uploadProof()"></button>
         </div>
 
         @if (selectedPayment.proofUrl) {
           <div class="delete-proof">
-            <button pButton label="Eliminar comprobante actual" icon="pi pi-trash"
+            <button *appCan="periodDetailPermissions.delete" pButton label="Eliminar comprobante actual" icon="pi pi-trash"
               severity="danger" class="p-button-outlined p-button-sm"
               (click)="deleteProof()" [loading]="deletingProof"></button>
           </div>

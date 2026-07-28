@@ -121,7 +121,7 @@
     </p-card>
 
     <div class="form-footer">
-      <button pButton type="submit" label="Guardar configuración" icon="pi pi-save"
+      <button *appCan="'condo_config.update'" pButton type="submit" label="Guardar configuración" icon="pi pi-save"
         [loading]="saving" [disabled]="form.invalid"></button>
     </div>
 

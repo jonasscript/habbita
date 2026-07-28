@@ -16,6 +16,7 @@ import { catchError } from 'rxjs/operators';
 import { CondominiumService } from '../../../shared/models/condominium.service';
 import { CondoConfig, CondoOwner } from '../../../shared/models/models';
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 const MONTHS = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 
@@ -23,7 +24,7 @@ const MONTHS = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto
   selector: 'app-condo-morosidad',
   standalone: true,
   imports: [CommonModule, FormsModule, TableModule, TagModule, CardModule, ButtonModule,
-    DialogModule, InputNumberModule, InputTextModule, ToastModule],
+    DialogModule, InputNumberModule, InputTextModule, ToastModule, HasPermissionDirective],
   providers: [MessageService],
   templateUrl: './condo-morosidad.component.html',
   styleUrl: './condo-morosidad.component.css',

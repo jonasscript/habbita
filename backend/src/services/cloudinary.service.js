@@ -18,27 +18,32 @@ cloudinary.config({
  */
 const uploadToCloudinary = (buffer, folder, mimetype, originalFilename = 'comprobante') => {
   const isPdf = mimetype === 'application/pdf';
+  const isXml = mimetype === 'application/xml' || mimetype === 'text/xml' || /\.xml$/i.test(originalFilename || '');
+  const baseName = String(originalFilename)
+    .replace(/\.(pdf|xml)$/i, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80) || 'comprobante';
+  const fileName = `${baseName}-${randomUUID()}`;
   const options = {
     folder,
     // Cloudinary clasifica los PDFs como recursos de imagen. Esto genera una
     // URL PDF utilizable en el visor; `raw` preserva bytes, pero no admite
     // transformaciones ni la misma entrega orientada a visualización.
-    resource_type: 'image',
+    resource_type: isXml ? 'raw' : 'image',
     use_filename: false,
   };
 
   if (isPdf) {
-    const baseName = String(originalFilename)
-      .replace(/\.pdf$/i, '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-zA-Z0-9_-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 80) || 'comprobante';
-    const fileName = `${baseName}-${randomUUID()}`;
     options.public_id = fileName;
     options.format = 'pdf';
     options.filename_override = `${fileName}.pdf`;
+  }
+  if (isXml) {
+    options.public_id = `${fileName}.xml`;
+    options.filename_override = `${fileName}.xml`;
   }
 
   return new Promise((resolve, reject) => {

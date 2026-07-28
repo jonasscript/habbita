@@ -5,7 +5,7 @@
       <h1>Menú por rol</h1>
       <p>Configura qué rutas aparecen en el sidebar de cada rol.</p>
     </div>
-    <button pButton icon="pi pi-save" label="Guardar cambios" (click)="save()" [disabled]="!selectedRole || selectedRole.code === 'ADMIN' || saving"></button>
+    <button *appCan="'role_menu_options.update'" pButton icon="pi pi-save" label="Guardar cambios" (click)="save()" [disabled]="!selectedRole || selectedRole.code === 'ADMIN' || saving"></button>
   </header>
 
   <div class="layout">
@@ -27,7 +27,7 @@
 
 <ng-template #node let-menu let-level="level">
   <label class="menu-node" [style.paddingLeft.rem]="0.75 + level * 1.25">
-    <p-checkbox [binary]="true" [ngModel]="isSelected(menu.id)" (ngModelChange)="toggle(menu)" [disabled]="selectedRole?.code === 'ADMIN'" />
+    <p-checkbox [binary]="true" [ngModel]="isSelected(menu.id)" (ngModelChange)="toggle(menu)" [disabled]="selectedRole?.code === 'ADMIN' || !canEditAssignments" />
     <i [class]="'pi ' + (menu.icon || 'pi-circle')"></i>
     <span>{{ menu.label }}</span>
     <code>{{ menu.path }}</code>

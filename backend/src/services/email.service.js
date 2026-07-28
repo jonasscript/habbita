@@ -1,41 +1,22 @@
 const nodemailer = require('nodemailer');
 const config     = require('../config/config');
+const AppError   = require('../utils/AppError');
 
-const isOAuth2 = config.email.authMethod === 'OAUTH2';
-const isGraph = config.email.delivery === 'GRAPH';
-const outlookTokenUrl = config.email.oauth2.tokenUrl ||
-  `https://login.microsoftonline.com/${config.email.oauth2.tenant}/oauth2/v2.0/token`;
+const transporter = nodemailer.createTransport({
+  host: config.email.host,
+  port: config.email.port,
+  secure: config.email.port === 465,
+  requireTLS: config.email.port === 587,
+  auth: {
+    user: config.email.user,
+    pass: config.email.pass,
+  },
+});
 
-const transporter = isGraph
-  ? null
-  : nodemailer.createTransport({
-      host: config.email.host,
-      port: config.email.port,
-      secure: config.email.port === 465,
-      requireTLS: config.email.port === 587,
-      auth: isOAuth2
-        ? {
-            type: 'OAuth2',
-            user: config.email.user,
-            clientId: config.email.oauth2.clientId,
-            clientSecret: config.email.oauth2.clientSecret,
-            refreshToken: config.email.oauth2.refreshToken,
-            accessUrl: outlookTokenUrl,
-          }
-        : {
-            user: config.email.user,
-            pass: config.email.pass,
-          },
-    });
-
-let graphTokenCache = { accessToken: '', expiresAt: 0 };
-
-// EMAIL_FROM puede ser una dirección simple (correo@dominio.com) o una
-// dirección RFC completa ("El Alcázar <correo@dominio.com>").
+// Amazon SES exige una dirección completa del dominio verificado.
+// Por ahora todos los correos salen desde nubbik.com.
 const fromAddress = (defaultName) => {
-  const configured = String(config.email.from || config.email.user || '').trim();
-  if (/<[^>]+>/.test(configured)) return configured;
-  return configured ? `"${defaultName}" <${configured}>` : undefined;
+  return `"${config.email.ses.fromName || defaultName}" <${config.email.ses.fromAddress}>`;
 };
 
 const MONTHS_ES = [
@@ -43,87 +24,10 @@ const MONTHS_ES = [
   'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
 ];
 
-const normalizeRecipients = (value) => String(value || '')
-  .split(/[;,]/)
-  .map(item => {
-    const match = item.match(/<([^>]+)>/);
-    return (match ? match[1] : item).trim();
-  })
-  .filter(Boolean)
-  .map(address => ({ emailAddress: { address } }));
-
-const getGraphAccessToken = async () => {
-  if (graphTokenCache.accessToken && graphTokenCache.expiresAt > Date.now() + 60_000) {
-    return graphTokenCache.accessToken;
-  }
-
-  const body = new URLSearchParams({
-    client_id: config.email.oauth2.clientId,
-    client_secret: config.email.oauth2.clientSecret,
-    grant_type: 'refresh_token',
-    refresh_token: config.email.oauth2.refreshToken,
-    scope: config.email.oauth2.graphScope,
-  });
-
-  const tokenResponse = await fetch(outlookTokenUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body,
-  });
-  const token = await tokenResponse.json();
-  if (!tokenResponse.ok || !token.access_token) {
-    throw new Error(token.error_description || 'Microsoft Graph no devolvió un access token.');
-  }
-
-  graphTokenCache = {
-    accessToken: token.access_token,
-    expiresAt: Date.now() + Number(token.expires_in || 3600) * 1000,
-  };
-  return graphTokenCache.accessToken;
-};
-
-const sendGraphMail = async ({ to, subject, html, attachments = [] }) => {
-  const accessToken = await getGraphAccessToken();
-  const graphAttachments = attachments.map(attachment => ({
-    '@odata.type': '#microsoft.graph.fileAttachment',
-    name: attachment.filename,
-    contentType: attachment.contentType || 'application/octet-stream',
-    contentBytes: Buffer.isBuffer(attachment.content)
-      ? attachment.content.toString('base64')
-      : Buffer.from(String(attachment.content || '')).toString('base64'),
-  }));
-
-  const graphResponse = await fetch('https://graph.microsoft.com/v1.0/me/sendMail', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      message: {
-        subject,
-        body: { contentType: 'HTML', content: html },
-        toRecipients: normalizeRecipients(to),
-        ...(graphAttachments.length ? { attachments: graphAttachments } : {}),
-      },
-      saveToSentItems: true,
-    }),
-  });
-
-  if (!graphResponse.ok) {
-    let errorDetail = '';
-    try {
-      const errorBody = await graphResponse.json();
-      errorDetail = errorBody.error?.message || JSON.stringify(errorBody);
-    } catch (_) {
-      errorDetail = await graphResponse.text();
-    }
-    throw new Error(`Microsoft Graph sendMail falló (${graphResponse.status}): ${errorDetail}`);
-  }
-};
-
 const sendMail = async (message) => {
-  if (isGraph) return sendGraphMail(message);
+  if (!transporter) {
+    throw new AppError('No hay transporte de Amazon SES configurado.', 500);
+  }
   return transporter.sendMail(message);
 };
 

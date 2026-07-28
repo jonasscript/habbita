@@ -6,6 +6,16 @@ if (jwtSecret === 'change_this_secret' && process.env.NODE_ENV === 'production')
   throw new Error('JWT_SECRET debe estar configurado en variables de entorno en producción');
 }
 
+const cleanEnv = (value, fallback = '') => {
+  const trimmed = String(value || fallback).trim();
+  return trimmed.replace(/^['"]|['"]$/g, '');
+};
+
+const awsSesRegion = cleanEnv(process.env.AWS_SES_REGION || process.env.EMAIL_SES_REGION, 'us-east-2');
+const awsSesDomain = cleanEnv(process.env.AWS_SES_DOMAIN || process.env.EMAIL_SES_DOMAIN, 'nubbik.com');
+const awsSesFromLocalPart = cleanEnv(process.env.AWS_SES_FROM_LOCAL_PART, 'no-reply');
+const awsSesFromAddress = `${awsSesFromLocalPart}@${awsSesDomain}`;
+
 const config = {
   port: parseInt(process.env.PORT || '3001', 10),
   nodeEnv: process.env.NODE_ENV || 'development',
@@ -13,21 +23,18 @@ const config = {
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
 
   email: {
-    delivery: (process.env.EMAIL_DELIVERY || 'SMTP').toUpperCase(),
-    host: process.env.EMAIL_HOST || 'smtp.gmail.com',
+    delivery: 'SES',
+    host: cleanEnv(process.env.EMAIL_HOST, `email-smtp.${awsSesRegion}.amazonaws.com`),
     port: parseInt(process.env.EMAIL_PORT || '587', 10),
-    user: process.env.EMAIL_USER || '',
-    pass: process.env.EMAIL_PASS || '',
-    from: process.env.EMAIL_FROM || process.env.EMAIL_USER || '',
-    authMethod: (process.env.EMAIL_AUTH_METHOD || 'PASSWORD').toUpperCase(),
-    oauth2: {
-      clientId: process.env.EMAIL_OAUTH2_CLIENT_ID || '',
-      clientSecret: process.env.EMAIL_OAUTH2_CLIENT_SECRET || '',
-      refreshToken: process.env.EMAIL_OAUTH2_REFRESH_TOKEN || '',
-      // "consumers" funciona con cuentas personales @outlook.com/@hotmail.com.
-      tenant: process.env.EMAIL_OAUTH2_TENANT || 'consumers',
-      tokenUrl: process.env.EMAIL_OAUTH2_TOKEN_URL || '',
-      graphScope: process.env.EMAIL_OAUTH2_GRAPH_SCOPE || 'https://graph.microsoft.com/Mail.Send',
+    user: cleanEnv(process.env.EMAIL_USER || process.env.AWS_SES_SMTP_USER),
+    pass: cleanEnv(process.env.EMAIL_PASS || process.env.AWS_SES_SMTP_PASSWORD),
+    from: `${cleanEnv(process.env.AWS_SES_FROM_NAME || process.env.EMAIL_FROM_NAME, 'Nubbik')} <${awsSesFromAddress}>`,
+    authMethod: 'PASSWORD',
+    ses: {
+      region: awsSesRegion,
+      domain: awsSesDomain,
+      fromAddress: awsSesFromAddress,
+      fromName: cleanEnv(process.env.AWS_SES_FROM_NAME || process.env.EMAIL_FROM_NAME, 'Nubbik'),
     },
   },
 

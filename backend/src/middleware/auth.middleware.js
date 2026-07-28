@@ -64,4 +64,18 @@ const authorizePermission = (permissionKey) =>
     return next(new AppError('No tienes permisos para esta acción', 403));
   };
 
-module.exports = { authenticate, authorize, authorizeAdmin, authorizePermission };
+const authorizeAnyPermission = (...permissionKeys) =>
+  async (req, _res, next) => {
+    for (const permissionKey of permissionKeys) {
+      if (await hasPermission(req.user, permissionKey)) return next();
+    }
+    return next(new AppError('No tienes permisos para esta acción', 403));
+  };
+
+module.exports = {
+  authenticate,
+  authorize,
+  authorizeAdmin,
+  authorizePermission,
+  authorizeAnyPermission,
+};

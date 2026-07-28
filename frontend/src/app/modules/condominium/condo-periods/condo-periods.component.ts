@@ -18,9 +18,11 @@ import { SkeletonModule } from 'primeng/skeleton';
 import { DividerModule } from 'primeng/divider';
 import { MessageService, ConfirmationService } from 'primeng/api';
 import { ConfirmDialogModule } from 'primeng/confirmdialog';
+import { AuthService } from '../../../core/services/auth.service';
 import { CondominiumService } from '../../../shared/models/condominium.service';
 import { AliquotPayment, CondoBillingMode, CondoConfig, CondoExpensePeriod, CondoFixedFeeSource, CondoOwner, ExpenseCategory, ExpenseType, OcrOwnerMatch, OcrScanResult, ProvisionCatalogItem } from '../../../shared/models/models';
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 interface PeriodLineItem {
   expenseItemId: string | null;
@@ -71,6 +73,7 @@ type TagSeverity = 'success' | 'info' | 'secondary' | 'contrast' | 'warning' | '
     InputTextModule, InputNumberModule, DropdownModule,
     SelectButtonModule, CheckboxModule, TagModule,
     ToastModule, TooltipModule, SkeletonModule, DividerModule,
+    HasPermissionDirective,
   ],
   providers: [MessageService, ConfirmationService],
   templateUrl: './condo-periods.component.html',
@@ -81,6 +84,26 @@ export class CondoPeriodsComponent implements OnInit {
   private msg     = inject(MessageService);
   private confirm = inject(ConfirmationService);
   private router  = inject(Router);
+  private auth    = inject(AuthService);
+
+  readonly periodPermissions = {
+    view: 'condo_periods.view',
+    create: 'condo_periods.create',
+    update: 'condo_periods.update',
+    delete: 'condo_periods.delete',
+    generate: 'condo_periods.generate',
+    close: 'condo_periods.close',
+  } as const;
+
+  readonly paymentPermissions = {
+    registerPayment: 'condo_payments.register_payment',
+    upload: 'condo_payments.upload',
+    scanOcr: 'condo_payments.scan_ocr',
+    update: 'condo_payments.update',
+    delete: 'condo_payments.delete',
+    downloadPdf: 'condo_payments.download_pdf',
+    sendEmail: 'condo_payments.send_email',
+  } as const;
 
   periods: CondoExpensePeriod[] = [];
   config: CondoConfig | null = null;
@@ -136,6 +159,28 @@ export class CondoPeriodsComponent implements OnInit {
   get grandTotalWithProvisions(): number { return this.grandTotal + this.totalProvisions; }
   provisionAmount(id: string): number {
     return this.provisionBreakdown.find(p => p.id === id)?.amount ?? 0;
+  }
+
+  get canShowPeriodActions(): boolean {
+    return this.canAny([
+      this.periodPermissions.view,
+      this.periodPermissions.update,
+      this.periodPermissions.delete,
+    ]);
+  }
+
+  get canEditDialog(): boolean {
+    return this.editingPeriod
+      ? this.can(this.periodPermissions.update)
+      : this.can(this.periodPermissions.create);
+  }
+
+  can(permission: string): boolean {
+    return this.auth.hasPermission(permission);
+  }
+
+  canAny(permissions: string[]): boolean {
+    return permissions.some(permission => this.can(permission));
   }
 
   monthOptions = MONTHS.map((label, i) => ({ label, value: i + 1 }));
@@ -209,6 +254,7 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   openNewPeriod() {
+    if (!this.can(this.periodPermissions.create)) return;
     this.editingPeriod = null;
     this.selectedMonth = new Date().getMonth() + 1;
     this.selectedYear  = new Date().getFullYear();
@@ -264,6 +310,7 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   openEditPeriod(period: CondoExpensePeriod) {
+    if (!this.can(this.periodPermissions.update)) return;
     if (period.status !== 'DRAFT') {
       this.msg.add({ severity: 'warn', summary: 'No editable', detail: 'Solo se pueden editar períodos en borrador.' });
       return;
@@ -407,6 +454,7 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   addAdHoc() {
+    if (!this.canEditDialog) return;
     this.adHocItems.push({
       expenseItemId: null, name: '', category: 'OTHER',
       expenseType: 'VARIABLE', amount: null,
@@ -414,7 +462,10 @@ export class CondoPeriodsComponent implements OnInit {
     });
   }
 
-  removeAdHoc(i: number) { this.adHocItems.splice(i, 1); }
+  removeAdHoc(i: number) {
+    if (!this.canEditDialog) return;
+    this.adHocItems.splice(i, 1);
+  }
 
   private periodPayload() {
     if (this.isDialogFixedBilling) {
@@ -467,6 +518,7 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   savePeriod() {
+    if (!this.canEditDialog) return;
     if (this.editingPeriod) {
       this.updatePeriod();
     } else {
@@ -475,6 +527,7 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   async create() {
+    if (!this.can(this.periodPermissions.create)) return;
     if ((this.isFixedBilling && this.defaultFixedFee <= 0) || (!this.isFixedBilling && this.grandTotal === 0)) return;
     this.saving = true;
     try {
@@ -491,6 +544,7 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   async updatePeriod() {
+    if (!this.can(this.periodPermissions.update)) return;
     if (!this.editingPeriod) return;
     const editingFixed = this.editingPeriod.billing_mode === 'FIXED_FEE';
     if ((editingFixed && this.defaultFixedFee <= 0) || (!editingFixed && this.grandTotal === 0)) return;
@@ -527,12 +581,14 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   onDefaultFixedFeeChanged() {
+    if (!this.canEditDialog) return;
     for (const row of this.fixedFeeRows) {
       if (row.source === 'DEFAULT') row.amount = Number(this.defaultFixedFee || 0);
     }
   }
 
   markFixedFeeOverride(row: FixedFeeDraftRow) {
+    if (!this.canEditDialog) return;
     row.source = 'PERIOD_OVERRIDE';
   }
 
@@ -565,6 +621,7 @@ export class CondoPeriodsComponent implements OnInit {
   goToExpenses() { this.router.navigate(['/condominium/expenses']); }
 
   openBulkUpload(period: CondoExpensePeriod) {
+    if (!this.can(this.paymentPermissions.scanOcr)) return;
     this.loadingBulkPeriod = true;
     this.svc.getPeriod(period.id).subscribe({
       next: fullPeriod => {
@@ -589,6 +646,7 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   onBulkFilesSelected(event: Event) {
+    if (!this.can(this.paymentPermissions.scanOcr)) return;
     const input = event.target as HTMLInputElement;
     const files = Array.from(input.files || []);
     if (!files.length || !this.bulkPeriod) return;
@@ -662,6 +720,7 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   openManualAssignment(receipt: BulkReceipt) {
+    if (!this.can(this.paymentPermissions.scanOcr)) return;
     receipt.showManualAssignment = true;
     if (receipt.status === 'error') receipt.status = 'ready';
     if (this.manualPeriods.length || this.loadingManualPeriods) return;
@@ -710,6 +769,7 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   confirmReceipt(receipt: BulkReceipt) {
+    if (!this.can(this.paymentPermissions.scanOcr)) return;
     const match = this.receiptMatch(receipt);
     const targetPeriod = receipt.manualPeriod || this.bulkPeriod;
     if (!targetPeriod || !match || !this.canConfirmReceipt(receipt)) return;
@@ -725,6 +785,7 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   private persistReceipt(receipt: BulkReceipt) {
+    if (!this.can(this.paymentPermissions.scanOcr)) return;
     const match = this.receiptMatch(receipt);
     if (!match || !receipt.amount || !receipt.paymentDate) return;
     receipt.status = 'confirming';
@@ -748,6 +809,7 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   confirmDelete(p: CondoExpensePeriod) {
+    if (!this.can(this.periodPermissions.delete)) return;
     this.confirm.confirm({
       header: 'Eliminar período',
       message: `¿Eliminar <strong>${this.monthName(p.month)} ${p.year}</strong>? Se borrarán todas las alícuotas, pagos y movimientos de fondos asociados. Esta acción no se puede deshacer.`,
@@ -760,6 +822,7 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   private deletePeriod(p: CondoExpensePeriod) {
+    if (!this.can(this.periodPermissions.delete)) return;
     this.deleting = true;
     this.svc.deletePeriod(p.id).subscribe({
       next: () => {

@@ -25,7 +25,7 @@
               </span>
             </div>
             @if (prov.is_active) {
-              <button pButton icon="pi pi-plus" label="Registrar movimiento"
+              <button *appCan="'condo_funds.create'" pButton icon="pi pi-plus" label="Registrar movimiento"
                 [outlined]="true" (click)="openDialog(prov.id)"></button>
             }
           </div>
@@ -130,7 +130,7 @@
 
   <ng-template pTemplate="footer">
     <button pButton label="Cancelar" [outlined]="true" (click)="showDialog=false" [disabled]="saving"></button>
-    <button pButton label="Registrar" icon="pi pi-check"
+    <button *appCan="'condo_funds.create'" pButton label="Registrar" icon="pi pi-check"
       [loading]="saving"
       [disabled]="!entryDescription.trim() || entryAmount <= 0"
       (click)="save()"></button>

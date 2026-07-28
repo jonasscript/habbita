@@ -19,9 +19,11 @@ import { InputTextareaModule } from 'primeng/inputtextarea';
 import { DropdownModule } from 'primeng/dropdown';
 import { MenuModule } from 'primeng/menu';
 import { MessageService, ConfirmationService, MenuItem } from 'primeng/api';
-import { CondominiumService } from '../../../shared/models/condominium.service';
+import { AliquotEmailJobStatus, CondominiumService } from '../../../shared/models/condominium.service';
 import { AliquotPayment, AliquotPaymentRecord, CondoConfig, CondoExpensePeriod, CondoFixedFeeSource, CondoPeriodExpenseItem, OcrOwnerMatch, OcrScanResult, PaymentExtra, PaymentStatus } from '../../../shared/models/models';
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
+import { AuthService } from '../../../core/services/auth.service';
 
 const MONTHS = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 const EXPENSE_CATEGORY_LABELS: Record<string, string> = {
@@ -72,7 +74,7 @@ interface AliquotPreviewRow {
   imports: [CommonModule, FormsModule, ReactiveFormsModule, RouterModule,
     TableModule, ButtonModule, DialogModule, InputTextModule,
     CalendarModule, TagModule, TooltipModule, ToastModule, ConfirmDialogModule,
-    FileUploadModule, ImageModule, InputTextareaModule, DropdownModule, MenuModule],
+    FileUploadModule, ImageModule, InputTextareaModule, DropdownModule, MenuModule, HasPermissionDirective],
   providers: [MessageService, ConfirmationService],
   templateUrl: './condo-period-detail.component.html',
   styleUrl: './condo-period-detail.component.css',
@@ -86,6 +88,20 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   private msg = inject(MessageService);
   private confirm = inject(ConfirmationService);
   private sanitizer = inject(DomSanitizer);
+  private auth = inject(AuthService);
+
+  readonly periodDetailPermissions = {
+    view: 'condo_period_detail.view',
+    update: 'condo_period_detail.update',
+    delete: 'condo_period_detail.delete',
+    generate: 'condo_period_detail.generate',
+    close: 'condo_period_detail.close',
+    registerPayment: 'condo_period_detail.register_payment',
+    upload: 'condo_period_detail.upload',
+    scanOcr: 'condo_period_detail.scan_ocr',
+    downloadPdf: 'condo_period_detail.download_pdf',
+    sendEmail: 'condo_period_detail.send_email',
+  } as const;
 
   period: CondoExpensePeriod | null = null;
   config: CondoConfig | null = null;
@@ -93,6 +109,9 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   loading = false; generating = false; sending = false; closing = false;
   saving = false; uploadingProof = false; deletingProof = false;
   sendingPaymentId: string | null = null;
+  emailJob: AliquotEmailJobStatus | null = null;
+  showEmailJobSummary = false;
+  private emailJobPollTimer: ReturnType<typeof setInterval> | null = null;
 
   showPaymentDialog = false;
   showProofDialog   = false;
@@ -216,6 +235,35 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     return !!this.period?.payments?.length && this.period.status !== 'CLOSED';
   }
 
+  can(permission: string): boolean {
+    return this.auth.hasPermission(permission);
+  }
+
+  canAny(permissions: string[]): boolean {
+    return permissions.some(permission => this.can(permission));
+  }
+
+  get canShowPaymentActions(): boolean {
+    return this.canRegisterAndUploadPayment ||
+      this.canAny([
+        this.periodDetailPermissions.downloadPdf,
+        this.periodDetailPermissions.sendEmail,
+      ]);
+  }
+
+  get canRegisterAndUploadPayment(): boolean {
+    return this.can(this.periodDetailPermissions.registerPayment) && this.can(this.periodDetailPermissions.upload);
+  }
+
+  get paymentTableColumnCount(): number {
+    const baseColumns = this.isFixedFeePeriod ? 11 : 12;
+    return baseColumns + (this.canShowPaymentActions ? 1 : 0);
+  }
+
+  get hasHeaderActions(): boolean {
+    return this.headerActionItems.length > 0;
+  }
+
   get isFixedFeePeriod(): boolean {
     return this.period?.billing_mode === 'FIXED_FEE';
   }
@@ -242,7 +290,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
       },
     ];
 
-    if (this.canManagePeriodPayments) {
+    if (this.canManagePeriodPayments && this.can(this.periodDetailPermissions.scanOcr)) {
       actions.push(
         {
           label: 'Importar movimientos PDF',
@@ -251,17 +299,22 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
           disabled: this.importingMovements,
           command: () => this.openMovementPdfPicker(),
         },
+      );
+    }
+
+    if (this.canManagePeriodPayments && this.can(this.periodDetailPermissions.sendEmail)) {
+      actions.push(
         {
           label: 'Enviar correos',
-          icon: this.sending ? 'pi pi-spin pi-spinner' : 'pi pi-send',
+          icon: this.sending || this.isEmailJobActive ? 'pi pi-spin pi-spinner' : 'pi pi-send',
           styleClass: 'period-action-success',
-          disabled: this.sending,
+          disabled: this.sending || this.isEmailJobActive,
           command: () => this.sendEmails(),
         },
       );
     }
 
-    if (this.period?.status === 'APPROVED') {
+    if (this.period?.status === 'APPROVED' && this.can(this.periodDetailPermissions.close)) {
       actions.push(
         { separator: true },
         {
@@ -296,16 +349,113 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     return this.enteredPaymentAmount <= maxAllowed + 0.01;
   }
 
+  get isEmailJobActive(): boolean {
+    return !!this.emailJob && ['QUEUED', 'RUNNING'].includes(this.emailJob.status);
+  }
+
+  get emailJobProgressPct(): number {
+    if (!this.emailJob?.total) return 0;
+    const done = this.emailJob.sent + this.emailJob.failed + this.emailJob.skipped;
+    return Math.round(done / this.emailJob.total * 100);
+  }
+
+  emailStatus(payment: AliquotPayment): string {
+    if (!payment.owner?.email) return 'SKIPPED_NO_EMAIL';
+    return payment.emailSendStatus || 'NOT_SENT';
+  }
+
+  emailStatusLabel(payment: AliquotPayment): string {
+    const labels: Record<string, string> = {
+      NOT_SENT: 'No enviado',
+      QUEUED: 'En cola',
+      SENDING: 'Enviando',
+      SENT: 'Enviado',
+      FAILED: 'Fallido',
+      SKIPPED_NO_EMAIL: 'Sin correo',
+    };
+    return labels[this.emailStatus(payment)] || 'No enviado';
+  }
+
+  emailStatusSeverity(payment: AliquotPayment): TagSeverity {
+    const severities: Record<string, TagSeverity> = {
+      NOT_SENT: 'secondary',
+      QUEUED: 'info',
+      SENDING: 'info',
+      SENT: 'success',
+      FAILED: 'danger',
+      SKIPPED_NO_EMAIL: 'warning',
+    };
+    return severities[this.emailStatus(payment)] || 'secondary';
+  }
+
+  emailStatusTooltip(payment: AliquotPayment): string {
+    if (!payment.owner?.email) return 'El propietario no tiene correo registrado.';
+    if (payment.emailLastError) return payment.emailLastError;
+    if (payment.emailSentAt) return `Último envío: ${new Date(payment.emailSentAt).toLocaleString()}`;
+    if (payment.emailLastAttemptAt) return `Último intento: ${new Date(payment.emailLastAttemptAt).toLocaleString()}`;
+    return 'Aún no se ha enviado correo de esta alícuota.';
+  }
+
+  isPaymentEmailBusy(payment: AliquotPayment): boolean {
+    return ['QUEUED', 'SENDING'].includes(this.emailStatus(payment));
+  }
+
+  emailActionTooltip(payment: AliquotPayment): string {
+    if (!payment.owner?.email) return 'El propietario no tiene correo registrado';
+    if (this.isPaymentEmailBusy(payment)) return 'El correo está en proceso';
+    return this.emailStatus(payment) === 'SENT' ? 'Reenviar correo' : 'Enviar correo';
+  }
+
+  canSendPaymentEmail(payment: AliquotPayment): boolean {
+    return !!this.period &&
+      !!payment.owner?.email &&
+      payment.status !== 'PAID' &&
+      !this.isPaymentEmailBusy(payment) &&
+      !this.sendingPaymentId;
+  }
+
+  private refreshEmailJobStatus(periodId: string, updateRows = true) {
+    this.svc.getAliquotEmailJob(periodId).subscribe({
+      next: job => {
+        this.emailJob = job;
+        if (this.isEmailJobActive) this.startEmailJobPolling(periodId);
+        if (updateRows) this.loadPeriod(periodId, false, false);
+      },
+      error: () => {},
+    });
+  }
+
+  private startEmailJobPolling(periodId: string) {
+    if (this.emailJobPollTimer) return;
+    this.emailJobPollTimer = setInterval(() => {
+      this.svc.getAliquotEmailJob(periodId).subscribe({
+        next: job => {
+          this.emailJob = job;
+          this.loadPeriod(periodId, false, false);
+          if (!this.isEmailJobActive) this.stopEmailJobPolling();
+        },
+        error: () => this.stopEmailJobPolling(),
+      });
+    }, 3000);
+  }
+
+  private stopEmailJobPolling() {
+    if (!this.emailJobPollTimer) return;
+    clearInterval(this.emailJobPollTimer);
+    this.emailJobPollTimer = null;
+  }
+
   ngOnInit() {
     this.route.params.subscribe(p => this.loadPeriod(p['id']));
   }
 
   ngOnDestroy() {
+    this.stopEmailJobPolling();
     this.revokeProofPreviewObjectUrl();
   }
 
-  loadPeriod(id: string) {
-    this.loading = true;
+  loadPeriod(id: string, showLoading = true, refreshJob = true) {
+    if (showLoading) this.loading = true;
     forkJoin({
       period:       this.svc.getPeriod(id),
       expenseItems: this.svc.getPeriodExpenseItems(id),
@@ -325,12 +475,14 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
         };
         this.expenseItems = expenseItems;
         this.loading      = false;
+        if (refreshJob) this.refreshEmailJobStatus(id, false);
       },
       error: () => this.loading = false,
     });
   }
 
   openAliquotPreview() {
+    if (!this.can(this.periodDetailPermissions.generate)) return;
     if (!this.period) return;
     this.loadingAliquotPreview = true;
     this.showAliquotPreview = true;
@@ -397,6 +549,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   generate() {
+    if (!this.can(this.periodDetailPermissions.generate)) return;
     if (!this.period || !this.canConfirmAliquotPreview) return;
     this.generating = true;
     const id = this.period.id;
@@ -421,33 +574,38 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   sendEmails() {
+    if (!this.can(this.periodDetailPermissions.sendEmail)) return;
     if (!this.period) return;
     this.sending = true;
     this.svc.sendAliquotEmails(this.period.id).subscribe({
       next: (r) => {
-        const skipped = r.skippedWithoutEmail || 0;
+        this.emailJob = r;
+        this.startEmailJobPolling(this.period!.id);
         this.msg.add({
-          severity: 'success',
-          summary: `${r.sent} correos enviados`,
-          detail: skipped ? `${skipped} propietario(s) sin correo registrado.` : '',
+          severity: r.total > 0 ? 'success' : 'info',
+          summary: r.total > 0 ? 'Envío iniciado' : 'Sin correos pendientes',
+          detail: r.total > 0 ? `${r.total} alícuota(s) en proceso, una por una.` : 'No hay propietarios pendientes sin envío previo.',
         });
         this.sending = false;
+        this.loadPeriod(this.period!.id, false);
       },
       error: err => {
         this.sending = false;
         this.msg.add({
           severity: 'error',
           summary: 'No se pudieron enviar los correos',
-          detail: err.error?.message || 'Revisa la configuración SMTP/OAuth2 de Outlook.',
+          detail: err.error?.message || 'Revisa la configuración SMTP de Amazon SES.',
         });
       },
     });
   }
 
   sendEmailToPayment(payment: AliquotPayment) {
-    if (!this.period || this.sendingPaymentId || !payment.owner?.email) return;
+    if (!this.can(this.periodDetailPermissions.sendEmail)) return;
+    if (!this.canSendPaymentEmail(payment)) return;
+    const period = this.period!;
     this.sendingPaymentId = payment.id;
-    this.svc.sendAliquotEmail(this.period.id, payment.id).subscribe({
+    this.svc.sendAliquotEmail(period.id, payment.id).subscribe({
       next: r => {
         this.msg.add({
           severity: 'success',
@@ -455,19 +613,22 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
           detail: `${this.unitDisplay(r.unitNumber)} — ${r.ownerEmail}`,
         });
         this.sendingPaymentId = null;
+        this.loadPeriod(period.id, false);
       },
       error: err => {
         this.sendingPaymentId = null;
+        this.loadPeriod(period.id, false);
         this.msg.add({
           severity: 'error',
           summary: 'No se pudo enviar el correo',
-          detail: err.error?.message || 'Revisa la configuración SMTP/OAuth2 de Outlook.',
+          detail: err.error?.message || 'Revisa la configuración SMTP de Amazon SES.',
         });
       },
     });
   }
 
   confirmClose() {
+    if (!this.can(this.periodDetailPermissions.close)) return;
     this.confirm.confirm({
       header: 'Cerrar período',
       message: 'Los pagos pendientes se marcarán como mora y se acumulará en el saldo de cada propietario. ¿Continuar?',
@@ -476,6 +637,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   closePeriod() {
+    if (!this.can(this.periodDetailPermissions.close)) return;
     if (!this.period) return;
     this.closing = true;
     this.svc.closePeriod(this.period.id).subscribe({
@@ -493,6 +655,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
 
   // ── Carga masiva de comprobantes ─────────────────────────
   openBulkUpload() {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     if (!this.period?.payments?.length) {
       this.msg.add({ severity: 'warn', summary: 'Sin alícuotas', detail: 'Primero genera las alícuotas de este período.' });
       return;
@@ -502,6 +665,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   onBulkFilesSelected(event: Event) {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     const input = event.target as HTMLInputElement;
     const files = Array.from(input.files || []);
     if (!files.length || !this.period) return;
@@ -511,6 +675,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   onMovementPdfSelected(event: Event) {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
     input.value = '';
@@ -525,10 +690,12 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   openMovementPdfPicker() {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     this.movementPdfInput?.nativeElement.click();
   }
 
   private importMovementPdf(file: File) {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     if (!this.period) return;
     this.importingMovements = true;
     this.showMovementLoading = true;
@@ -603,6 +770,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   private async processBulkQueue() {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     const periodId = this.period?.id;
     if (this.bulkProcessing || !periodId) return;
     this.bulkProcessing = true;
@@ -623,6 +791,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   private async scanReceipt(receipt: BulkReceipt, periodId: string) {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     const scan = await firstValueFrom(this.svc.scanPaymentProof(receipt.file, periodId));
     receipt.scan = scan;
     receipt.match = scan.matches.length === 1 ? scan.matches[0] : undefined;
@@ -643,6 +812,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   retryReceiptOcr(receipt: BulkReceipt) {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     if (receipt.status === 'scanning' || receipt.status === 'confirming' || receipt.status === 'confirmed') return;
     if (receipt.source === 'movement-pdf' || receipt.source === 'movement-row') {
       this.retryMovementImport();
@@ -660,6 +830,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   retryMovementImport() {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     if (!this.movementPdfFile) {
       this.msg.add({ severity: 'warn', summary: 'PDF no disponible', detail: 'Vuelve a seleccionar el PDF de movimientos.' });
       return;
@@ -668,6 +839,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   removeBulkReceipt(receipt: BulkReceipt) {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     if (receipt.status === 'scanning' || receipt.status === 'confirming') return;
     const remove = () => {
       this.bulkReceipts = this.bulkReceipts.filter(item => item !== receipt);
@@ -833,6 +1005,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   openManualAssignment(receipt: BulkReceipt) {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     receipt.showManualAssignment = true;
     if (receipt.status === 'error') receipt.status = 'ready';
     this.selectCurrentPeriodForReceipt(receipt);
@@ -887,6 +1060,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   confirmReceipt(receipt: BulkReceipt) {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     const match = this.receiptMatch(receipt);
     const targetPeriod = receipt.manualPeriod || this.period;
     if (!targetPeriod || !match || !this.canConfirmReceipt(receipt)) return;
@@ -901,6 +1075,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   private persistReceipt(receipt: BulkReceipt) {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     const match = this.receiptMatch(receipt);
     if (!match || !receipt.amount || !receipt.paymentDate) return;
     receipt.status = 'confirming';
@@ -928,6 +1103,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
 
   // ── Payment ──────────────────────────────────────────────
   openPaymentDialog(payment: AliquotPayment) {
+    if (!this.canRegisterAndUploadPayment) return;
     this.selectedPayment = payment;
     this.selectedFile = null;
     this.paymentForm.reset({
@@ -937,6 +1113,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   registerPayment() {
+    if (!this.canRegisterAndUploadPayment) return;
     if (!this.selectedPayment || this.paymentForm.invalid || !this.selectedFile || !this.paymentAmountAllowed) return;
     this.saving = true;
     const { amountPaid, paymentDate, paymentMonth, notes } = this.paymentForm.value;
@@ -1066,6 +1243,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   openProofDialog(payment: AliquotPayment) {
+    if (!this.can(this.periodDetailPermissions.upload)) return;
     this.selectedPayment = payment;
     this.selectedFile = null;
     this.showProofDialog = true;
@@ -1086,6 +1264,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   clearFile() { this.selectedFile = null; }
 
   uploadProof() {
+    if (!this.can(this.periodDetailPermissions.upload)) return;
     if (!this.selectedPayment || !this.selectedFile) return;
     this.uploadingProof = true;
     this.svc.uploadProof(this.selectedPayment.id, this.selectedFile, undefined, this.pendingProofRecordId(this.selectedPayment)).subscribe({
@@ -1104,6 +1283,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   deleteProof() {
+    if (!this.can(this.periodDetailPermissions.delete)) return;
     if (!this.selectedPayment) return;
     this.deletingProof = true;
     this.svc.deleteProof(this.selectedPayment.id).subscribe({
@@ -1119,6 +1299,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
 
   // ── Extra charge ─────────────────────────────────────────
   openExtraDialog(payment: AliquotPayment) {
+    if (!this.canAny([this.periodDetailPermissions.update, this.periodDetailPermissions.delete])) return;
     this.selectedPayment  = payment;
     this.editingExtra     = null;
     this.newExtraAmount   = null;
@@ -1127,6 +1308,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   addExtra() {
+    if (!this.can(this.periodDetailPermissions.update)) return;
     const amount = Number(this.newExtraAmount || 0);
     if (!this.selectedPayment || !this.canManageExtras || amount <= 0 || !this.newExtraNotes.trim()) return;
     this.savingExtra = true;
@@ -1145,6 +1327,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   startEditExtra(extra: PaymentExtra) {
+    if (!this.can(this.periodDetailPermissions.update)) return;
     if (!this.canManageExtras) return;
     this.editingExtra     = extra;
     this.editExtraAmount  = extra.amount;
@@ -1154,6 +1337,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   cancelEditExtra() { this.editingExtra = null; }
 
   saveEditExtra() {
+    if (!this.can(this.periodDetailPermissions.update)) return;
     if (!this.canManageExtras || !this.editingExtra || this.editExtraAmount <= 0 || !this.editExtraNotes.trim()) return;
     this.savingExtra = true;
     this.svc.updatePaymentExtra(this.editingExtra.id, this.editExtraAmount, this.editExtraNotes.trim()).subscribe({
@@ -1170,6 +1354,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   deleteExtra(extra: PaymentExtra) {
+    if (!this.can(this.periodDetailPermissions.delete)) return;
     if (!this.canManageExtras) return;
     this.deletingExtra = extra.id;
     this.svc.deletePaymentExtra(extra.id).subscribe({
@@ -1193,6 +1378,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   downloadPdf(payment: AliquotPayment) {
+    if (!this.can(this.periodDetailPermissions.downloadPdf)) return;
     this.svc.downloadPaymentPdf(payment.id).subscribe(blob => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');

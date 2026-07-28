@@ -3,7 +3,7 @@
 
     <div class="page-header">
       <h1 class="page-title">Comunicados</h1>
-      <a routerLink="nuevo">
+      <a *appCan="'announcements.create'" routerLink="nuevo">
         <p-button label="Nuevo comunicado" icon="pi pi-plus" />
       </a>
     </div>
@@ -40,11 +40,11 @@
           <td>{{ a.sent_at ? (a.sent_at | date:'dd/MM/yyyy HH:mm') : '—' }}</td>
           <td>
             @if (a.status !== 'SENT') {
-              <p-button icon="pi pi-send" [text]="true" severity="success"
+              <p-button *appCan="'announcements.send_email'" icon="pi pi-send" [text]="true" severity="success"
                         pTooltip="Enviar ahora" (onClick)="sendNow(a.id)" />
             }
             @if (a.status !== 'SENT') {
-              <p-button icon="pi pi-trash" [text]="true" severity="danger"
+              <p-button *appCan="'announcements.delete'" icon="pi pi-trash" [text]="true" severity="danger"
                         pTooltip="Eliminar" (onClick)="delete(a.id)" />
             }
           </td>

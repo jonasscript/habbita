@@ -5,7 +5,7 @@
       <h1>Roles</h1>
       <p>Administra roles del sistema y asigna usuarios.</p>
     </div>
-    <button pButton icon="pi pi-plus" label="Nuevo rol" (click)="openNew()"></button>
+    <button *appCan="'roles.create'" pButton icon="pi pi-plus" label="Nuevo rol" (click)="openNew()"></button>
   </header>
 
   <p-table [value]="roles" [loading]="loading" responsiveLayout="scroll" styleClass="p-datatable-sm">
@@ -34,9 +34,9 @@
           <p-tag [severity]="role.is_active ? 'success' : 'danger'" [value]="role.is_active ? 'Activo' : 'Inactivo'" />
         </td>
         <td class="actions">
-          <button pButton icon="pi pi-user-plus" text rounded pTooltip="Asignar usuario" (click)="openAssign(role)"></button>
-          <button pButton icon="pi pi-pencil" text rounded pTooltip="Editar" (click)="openEdit(role)" [disabled]="role.code === 'ADMIN'"></button>
-          <button pButton icon="pi pi-ban" text rounded severity="danger" pTooltip="Desactivar" (click)="deleteRole(role)" [disabled]="role.is_system"></button>
+          <button *appCan="'roles.update'" pButton icon="pi pi-user-plus" text rounded pTooltip="Asignar usuario" (click)="openAssign(role)"></button>
+          <button *appCan="'roles.update'" pButton icon="pi pi-pencil" text rounded pTooltip="Editar" (click)="openEdit(role)" [disabled]="role.code === 'ADMIN'"></button>
+          <button *appCan="'roles.delete'" pButton icon="pi pi-ban" text rounded severity="danger" pTooltip="Desactivar" (click)="deleteRole(role)" [disabled]="role.is_system"></button>
         </td>
       </tr>
     </ng-template>
@@ -55,7 +55,7 @@
   </div>
   <ng-template pTemplate="footer">
     <button pButton label="Cancelar" text (click)="showDialog=false"></button>
-    <button pButton label="Guardar" icon="pi pi-save" (click)="save()"></button>
+    <button *appCan="['roles.create', 'roles.update']" pButton label="Guardar" icon="pi pi-save" (click)="save()"></button>
   </ng-template>
 </p-dialog>
 
@@ -68,6 +68,6 @@
   </div>
   <ng-template pTemplate="footer">
     <button pButton label="Cancelar" text (click)="showAssign=false"></button>
-    <button pButton label="Asignar" icon="pi pi-check" (click)="assignUser()" [disabled]="!selectedUserId"></button>
+    <button *appCan="'roles.update'" pButton label="Asignar" icon="pi pi-check" (click)="assignUser()" [disabled]="!selectedUserId"></button>
   </ng-template>
 </p-dialog>

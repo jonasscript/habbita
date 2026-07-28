@@ -6,13 +6,14 @@ import { ButtonModule }  from 'primeng/button';
 import { TagModule }     from 'primeng/tag';
 import { TooltipModule } from 'primeng/tooltip';
 import { PayrollService } from '../../../shared/models/payroll.service';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
   selector: 'app-payroll-detail',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrl: './payroll-detail.component.css',
-  imports: [CommonModule, RouterModule, TableModule, ButtonModule, TagModule, TooltipModule],
+  imports: [CommonModule, RouterModule, TableModule, ButtonModule, TagModule, TooltipModule, HasPermissionDirective],
   templateUrl: './payroll-detail.component.html',
 })
 export class PayrollDetailComponent implements OnInit {

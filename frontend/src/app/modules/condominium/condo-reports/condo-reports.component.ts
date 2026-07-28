@@ -15,6 +15,7 @@ import { catchError } from 'rxjs/operators';
 import { CondominiumService } from '../../../shared/models/condominium.service';
 import { BalanceReport, BalancePeriodRow, CondoConfig, CondoOwner } from '../../../shared/models/models';
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
   selector: 'app-condo-reports',
@@ -22,7 +23,7 @@ import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo
   imports: [
     CommonModule, FormsModule, TableModule, CardModule, ButtonModule,
     DropdownModule, InputNumberModule, ToastModule, TooltipModule,
-    TagModule,
+    TagModule, HasPermissionDirective,
   ],
   providers: [MessageService],
   templateUrl: './condo-reports.component.html',

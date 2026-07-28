@@ -12,6 +12,7 @@ import { CheckboxModule }    from 'primeng/checkbox';
 import { ToastModule }       from 'primeng/toast';
 import { MessageService }    from 'primeng/api';
 import { EmployeeService } from '../../../shared/models/employee.service';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
   selector: 'app-employee-detail',
@@ -21,7 +22,7 @@ import { EmployeeService } from '../../../shared/models/employee.service';
   imports: [
     CommonModule, RouterModule, ReactiveFormsModule,
     CardModule, ButtonModule, TagModule, TabViewModule, TableModule,
-    InputNumberModule, CheckboxModule, ToastModule,
+    InputNumberModule, CheckboxModule, ToastModule, HasPermissionDirective,
   ],
   providers: [MessageService],
   templateUrl: './employee-detail.component.html',

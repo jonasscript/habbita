@@ -7,12 +7,14 @@
   <div class="flex flex-column align-items-end gap-2">
     @if (canCreate()) {
       <p-button
+        *appCan="'payroll.create'"
         label="Crear período {{ currentMonthLabel }}"
         icon="pi pi-plus"
         (onClick)="createPeriod()"
         [loading]="creating()" />
     } @else {
       <p-button
+        *appCan="'payroll.create'"
         label="Crear período {{ currentMonthLabel }}"
         icon="pi pi-plus"
         [disabled]="true"

@@ -12,6 +12,7 @@ import { ToastModule }   from 'primeng/toast';
 import { MessageService } from 'primeng/api';
 import { HttpClient }    from '@angular/common/http';
 import { environment }   from '../../../../environments/environment';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
   selector: 'app-vacation-list',
@@ -20,7 +21,7 @@ import { environment }   from '../../../../environments/environment';
   styleUrl: './vacation-list.component.css',
   imports: [
     CommonModule, RouterModule, FormsModule,
-    TableModule, ButtonModule, TagModule, DropdownModule, DialogModule, InputNumberModule, ToastModule,
+    TableModule, ButtonModule, TagModule, DropdownModule, DialogModule, InputNumberModule, ToastModule, HasPermissionDirective,
   ],
   providers: [MessageService],
   templateUrl: './vacation-list.component.html',

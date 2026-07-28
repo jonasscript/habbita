@@ -3,7 +3,7 @@
 
     <div class="page-header">
       <h1 class="page-title">Empleados</h1>
-      <a routerLink="new">
+      <a *appCan="'employees.create'" routerLink="new">
         <p-button label="Nuevo empleado" icon="pi pi-plus" />
       </a>
     </div>
@@ -62,7 +62,7 @@
             <a [routerLink]="[emp.id]">
               <p-button icon="pi pi-eye" [text]="true" severity="info" pTooltip="Ver" />
             </a>
-            <a (click)="editEmployee(emp)">
+            <a *appCan="'employees.update'" (click)="editEmployee(emp)">
               <p-button icon="pi pi-pencil" [text]="true" pTooltip="Editar" />
             </a>
           </td>

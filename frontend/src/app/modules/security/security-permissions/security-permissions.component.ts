@@ -11,11 +11,12 @@ import { TagModule } from 'primeng/tag';
 import { ToastModule } from 'primeng/toast';
 import { MessageService } from 'primeng/api';
 import { PermissionAction, PermissionComponent, SecurityPermission, SecurityService } from '../../../shared/models/security.service';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
   selector: 'app-security-permissions',
   standalone: true,
-  imports: [CommonModule, FormsModule, TableModule, ButtonModule, DialogModule, DropdownModule, InputTextModule, CheckboxModule, TagModule, ToastModule],
+  imports: [CommonModule, FormsModule, TableModule, ButtonModule, DialogModule, DropdownModule, InputTextModule, CheckboxModule, TagModule, ToastModule, HasPermissionDirective],
   providers: [MessageService],
   templateUrl: './security-permissions.component.html',
   styleUrl: './security-permissions.component.css',

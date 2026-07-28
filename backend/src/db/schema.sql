@@ -658,6 +658,15 @@ CREATE TABLE IF NOT EXISTS aliquot_payments (
   proof_public_id   TEXT,
   proof_uploaded_at TIMESTAMPTZ,
   notes             TEXT,
+  email_send_status VARCHAR(20)    NOT NULL DEFAULT 'NOT_SENT',
+  email_dispatch_id VARCHAR(36),
+  email_batch_id    VARCHAR(36),
+  email_sent_at     TIMESTAMPTZ,
+  email_last_attempt_at TIMESTAMPTZ,
+  email_attempt_count INTEGER      NOT NULL DEFAULT 0,
+  email_last_error  TEXT,
+  email_sent_by     VARCHAR(36)    REFERENCES users(id) ON DELETE SET NULL,
+  email_last_recipient VARCHAR(255),
   registered_by     VARCHAR(36)    REFERENCES users(id) ON DELETE SET NULL,
   created_by        VARCHAR(36)    REFERENCES users(id) ON DELETE SET NULL,
   updated_by        VARCHAR(36)    REFERENCES users(id) ON DELETE SET NULL,
@@ -680,9 +689,25 @@ EXCEPTION WHEN OTHERS THEN NULL;
 END $$;
 
 DO $$ BEGIN
+  ALTER TABLE aliquot_payments
+    ADD COLUMN IF NOT EXISTS email_send_status VARCHAR(20) NOT NULL DEFAULT 'NOT_SENT',
+    ADD COLUMN IF NOT EXISTS email_dispatch_id VARCHAR(36),
+    ADD COLUMN IF NOT EXISTS email_batch_id VARCHAR(36),
+    ADD COLUMN IF NOT EXISTS email_sent_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS email_last_attempt_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS email_attempt_count INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS email_last_error TEXT,
+    ADD COLUMN IF NOT EXISTS email_sent_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+    ADD COLUMN IF NOT EXISTS email_last_recipient VARCHAR(255);
+EXCEPTION WHEN OTHERS THEN NULL;
+END $$;
+
+DO $$ BEGIN
   CREATE INDEX IF NOT EXISTS idx_aliquot_payments_period ON aliquot_payments(period_id);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payments_owner  ON aliquot_payments(owner_id);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payments_status ON aliquot_payments(status);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payments_email_status ON aliquot_payments(email_send_status);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payments_email_batch ON aliquot_payments(email_batch_id);
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 DO $$ BEGIN
@@ -1514,6 +1539,7 @@ FROM (VALUES
   ('condo_expenses', 'Gastos de período', 'Catálogo de gastos de período'),
   ('condo_admin_expenses', 'Gastos administrativos', 'Gastos administrativos reales'),
   ('condo_periods', 'Períodos', 'Períodos de alícuotas/cuotas'),
+  ('condo_period_detail', 'Detalle de período', 'Detalle, generación, cierre, pagos, comprobantes y correos del período'),
   ('condo_payments', 'Pagos', 'Pagos, comprobantes, OCR y cargos extras'),
   ('condo_morosidad', 'Morosidad', 'Morosidad y pagos de mora'),
   ('condo_reports', 'Reportes', 'Reportes del módulo'),
@@ -1645,7 +1671,7 @@ JOIN permission_actions a ON a.id = p.action_id
 WHERE r.code = 'SUPERVISOR'
   AND (
     (c.code IN ('dashboard','vacations','shifts') AND a.code IN ('view','create','update','delete','approve','generate','download_pdf'))
-    OR (c.code IN ('employees','condo_dashboard','condo_owners','condo_periods','condo_morosidad','condo_reports') AND a.code = 'view')
+    OR (c.code IN ('employees','condo_dashboard','condo_owners','condo_periods','condo_period_detail','condo_morosidad','condo_reports') AND a.code = 'view')
   )
 ON CONFLICT DO NOTHING;
 

@@ -1,78 +1,151 @@
 -- ============================================================
--- LIMPIEZA TOTAL DE PERÍODOS DE CONDOMINIO
--- Elimina períodos DRAFT, APPROVED y CLOSED, con toda su data
--- dependiente. Conserva propietarios, configuración, catálogos
--- y movimientos de fondos que no pertenecen a un período.
+-- LIMPIEZA TOTAL DE PERIODOS DE CONDOMINIO
+-- Basado en el schema.sql actual.
 --
--- ADVERTENCIA: también reinicia la mora de propietarios a $0,
--- pues al no existir períodos ya no debe conservarse deuda
--- acumulada de ellos.
+-- Elimina todos los periodos DRAFT, APPROVED y CLOSED junto con
+-- toda la data operacional generada para esos periodos:
+-- - alicuotas/pagos del periodo
+-- - cargos extras
+-- - registros historicos de pagos/comprobantes
+-- - abonos a mora relacionados
+-- - snapshot de gastos
+-- - snapshot de cuotas fijas
+-- - movimientos de fondos vinculados al periodo
+--
+-- Conserva:
+-- - propietarios
+-- - configuracion del condominio
+-- - catalogos de gastos/provisiones
+-- - gastos administrativos reales
+-- - movimientos de fondos no vinculados a un periodo
+--
+-- ADVERTENCIA:
+-- - Esta accion es irreversible.
+-- - Reinicia condo_owners.mora_amount a 0 porque ya no existiran
+--   periodos que soporten deuda acumulada.
+-- - Los archivos cargados en Cloudinary no se eliminan desde SQL.
 -- ============================================================
 
 BEGIN;
 
--- Cargos extras de pagos (también se eliminan por CASCADE, pero
--- se borran explícitamente para que el script funcione con esquemas antiguos).
+DROP TABLE IF EXISTS _clear_condo_period_targets;
+DROP TABLE IF EXISTS _clear_condo_period_payments;
+DROP TABLE IF EXISTS _clear_condo_period_summary;
+
+CREATE TEMP TABLE _clear_condo_period_targets AS
+SELECT id
+FROM condo_expense_periods;
+
+CREATE TEMP TABLE _clear_condo_period_payments AS
+SELECT id
+FROM aliquot_payments
+WHERE period_id IN (SELECT id FROM _clear_condo_period_targets);
+
+CREATE TEMP TABLE _clear_condo_period_summary (
+  condo_expense_periods INTEGER DEFAULT 0,
+  aliquot_payments INTEGER DEFAULT 0,
+  aliquot_payment_extras INTEGER DEFAULT 0,
+  aliquot_payment_records INTEGER DEFAULT 0,
+  mora_payment_records INTEGER DEFAULT 0,
+  condo_period_expense_items INTEGER DEFAULT 0,
+  condo_period_fixed_fees INTEGER DEFAULT 0,
+  condo_fund_entries INTEGER DEFAULT 0
+);
+
+INSERT INTO _clear_condo_period_summary (
+  condo_expense_periods,
+  aliquot_payments,
+  aliquot_payment_extras,
+  aliquot_payment_records,
+  mora_payment_records,
+  condo_period_expense_items,
+  condo_period_fixed_fees,
+  condo_fund_entries
+)
+SELECT
+  (SELECT COUNT(*) FROM _clear_condo_period_targets)::integer,
+  (SELECT COUNT(*) FROM _clear_condo_period_payments)::integer,
+  (
+    SELECT COUNT(*)
+    FROM aliquot_payment_extras e
+    WHERE e.payment_id IN (SELECT id FROM _clear_condo_period_payments)
+  )::integer,
+  (
+    SELECT COUNT(*)
+    FROM aliquot_payment_records r
+    WHERE r.period_id IN (SELECT id FROM _clear_condo_period_targets)
+       OR r.payment_id IN (SELECT id FROM _clear_condo_period_payments)
+  )::integer,
+  (
+    SELECT COUNT(*)
+    FROM mora_payment_records r
+    WHERE r.aliquot_payment_id IN (SELECT id FROM _clear_condo_period_payments)
+       OR r.debt_payment_id IN (SELECT id FROM _clear_condo_period_payments)
+       OR r.payment_type = 'DIRECT'
+  )::integer,
+  (
+    SELECT COUNT(*)
+    FROM condo_period_expense_items i
+    WHERE i.period_id IN (SELECT id FROM _clear_condo_period_targets)
+  )::integer,
+  (
+    SELECT COUNT(*)
+    FROM condo_period_fixed_fees f
+    WHERE f.period_id IN (SELECT id FROM _clear_condo_period_targets)
+  )::integer,
+  (
+    SELECT COUNT(*)
+    FROM condo_fund_entries f
+    WHERE f.period_id IN (SELECT id FROM _clear_condo_period_targets)
+  )::integer;
+
+-- 1) Tablas historicas sin FK fuerte hacia pagos/periodos.
+DELETE FROM mora_payment_records r
+WHERE r.aliquot_payment_id IN (SELECT id FROM _clear_condo_period_payments)
+   OR r.debt_payment_id IN (SELECT id FROM _clear_condo_period_payments)
+   OR r.payment_type = 'DIRECT';
+
+DELETE FROM aliquot_payment_records r
+WHERE r.period_id IN (SELECT id FROM _clear_condo_period_targets)
+   OR r.payment_id IN (SELECT id FROM _clear_condo_period_payments);
+
+-- 2) Dependencias directas de pagos y periodos.
 DELETE FROM aliquot_payment_extras e
-USING aliquot_payments ap
-WHERE e.payment_id = ap.id;
+WHERE e.payment_id IN (SELECT id FROM _clear_condo_period_payments);
 
--- Detalle histórico de abonos/comprobantes de alícuotas.
--- Esta tabla es nueva; se valida existencia para mantener compatibilidad
--- con bases que aún no han aplicado la migración.
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1 FROM information_schema.tables
-    WHERE table_schema = 'public' AND table_name = 'aliquot_payment_records'
-  ) THEN
-    DELETE FROM aliquot_payment_records;
-  END IF;
-END $$;
+DELETE FROM condo_period_expense_items i
+WHERE i.period_id IN (SELECT id FROM _clear_condo_period_targets);
 
--- Movimientos de fondos generados o vinculados a cualquier período.
--- Algunas instalaciones antiguas no tienen aún la columna period_id; se
--- verifica antes de referenciarla para que la limpieza no falle.
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1 FROM information_schema.columns
-    WHERE table_schema = 'public'
-      AND table_name = 'condo_fund_entries'
-      AND column_name = 'period_id'
-  ) THEN
-    EXECUTE 'DELETE FROM condo_fund_entries WHERE period_id IS NOT NULL';
-  END IF;
-END $$;
+DELETE FROM condo_period_fixed_fees f
+WHERE f.period_id IN (SELECT id FROM _clear_condo_period_targets);
 
--- Snapshot de gastos usados al crear cada período.
-DELETE FROM condo_period_expense_items;
+-- En el schema actual period_id tiene ON DELETE SET NULL. Para una limpieza
+-- total de periodos se eliminan los movimientos generados por esos periodos,
+-- conservando solo movimientos de fondos manuales sin period_id.
+DELETE FROM condo_fund_entries f
+WHERE f.period_id IN (SELECT id FROM _clear_condo_period_targets);
 
--- Historial de abonos a mora. Como este script reinicia la mora de los
--- propietarios, también elimina su historial para evitar saldos en cero con
--- abonos antiguos visibles en el reporte de morosidad.
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1 FROM information_schema.tables
-    WHERE table_schema = 'public' AND table_name = 'mora_payment_records'
-  ) THEN
-    DELETE FROM mora_payment_records;
-  END IF;
-END $$;
+-- 3) Cabeceras de pago y periodos.
+DELETE FROM aliquot_payments ap
+WHERE ap.period_id IN (SELECT id FROM _clear_condo_period_targets);
 
--- Comprobantes, pagos y estado de cada alícuota.
-DELETE FROM aliquot_payments;
+DELETE FROM condo_expense_periods p
+WHERE p.id IN (SELECT id FROM _clear_condo_period_targets);
 
--- Incluye períodos cerrados: SQL no aplica la restricción de la API.
-DELETE FROM condo_expense_periods;
-
--- Eliminar la mora generada por los períodos que acaban de borrarse.
+-- 4) Sin periodos no debe quedar mora acumulada respaldada por alicuotas.
 UPDATE condo_owners
 SET mora_amount = 0;
 
 COMMIT;
 
--- Nota: los archivos ya cargados en Cloudinary no se pueden borrar desde SQL.
--- Deben eliminarse mediante Cloudinary o mediante un proceso backend antes de
--- ejecutar este script si también se requiere liberar ese almacenamiento.
+SELECT
+  condo_expense_periods,
+  aliquot_payments,
+  aliquot_payment_extras,
+  aliquot_payment_records,
+  mora_payment_records,
+  condo_period_expense_items,
+  condo_period_fixed_fees,
+  condo_fund_entries,
+  'Periodos de condominio eliminados. Revisa Cloudinary si necesitas borrar archivos fisicos.' AS note
+FROM _clear_condo_period_summary;

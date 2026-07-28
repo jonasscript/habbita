@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nubbik | Administración digital de propiedades</title>
+    <meta
+      name="description"
+      content="Nubbik centraliza la administración de urbanizaciones, condominios, plazas comerciales y propiedades: cobros, alícuotas, pagos, gastos, reportes y comunicados."
+    />
+    <link rel="icon" type="image/png" href="assets/favicon.png" />
+    <link rel="apple-touch-icon" href="assets/favicon.png" />
+    <link rel="preload" as="image" href="assets/landing-hero-nubbik.png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="site-header" data-header>
+      <a class="brand" href="#inicio" aria-label="Nubbik">
+        <img class="brand-logo" src="assets/logo-white.svg" alt="Nubbik" />
+      </a>
+
+      <button class="menu-button" type="button" aria-expanded="false" aria-controls="main-nav" data-menu-button>
+        <span></span>
+        <span></span>
+        <span></span>
+      </button>
+
+      <nav id="main-nav" class="main-nav" data-nav>
+        <a href="#caracteristicas">Características</a>
+        <a href="#modulos">Módulos</a>
+        <a href="#flujo">Flujo</a>
+      </nav>
+    </header>
+
+    <main>
+      <section id="inicio" class="hero">
+        <img class="hero-image" src="assets/landing-hero-nubbik.png" alt="Complejo residencial y comercial con paneles digitales de administración" />
+        <div class="hero-overlay"></div>
+        <div class="hero-content reveal">
+          <p class="eyebrow">Administración digital para propiedades y comunidades</p>
+          <h1>Administra urbanizaciones, condominios, plazas comerciales y propiedades desde un solo lugar.</h1>
+          <p class="hero-copy">
+            Nubbik centraliza cobros, alícuotas, propietarios, residentes, comprobantes, gastos, comunicados y reportes para que la administración trabaje con orden, trazabilidad y claridad.
+          </p>
+          <div class="hero-actions">
+            <a class="button button-ghost" href="#caracteristicas">Ver características</a>
+          </div>
+        </div>
+
+        <div class="hero-stats reveal" aria-label="Resumen del sistema">
+          <article>
+            <strong>360</strong>
+            <span>Vista administrativa</span>
+          </article>
+          <article>
+            <strong>SES</strong>
+            <span>Correos transaccionales</span>
+          </article>
+          <article>
+            <strong>24/7</strong>
+            <span>Portal disponible</span>
+          </article>
+        </div>
+      </section>
+
+      <section class="section intro">
+        <div class="container split">
+          <div class="reveal">
+            <p class="section-kicker">Diseñado para administración real</p>
+            <h2>Menos hojas sueltas. Más control operativo.</h2>
+          </div>
+          <p class="section-text reveal">
+            El sistema se adapta a ciudadelas, etapas, torres, condominios, locales comerciales, oficinas y propiedades mixtas. Toda la información queda organizada por período, unidad, propietario, estado de pago y movimiento administrativo.
+          </p>
+        </div>
+      </section>
+
+      <section id="caracteristicas" class="section section-soft">
+        <div class="container">
+          <div class="section-heading reveal">
+            <p class="section-kicker">Características</p>
+            <h2>Todo lo necesario para operar con trazabilidad.</h2>
+          </div>
+
+          <div class="feature-grid">
+            <article class="feature reveal">
+              <span class="icon">PR</span>
+              <h3>Propiedades y espacios</h3>
+              <p>Administra urbanizaciones, condominios, etapas, torres, locales, oficinas, plazas comerciales y unidades independientes.</p>
+            </article>
+            <article class="feature reveal">
+              <span class="icon">US</span>
+              <h3>Propietarios y residentes</h3>
+              <p>Centraliza propietarios, residentes, arrendatarios, contactos, correos, teléfonos, unidades asignadas e historial administrativo.</p>
+            </article>
+            <article class="feature reveal">
+              <span class="icon">$</span>
+              <h3>Cuotas, alícuotas y cobros</h3>
+              <p>Genera valores mensuales por participación, tarifa fija o ajustes del período, con control de pagos parciales, pendientes y vencidos.</p>
+            </article>
+            <article class="feature reveal">
+              <span class="icon">GF</span>
+              <h3>Gastos y fondos</h3>
+              <p>Registra gastos operativos, gastos administrativos, provisiones, fondos de reserva y saldos reales por período.</p>
+            </article>
+            <article class="feature reveal">
+              <span class="icon">OC</span>
+              <h3>Comprobantes con OCR</h3>
+              <p>Carga comprobantes e identifica datos clave para acelerar el registro de pagos y reducir trabajo manual.</p>
+            </article>
+            <article class="feature reveal">
+              <span class="icon">RP</span>
+              <h3>Reportes ejecutivos</h3>
+              <p>Consulta morosidad, ingresos, egresos, disponibilidad, balances por período y resúmenes para administración o comité.</p>
+            </article>
+            <article class="feature reveal">
+              <span class="icon">SE</span>
+              <h3>Notificaciones por correo</h3>
+              <p>Envía cobros, comunicados y recordatorios desde Amazon SES con PDFs adjuntos y seguimiento del estado de envío.</p>
+            </article>
+            <article class="feature reveal">
+              <span class="icon">RB</span>
+              <h3>Usuarios y permisos</h3>
+              <p>Controla accesos por roles, módulos, acciones y opciones de menú para equipos administrativos con diferentes responsabilidades.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="modulos" class="section">
+        <div class="container split">
+          <div class="module-copy reveal">
+            <p class="section-kicker">Módulos</p>
+            <h2>Una plataforma completa para propiedades residenciales, comerciales y mixtas.</h2>
+            <p class="section-text">
+              La administración puede operar el ciclo completo: configuración, generación de cobros, envío de correos, registro de pagos, seguimiento de mora, gastos, fondos y reportes.
+            </p>
+          </div>
+
+          <div class="module-list reveal" aria-label="Módulos del sistema">
+            <span>Dashboard operativo</span>
+            <span>Propiedades y unidades</span>
+            <span>Propietarios y residentes</span>
+            <span>Períodos de cobro</span>
+            <span>Pagos y comprobantes</span>
+            <span>Morosidad</span>
+            <span>Gastos administrativos</span>
+            <span>Fondos y provisiones</span>
+            <span>Reportes</span>
+            <span>Comunicados</span>
+            <span>Usuarios y roles</span>
+            <span>Personal operativo</span>
+          </div>
+        </div>
+      </section>
+
+      <section id="flujo" class="section section-dark">
+        <div class="container split">
+          <div class="reveal">
+            <p class="section-kicker">Flujo de trabajo</p>
+            <h2>Del período mensual al reporte final, en cuatro pasos claros.</h2>
+          </div>
+
+          <ol class="workflow reveal">
+            <li>
+              <span>1</span>
+              <p>Configura la propiedad, sus unidades, reglas de cobro y responsables.</p>
+            </li>
+            <li>
+              <span>2</span>
+              <p>Genera el período mensual con cuotas, alícuotas, extras y saldos pendientes.</p>
+            </li>
+            <li>
+              <span>3</span>
+              <p>Envía notificaciones por correo, registra pagos y valida comprobantes.</p>
+            </li>
+            <li>
+              <span>4</span>
+              <p>Revisa reportes, morosidad, gastos y balance para tomar decisiones.</p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="section final-cta">
+        <div class="container final-box reveal">
+          <div>
+            <img class="final-logo" src="assets/logo.svg" alt="Nubbik" />
+            <p class="section-kicker">Nubbik</p>
+            <h2>Gestión inteligente para comunidades, plazas y propiedades.</h2>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script src="script.js"></script>
+  </body>
+</html>

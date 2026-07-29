@@ -10,7 +10,6 @@ const { uploadSingle, uploadSingleWithXml } = require('../../services/upload.ser
 const { uploadToCloudinary, deleteFromCloudinary } = require('../../services/cloudinary.service');
 const { sendAliquotEmail }   = require('../../services/email.service');
 const {
-  generateAliquotPdf,
   generateAliquotEmailSummaryPdf,
   generatePeriodSummaryPdf,
   generateBalancePdf,
@@ -142,6 +141,28 @@ function retryDelayFromError(err) {
   return seconds * 1000;
 }
 
+function safeAliquotEmailError(error) {
+  const responseCode = Number(error?.responseCode || error?.statusCode || 0);
+
+  if ([421, 429, 454].includes(responseCode)) {
+    return 'El servicio de correo limitó temporalmente el envío. Intenta nuevamente en unos minutos.';
+  }
+
+  if ([534, 535].includes(responseCode)) {
+    return 'No se pudo autenticar el servicio de correo. Contacta al administrador.';
+  }
+
+  if (responseCode >= 500) {
+    return 'El proveedor de correo no pudo procesar el mensaje. Intenta nuevamente.';
+  }
+
+  if (responseCode >= 400) {
+    return 'No se pudo enviar el correo al destinatario.';
+  }
+
+  return 'No se pudo enviar el correo. Intenta nuevamente.';
+}
+
 async function markAliquotEmailAttempt(paymentId, { dispatchId, batchId, senderUserId, recipient }) {
   await query(
     `UPDATE aliquot_payments
@@ -186,7 +207,7 @@ async function markAliquotEmailFailure(paymentId, { dispatchId, batchId, senderU
          email_last_recipient = $5,
          updated_by = $4
      WHERE id = $6`,
-    [dispatchId, batchId, String(error?.message || error || 'No se pudo enviar el correo').slice(0, 2000), senderUserId, recipient, paymentId]
+    [dispatchId, batchId, safeAliquotEmailError(error), senderUserId, recipient, paymentId]
   );
 }
 
@@ -220,6 +241,7 @@ async function loadAliquotEmailBatchPayments(periodId, batchId) {
             cep.month, cep.year, cep.total_expenses,
             cep.total_provisions, cep.grand_total,
             cep.billing_mode, cep.default_fixed_fee,
+            cfg.name AS condo_name, cfg.admin_email AS condo_admin_email,
             cfg.module_label, cfg.unit_label, cfg.unit_label_short, cfg.unit_placeholder
      FROM aliquot_payments ap
      JOIN condo_owners o ON o.id = ap.owner_id
@@ -2593,6 +2615,7 @@ router.post('/periods/:id/payments/:paymentId/send-email', authorizeAnyPermissio
             cep.month, cep.year, cep.total_expenses,
             cep.total_provisions, cep.grand_total,
             cep.billing_mode, cep.default_fixed_fee,
+            cfg.name AS condo_name, cfg.admin_email AS condo_admin_email,
             cfg.module_label, cfg.unit_label, cfg.unit_label_short, cfg.unit_placeholder
      FROM aliquot_payments ap
      JOIN condo_owners o ON o.id = ap.owner_id
@@ -3146,7 +3169,9 @@ router.delete('/payments/:paymentId/proof', authorizeAnyPermission('condo_period
 router.get('/payments/:paymentId/pdf', authorizeAnyPermission('condo_period_detail.download_pdf', 'condo_payments.download_pdf'), async (req, res) => {
   const { rows } = await query(
     `SELECT ap.*, o.name AS owner_name, o.unit_number, o.email AS owner_email,
+            o.participation_pct, o.mora_amount::float AS owner_mora_amount,
             cep.month, cep.year, cep.total_expenses,
+            cep.total_provisions, cep.grand_total,
             cep.billing_mode, cep.default_fixed_fee,
             cfg.module_label, cfg.unit_label, cfg.unit_label_short, cfg.unit_placeholder
      FROM aliquot_payments ap
@@ -3158,10 +3183,26 @@ router.get('/payments/:paymentId/pdf', authorizeAnyPermission('condo_period_deta
   );
   if (!rows[0]) throw new AppError('Pago no encontrado', 404);
 
-  const pdfBuffer = await generateAliquotPdf({ ...rows[0], extras: await getPaymentExtras(rows[0].id) });
+  const payment = rows[0];
+  const periodSummaryData = await getPeriodSummaryPdfData(payment.period_id);
+  const extras = await getPaymentExtras(payment.id);
+  const moraDebts = await getOwnerMoraDebts(payment.owner_id, payment.owner_mora_amount);
+  const unitSlug = String(periodSummaryData.unitLabelShort || 'unidad')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'unidad';
+  const unitNumberSlug = String(payment.unit_number || 'sin-unidad')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'sin-unidad';
+
+  const pdfBuffer = await generateAliquotEmailSummaryPdf({
+    ...periodSummaryData,
+    payment: { ...payment, extras },
+    extras,
+    moraDebts,
+  });
   res.set({
     'Content-Type': 'application/pdf',
-    'Content-Disposition': `attachment; filename="alicuota-${rows[0].unit_number}-${rows[0].year}-${rows[0].month}.pdf"`,
+    'Content-Disposition': `attachment; filename="resumen-alicuota-${unitSlug}-${unitNumberSlug}-${payment.year}-${String(payment.month).padStart(2, '0')}.pdf"`,
   });
   res.send(pdfBuffer);
 });

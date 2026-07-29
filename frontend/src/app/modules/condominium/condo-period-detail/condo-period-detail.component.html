@@ -186,7 +186,7 @@
                       [disabled]="payment.status === 'PAID'"></button>
                   }
                   <button *appCan="periodDetailPermissions.downloadPdf" pButton icon="pi pi-file-pdf" [rounded]="true" [text]="true" severity="secondary"
-                    (click)="downloadPdf(payment)" pTooltip="Descargar PDF" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"></button>
+                    (click)="downloadPdf(payment)" pTooltip="Descargar alícuota completa" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"></button>
                   <button *appCan="periodDetailPermissions.sendEmail" pButton [icon]="sendingPaymentId === payment.id || isPaymentEmailBusy(payment) ? 'pi pi-spin pi-spinner' : 'pi pi-send'" [rounded]="true" [text]="true" severity="success"
                     (click)="sendEmailToPayment(payment)" [pTooltip]="emailActionTooltip(payment)" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"
                     [disabled]="!canSendPaymentEmail(payment)"></button>

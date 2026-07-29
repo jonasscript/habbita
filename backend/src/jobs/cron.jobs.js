@@ -53,6 +53,7 @@ const startCronJobs = () => {
       const { rows } = await query(
         `SELECT ap.*, o.name AS owner_name, o.email AS owner_email, o.unit_number,
                 cep.month, cep.year,
+                cfg.name AS condo_name, cfg.admin_email AS condo_admin_email,
                 cfg.module_label, cfg.unit_label, cfg.unit_label_short, cfg.unit_placeholder
          FROM aliquot_payments ap
          JOIN condo_owners o ON o.id = ap.owner_id

@@ -13,10 +13,26 @@ const transporter = nodemailer.createTransport({
   },
 });
 
+const cleanAddressName = (name) => String(name || '')
+  .replace(/["\r\n]/g, '')
+  .trim();
+
+const isValidEmailAddress = (email) => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(String(email || '').trim());
+
+const formatAddress = (name, email) => {
+  const safeName = cleanAddressName(name) || 'Nubbik';
+  return `"${safeName}" <${String(email || '').trim()}>`;
+};
+
 // Amazon SES exige una dirección completa del dominio verificado.
-// Por ahora todos los correos salen desde nubbik.com.
-const fromAddress = (defaultName) => {
-  return `"${config.email.ses.fromName || defaultName}" <${config.email.ses.fromAddress}>`;
+// El remitente sigue siendo no-reply@nubbik.com, pero las respuestas pueden ir al correo del condominio.
+const fromAddress = (defaultName) => (
+  formatAddress(config.email.ses.fromName || defaultName, config.email.ses.fromAddress)
+);
+
+const replyToAddress = (email, defaultName = 'Administración') => {
+  if (!isValidEmailAddress(email)) return null;
+  return formatAddress(defaultName, email);
 };
 
 const MONTHS_ES = [
@@ -80,10 +96,13 @@ const sendAliquotEmail = async (payment, attachments = []) => {
   const periodTotal = (parseFloat(payment.aliquot_amount) + extrasTotal).toFixed(2);
   const monthName = MONTHS_ES[payment.month];
   const unitLabel = payment.unit_label || 'Unidad';
+  const condoName = payment.condo_name || payment.name || 'Administración';
+  const replyTo = replyToAddress(payment.condo_admin_email || payment.admin_email, condoName);
 
   await sendMail({
     from:    fromAddress('HABBITA'),
     to:      payment.owner_email,
+    ...(replyTo ? { replyTo } : {}),
     subject: `Cobro de Alícuota — ${monthName} ${payment.year}`,
     html: `
       <div style="font-family:Arial,sans-serif;max-width:600px;margin:auto">

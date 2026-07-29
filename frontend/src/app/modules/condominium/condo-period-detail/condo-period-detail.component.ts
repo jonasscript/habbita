@@ -1379,11 +1379,25 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
 
   downloadPdf(payment: AliquotPayment) {
     if (!this.can(this.periodDetailPermissions.downloadPdf)) return;
-    this.svc.downloadPaymentPdf(payment.id).subscribe(blob => {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = `alicuota-${this.unitLabelShort.toLowerCase().replace(/[^a-z0-9]+/gi, '-')}${payment.owner?.apartmentNumber}.pdf`;
-      a.click(); URL.revokeObjectURL(url);
+    this.svc.downloadPaymentPdf(payment.id).subscribe({
+      next: (blob) => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const unitSlug = this.unitLabelShort
+          .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'unidad';
+        const unitNumber = String(payment.owner?.apartmentNumber || 'sin-unidad')
+          .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'sin-unidad';
+        const month = String(this.period?.month || '').padStart(2, '0');
+        a.href = url;
+        a.download = `resumen-alicuota-${unitSlug}-${unitNumber}-${this.period?.year || ''}-${month}.pdf`;
+        a.click();
+        URL.revokeObjectURL(url);
+      },
+      error: (err) => {
+        this.msg.add({ severity: 'error', summary: 'Error', detail: err.error?.message || 'No se pudo descargar la alícuota' });
+      },
     });
   }
 

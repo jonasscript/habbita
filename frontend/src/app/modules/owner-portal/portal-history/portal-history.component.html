@@ -1,0 +1,32 @@
+@if (dashboard$ | async; as dashboard) {
+  <section class="panel">
+    <div class="panel-header">
+      <div>
+        <span class="eyebrow">Pagos y alícuotas</span>
+        <h2>Historial</h2>
+      </div>
+    </div>
+
+    <p-table [value]="dashboard.payments" responsiveLayout="scroll">
+      <ng-template pTemplate="header">
+        <tr><th>Período</th><th>Total</th><th>Pagado</th><th>Pendiente</th><th>Estado</th><th>Comprobante</th></tr>
+      </ng-template>
+      <ng-template pTemplate="body" let-payment>
+        <tr>
+          <td>{{ periodLabel(payment) }}</td>
+          <td>${{ payment.totalDue | number:'1.2-2' }}</td>
+          <td>${{ payment.amountPaid | number:'1.2-2' }}</td>
+          <td>${{ payment.pendingAmount | number:'1.2-2' }}</td>
+          <td><p-tag [value]="statusLabel(payment.status)" [severity]="statusSeverity(payment.status)" /></td>
+          <td>
+            @if (payment.proofUrl) {
+              <a [href]="payment.proofUrl" target="_blank" rel="noopener">Ver archivo</a>
+            } @else {
+              <span class="muted">Sin archivo</span>
+            }
+          </td>
+        </tr>
+      </ng-template>
+    </p-table>
+  </section>
+}

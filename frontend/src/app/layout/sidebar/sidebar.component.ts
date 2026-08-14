@@ -20,7 +20,7 @@ interface NavItem {
   template: `
     <nav class="sidebar">
       <div class="sidebar-header">
-        <img class="brand-logo" src="assets/logo-dark.png" width="120" alt="HABBITA" />
+        <img class="brand-logo" src="assets/logo-dark.svg" width="120" alt="HABBITA" />
       </div>
       <ul class="sidebar-menu">
         @for (item of visibleItems; track item.route) {
@@ -95,26 +95,7 @@ export class SidebarComponent implements OnInit {
   moduleLabel = 'Condominio';
   menuItems: NavItem[] = [];
 
-  private readonly fallbackItems: NavItem[] = [
-    { label: 'Dashboard', icon: 'pi-home', route: '/dashboard' },
-    { label: 'Turnos de guardias', icon: 'pi-calendar', route: '/shifts' },
-    {
-      label: this.moduleLabel, icon: 'pi-building', route: '/condominium',
-      children: [
-        { label: 'Inicio', icon: 'pi-home', route: '/condominium', exact: true },
-        { label: 'Propietarios', icon: 'pi-users', route: '/condominium/owners' },
-        { label: 'Períodos', icon: 'pi-calendar', route: '/condominium/periods' },
-        { label: 'Morosidad', icon: 'pi-exclamation-circle', route: '/condominium/morosidad' },
-        { label: 'Reportes', icon: 'pi-chart-bar', route: '/condominium/reports' },
-      ],
-    },
-  ];
-
   ngOnInit() {
-    this.condoSvc.getConfig().subscribe({
-      next: cfg => this.moduleLabel = cfg?.module_label || 'Condominio',
-      error: () => this.moduleLabel = 'Condominio',
-    });
     this.loadMenu();
   }
 
@@ -122,10 +103,11 @@ export class SidebarComponent implements OnInit {
     this.security.getMyMenu().subscribe({
       next: res => {
         this.menuItems = this.toNavItems(res.data || []);
+        this.loadCondoLabelIfVisible();
         this.expandActiveParents();
       },
       error: () => {
-        this.menuItems = this.fallbackItems;
+        this.menuItems = [];
         this.expandActiveParents();
       },
     });
@@ -138,6 +120,14 @@ export class SidebarComponent implements OnInit {
         this.expanded.add(item.route);
       }
     }
+  }
+
+  private loadCondoLabelIfVisible() {
+    if (!this.menuItems.some(item => item.route === '/condominium')) return;
+    this.condoSvc.getConfig().subscribe({
+      next: cfg => this.moduleLabel = cfg?.module_label || 'Condominio',
+      error: () => this.moduleLabel = 'Condominio',
+    });
   }
 
   private toNavItems(items: AppMenuOption[]): NavItem[] {
@@ -157,8 +147,7 @@ export class SidebarComponent implements OnInit {
   }
 
   get visibleItems(): NavItem[] {
-    const items = this.menuItems.length ? this.menuItems : this.fallbackItems;
-    return items.map(item =>
+    return this.menuItems.map(item =>
       item.route === '/condominium' ? { ...item, label: this.moduleLabel } : item
     );
   }

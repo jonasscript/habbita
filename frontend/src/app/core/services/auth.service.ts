@@ -29,6 +29,13 @@ export class AuthService {
   }
   get isSystemAdmin(): boolean { return !!this.currentUser?.isSystemAdmin || this.role === 'ADMIN'; }
   get permissions(): string[] { return this.currentUser?.permissions || []; }
+  get defaultRoute(): string {
+    const menu = this.currentUser?.menu || [];
+    if (this.hasPermission('dashboard.view') && this.hasNavigationPath(menu, '/dashboard')) {
+      return '/dashboard';
+    }
+    return this.firstNavigationPath(menu) || '/auth/login';
+  }
 
   hasRole(...roles: UserRole[]): boolean {
     const normalized = roles.map(role => role === 'HR' ? 'ADMINISTRADOR' : role);
@@ -78,5 +85,22 @@ export class AuthService {
     localStorage.removeItem('rrhh_user');
     this.currentUserSubject.next(null);
     this.router.navigate(['/auth/login']);
+  }
+
+  private firstNavigationPath(menu: NonNullable<AuthResponse['user']['menu']>): string | null {
+    for (const item of menu) {
+      if (item.is_active && item.is_navigation && item.path) return item.path;
+      const childPath = this.firstNavigationPath(item.children || []);
+      if (childPath) return childPath;
+    }
+    return null;
+  }
+
+  private hasNavigationPath(menu: NonNullable<AuthResponse['user']['menu']>, path: string): boolean {
+    return menu.some(item =>
+      item.is_active && item.is_navigation && item.path === path
+        ? true
+        : this.hasNavigationPath(item.children || [], path)
+    );
   }
 }

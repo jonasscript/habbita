@@ -101,22 +101,47 @@
 </div>
 
 <p-dialog header="Generar rotación automática" [(visible)]="showGenerateDialog" [modal]="true"
-  [draggable]="false" [style]="{ width: 'min(540px, 96vw)' }">
+  [draggable]="false" [style]="{ width: 'min(580px, 96vw)' }">
   <div class="dialog-intro">
     <i class="pi pi-sync"></i>
-    <span>Se generará el horario de {{ monthTitle(currentMonth()) }} con cuatro guardias. Cada día se cubren Mañana → Tarde → Noche → Descanso; quien sale de Noche descansa al día siguiente.</span>
+    <span>Se generará el horario para el rango seleccionado dentro de {{ monthTitle(currentMonth()) }}. Cada día se cubren Mañana → Tarde → Noche → Descanso; quien sale de Noche descansa al día siguiente.</span>
   </div>
+  @if (configuredVacationReplacements().length) {
+    <div class="generation-replacement-note">
+      <div>
+        <i class="pi pi-info-circle"></i>
+        <strong>Hay reemplazos por vacaciones configurados</strong>
+      </div>
+      @for (vacation of configuredVacationReplacements(); track vacation.id) {
+        <p>{{ vacationReplacementDetail(vacation) }}</p>
+      }
+      <small>Puedes incluir al guardia titular que tiene vacaciones; el sistema lo omitirá solo en esos días. No selecciones al reemplazo; se aplicará automáticamente según su configuración. Si prefieres, también puedes generar con tres guardias disponibles.</small>
+    </div>
+  }
   <div class="form-grid">
+    <div class="field">
+      <label>Desde *</label>
+      <p-calendar [(ngModel)]="generation.startDate" dateFormat="dd/mm/yy" [locale]="calendarLocale"
+        [firstDayOfWeek]="1" [showIcon]="true" [minDate]="generationMinDate()" [maxDate]="generationMaxDate()"
+        styleClass="w-full" appendTo="body" />
+    </div>
+    <div class="field">
+      <label>Hasta *</label>
+      <p-calendar [(ngModel)]="generation.endDate" dateFormat="dd/mm/yy" [locale]="calendarLocale"
+        [firstDayOfWeek]="1" [showIcon]="true" [minDate]="generationMinDate()" [maxDate]="generationMaxDate()"
+        styleClass="w-full" appendTo="body" />
+    </div>
     <div class="field field-full">
       <label>Guardias (en orden de inicio) *</label>
       <p-multiSelect [(ngModel)]="generation.employeeIds" [options]="guards()" optionLabel="label" optionValue="value"
-        placeholder="Selecciona los cuatro guardias" [filter]="true" [maxSelectedLabels]="1"
+        [placeholder]="configuredVacationReplacements().length === 1 ? 'Selecciona tres o cuatro guardias' : 'Selecciona los cuatro guardias'"
+        [filter]="true" [maxSelectedLabels]="1"
         selectedItemsLabel="{0} guardias seleccionados" appendTo="body" styleClass="w-full" />
-      <small>El primer guardia inicia en Mañana; los siguientes en Tarde, Noche y descanso.</small>
+      <small>Rango: {{ generationRangeText() }}. El primer guardia inicia en Mañana; los siguientes en Tarde, Noche y descanso. El reemplazo configurado no se selecciona aquí.</small>
     </div>
     <div class="field field-full replace-option">
       <p-checkbox [(ngModel)]="generation.overwrite" [binary]="true" inputId="overwrite" />
-      <label for="overwrite">Reemplazar los turnos que ya existan en este mes</label>
+      <label for="overwrite">Reemplazar los turnos que ya existan en este rango</label>
     </div>
   </div>
   <ng-template pTemplate="footer">
@@ -200,8 +225,29 @@
           optionLabel="label" optionValue="value" placeholder="Seleccionar reemplazo" [filter]="true"
           styleClass="w-full" appendTo="body" />
       </div>
+      <div class="field">
+        <label>Jornada fija que cubrirá *</label>
+        <p-dropdown [(ngModel)]="vacationForm.replacementShiftRole" [options]="replacementShiftOptions"
+          optionLabel="label" optionValue="value" placeholder="Seleccionar jornada"
+          appendTo="body" styleClass="w-full" />
+      </div>
+      <div class="replacement-rules">
+        <span class="replacement-rules-title">Aplicar reemplazo en</span>
+        <label>
+          <p-checkbox [binary]="true" [ngModel]="true" [disabled]="true" />
+          Lunes a viernes
+        </label>
+        <label>
+          <p-checkbox [(ngModel)]="vacationForm.replacementIncludeWeekends" [binary]="true" />
+          Sábados y domingos
+        </label>
+        <label>
+          <p-checkbox [(ngModel)]="vacationForm.replacementIncludeHolidays" [binary]="true" />
+          Feriados nacionales de Ecuador
+        </label>
+      </div>
     }
-    <p class="manual-help">La reorganización reemplaza únicamente las asignaciones del guardia en el rango seleccionado usando el reemplazo elegido. Si el reemplazo ya tiene un turno operativo o vacaciones en una fecha afectada, el sistema no guardará el cambio.</p>
+    <p class="manual-help">La reorganización usa esa jornada fija en los días configurados. Los turnos no cubiertos por la regla quedan pendientes para revisión manual.</p>
   </div>
   <ng-template pTemplate="footer">
     <p-button label="Cancelar" severity="secondary" [text]="true" (onClick)="showVacationDialog = false" />

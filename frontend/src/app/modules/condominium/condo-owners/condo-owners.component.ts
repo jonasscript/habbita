@@ -91,6 +91,9 @@ export class CondoOwnersComponent implements OnInit {
     participationPct: [0 as number | null, [Validators.min(0), Validators.max(100)]],
     fixedFeeOverride: [null as number | null, [Validators.min(0)]],
     fixedFeeNotes: [''],
+    portalEnabled: [false],
+    portalEmail: ['', Validators.email],
+    portalPassword: [''],
   });
 
   get isFixedBilling(): boolean {
@@ -198,7 +201,15 @@ export class CondoOwnersComponent implements OnInit {
     if (!owner && !this.can(this.ownerPermissions.create)) return;
     this.editingOwner = owner ?? null;
     this.form.reset();
-    if (owner) this.form.patchValue(owner as any);
+    this.form.patchValue({ portalEnabled: false, portalEmail: '', portalPassword: '' });
+    if (owner) {
+      this.form.patchValue({
+        ...owner as any,
+        portalEnabled: !!owner.portalEnabled,
+        portalEmail: owner.portalEmail || owner.email || '',
+        portalPassword: '',
+      });
+    }
     this.showDialog = true;
   }
 
@@ -212,6 +223,9 @@ export class CondoOwnersComponent implements OnInit {
       participationPct: Number(this.form.value.participationPct || 0),
       fixedFeeOverride: this.form.value.fixedFeeOverride ?? null,
       fixedFeeNotes: this.form.value.fixedFeeNotes || null,
+      portalEnabled: !!this.form.value.portalEnabled,
+      portalEmail: this.form.value.portalEmail || undefined,
+      portalPassword: this.form.value.portalPassword || undefined,
     } as any;
     const obs = this.editingOwner
       ? this.svc.updateOwner(this.editingOwner.id, data)

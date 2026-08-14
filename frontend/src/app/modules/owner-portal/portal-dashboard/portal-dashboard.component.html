@@ -1,0 +1,58 @@
+<p-toast />
+<main class="portal-shell" [class.loading]="loading">
+  <header class="portal-header">
+    <div>
+      <span>{{ owner?.condoName || 'Nubbik' }}</span>
+      <h1>Hola, {{ owner?.fullName }}</h1>
+    </div>
+    <div class="header-actions">
+      <button pButton icon="pi pi-user" label="Mi perfil" [outlined]="true" severity="secondary" [routerLink]="[basePath, 'perfil']"></button>
+      <button pButton icon="pi pi-sign-out" label="Salir" [text]="true" severity="secondary" (click)="logout()"></button>
+    </div>
+  </header>
+
+  @if (error) {
+    <section class="empty-state">
+      <i class="pi pi-lock"></i>
+      <h2>No se pudo abrir el portal</h2>
+      <p>{{ error }}</p>
+      <button pButton icon="pi pi-sign-out" label="Salir" [outlined]="true" severity="secondary" (click)="logout()"></button>
+    </section>
+  }
+
+  @if (dashboard) {
+    <nav class="portal-tabs" aria-label="Navegación del portal">
+      @for (item of navItems; track item.route) {
+        <a [routerLink]="[basePath, item.route]" routerLinkActive="active">
+          <i [class]="'pi ' + item.icon"></i>
+          <span>{{ item.label }}</span>
+        </a>
+      }
+    </nav>
+
+    @if (dashboard.owners.length > 1) {
+      <section class="property-switcher">
+        <label>
+          <span>Propiedad activa</span>
+          <select [ngModel]="selectedOwnerId" (ngModelChange)="changeOwner($event)">
+            @for (linkedOwner of dashboard.owners; track linkedOwner.ownerId) {
+              <option [value]="linkedOwner.ownerId">{{ linkedOwner.unitLabel }} {{ linkedOwner.unitNumber }} - {{ linkedOwner.fullName }}</option>
+            }
+          </select>
+        </label>
+      </section>
+    }
+
+    @if (showInlineUpload) {
+      <section class="quick-upload">
+        <div>
+          <span>Comprobante de pago</span>
+          <strong>Sube tu comprobante para el período actual.</strong>
+        </div>
+        <app-portal-upload-proof [dashboard]="dashboard" />
+      </section>
+    }
+
+    <router-outlet />
+  }
+</main>

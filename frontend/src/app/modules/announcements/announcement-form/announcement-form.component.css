@@ -1,0 +1,46 @@
+.page-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; margin-bottom: 1.25rem; }
+.page-title { margin: 0; color: #1e3a5f; font-size: 1.45rem; }
+.page-header p { margin: .3rem 0 0; color: #64748b; }
+.announcement-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 1rem; align-items: start; }
+.field { display: flex; flex-direction: column; gap: .4rem; margin-bottom: 1rem; }
+.field label, .delivery-section > label { color: #334155; font-weight: 700; font-size: .88rem; }
+.editor-toolbar { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; padding: .55rem; border: 1px solid #dbe4ef; border-bottom: 0; border-radius: 8px 8px 0 0; background: #f8fafc; }
+.tool-btn { width: 2.1rem; height: 2.1rem; display: inline-grid; place-items: center; border: 1px solid #dbe4ef; border-radius: 6px; background: #fff; color: #334155; cursor: pointer; }
+.tool-btn:hover { border-color: #93c5fd; color: #1d4ed8; background: #eff6ff; }
+.toolbar-separator { width: 1px; height: 1.7rem; background: #dbe4ef; margin: 0 .2rem; }
+.tool-select { height: 2.1rem; border: 1px solid #dbe4ef; border-radius: 6px; background: #fff; color: #334155; padding: 0 .45rem; }
+.color-tool { height: 2.1rem; display: inline-flex; align-items: center; gap: .35rem; border: 1px solid #dbe4ef; border-radius: 6px; background: #fff; padding: 0 .4rem; cursor: pointer; }
+.color-tool input { width: 1.25rem; height: 1.25rem; border: 0; padding: 0; background: transparent; cursor: pointer; }
+.rich-editor { min-height: 420px; padding: 1rem; border: 1px solid #dbe4ef; border-radius: 0 0 8px 8px; background: #fff; color: #1e293b; line-height: 1.55; outline: none; overflow: auto; }
+.rich-editor:focus { border-color: #60a5fa; box-shadow: 0 0 0 2px rgba(96,165,250,.16); }
+.rich-editor:empty::before { content: 'Escribe aquí el comunicado para los propietarios...'; color: #94a3b8; }
+.field-error { color: #b91c1c; font-size: .8rem; }
+.attachment-picker { display: flex; align-items: center; gap: .7rem; padding: .85rem; border: 1px dashed #93c5fd; border-radius: 8px; background: #eff6ff; color: #1d4ed8; cursor: pointer; flex-wrap: wrap; }
+.attachment-picker > i { font-size: 1.1rem; }
+.attachment-picker span { font-weight: 800; }
+.attachment-picker small { flex-basis: 100%; color: #64748b; line-height: 1.35; }
+.attachment-list { display: flex; flex-direction: column; gap: .45rem; margin-top: .6rem; }
+.attachment-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: .55rem; padding: .55rem .7rem; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; }
+.attachment-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #1e293b; font-weight: 700; }
+.attachment-item small { color: #64748b; }
+.remove-attachment { width: 1.9rem; height: 1.9rem; display: inline-grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: #b91c1c; cursor: pointer; }
+.remove-attachment:hover { background: #fee2e2; }
+.settings-panel { position: sticky; top: 1rem; }
+.send-toggle { display: flex; align-items: center; gap: .55rem; padding: .8rem; border: 1px solid #dbe4ef; border-radius: 8px; background: #f8fafc; color: #334155; font-weight: 700; }
+.delivery-section { margin-top: 1rem; display: flex; flex-direction: column; gap: .55rem; }
+.delivery-option { display: flex; align-items: flex-start; gap: .65rem; width: 100%; padding: .75rem; border: 1px solid #dbe4ef; border-radius: 8px; background: #fff; color: #334155; text-align: left; cursor: pointer; }
+.delivery-option i { margin-top: .15rem; color: #64748b; }
+.delivery-option strong { display: block; color: #1e293b; }
+.delivery-option small { display: block; margin-top: .15rem; color: #64748b; line-height: 1.35; }
+.delivery-option.active { border-color: #2563eb; background: #eff6ff; }
+.delivery-option.active i, .delivery-option.active strong { color: #1d4ed8; }
+.recipient-summary { display: flex; align-items: center; gap: .5rem; margin-top: .5rem; padding: .7rem; border-radius: 8px; background: #ecfdf5; color: #166534; font-size: .85rem; }
+.form-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1.25rem; flex-wrap: wrap; }
+@media (max-width: 900px) {
+  .announcement-layout { grid-template-columns: 1fr; }
+  .settings-panel { position: static; }
+}
+@media (max-width: 640px) {
+  .page-header { flex-direction: column; align-items: stretch; }
+  .rich-editor { min-height: 320px; }
+}

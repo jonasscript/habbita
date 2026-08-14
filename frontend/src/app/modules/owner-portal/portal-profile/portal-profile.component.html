@@ -1,0 +1,33 @@
+@if (dashboard$ | async; as dashboard) {
+  <section class="content-grid">
+    <article class="panel profile">
+      <div class="panel-header">
+        <div>
+          <span class="eyebrow">Información</span>
+          <h2>Mis datos</h2>
+        </div>
+      </div>
+      <dl>
+        <dt>Nombre</dt><dd>{{ dashboard.owner.fullName }}</dd>
+        <dt>{{ dashboard.owner.unitLabel || 'Unidad' }}</dt><dd>{{ dashboard.owner.unitNumber }}</dd>
+        <dt>Correo</dt><dd>{{ dashboard.owner.email }}</dd>
+        <dt>Teléfono</dt><dd>{{ dashboard.owner.phone || '—' }}</dd>
+        <dt>Participación</dt><dd>{{ dashboard.owner.participationPct || 0 }}%</dd>
+      </dl>
+    </article>
+
+    <article class="panel">
+      <div class="panel-header">
+        <div>
+          <span class="eyebrow">Seguridad</span>
+          <h2>Cambiar contraseña</h2>
+        </div>
+      </div>
+      <div class="password-form">
+        <label><span>Contraseña actual</span><input pInputText type="password" [(ngModel)]="currentPassword" /></label>
+        <label><span>Nueva contraseña</span><input pInputText type="password" [(ngModel)]="newPassword" /></label>
+        <button pButton label="Actualizar" icon="pi pi-check" [loading]="saving" [disabled]="!currentPassword || newPassword.length < 8" (click)="changePassword()"></button>
+      </div>
+    </article>
+  </section>
+}

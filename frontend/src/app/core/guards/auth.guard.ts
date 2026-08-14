@@ -12,21 +12,21 @@ export const authGuard: CanActivateFn = () => {
 };
 
 export const roleGuard = (...roles: UserRole[]): CanActivateFn => {
-  return () => {
+  return (_route, state) => {
     const auth = inject(AuthService);
     const router = inject(Router);
     if (auth.hasRole(...roles)) return true;
-    router.navigate(['/dashboard']);
+    router.navigate([auth.defaultRoute === state.url ? '/auth/login' : auth.defaultRoute]);
     return false;
   };
 };
 
 export const permissionGuard = (permission: string): CanActivateFn => {
-  return () => {
+  return (_route, state) => {
     const auth = inject(AuthService);
     const router = inject(Router);
     if (auth.hasPermission(permission)) return true;
-    router.navigate(['/dashboard']);
+    router.navigate([auth.defaultRoute === state.url ? '/auth/login' : auth.defaultRoute]);
     return false;
   };
 };

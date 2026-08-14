@@ -1,0 +1,22 @@
+<p-toast />
+<main class="portal-login">
+  <section class="login-panel">
+    <div class="brand-mark">Nubbik</div>
+    <h1>Portal de propietarios</h1>
+    <p>Consulta tu alícuota, mora y carga comprobantes de pago.</p>
+
+    <form [formGroup]="form" (ngSubmit)="login()">
+      <label>
+        <span>Correo</span>
+        <input pInputText formControlName="email" type="email" autocomplete="email" />
+      </label>
+      <label>
+        <span>Contraseña</span>
+        <input pInputText formControlName="password" type="password" autocomplete="current-password" />
+      </label>
+      <button pButton type="submit" label="Ingresar" icon="pi pi-sign-in" [loading]="loading" [disabled]="form.invalid"></button>
+      <button pButton type="button" label="Olvidé mi contraseña" icon="pi pi-key" [text]="true" [loading]="recovering"
+        (click)="forgotPassword()"></button>
+    </form>
+  </section>
+</main>

@@ -1,56 +1,168 @@
 <p-toast />
 
-    <div class="page-header">
-      <h1 class="page-title">Nuevo Comunicado</h1>
-      <a routerLink="/comunicados">
-        <p-button label="Cancelar" icon="pi pi-times" severity="secondary" [text]="true" />
-      </a>
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Nuevo comunicado</h1>
+    <p>Redacta y envía comunicados formales a propietarios.</p>
+  </div>
+  <a routerLink="/announcements">
+    <p-button label="Cancelar" icon="pi pi-times" severity="secondary" [text]="true" />
+  </a>
+</div>
+
+<form [formGroup]="form" (ngSubmit)="submit(false)" class="announcement-layout">
+  <p-card styleClass="editor-card">
+    <div class="field">
+      <label>Título *</label>
+      <input pInputText formControlName="title" class="w-full" placeholder="Ej. Mantenimiento programado de áreas comunes" />
     </div>
 
+    <div class="field">
+      <label>Cuerpo del mensaje *</label>
+      <div class="editor-toolbar" role="toolbar" aria-label="Herramientas de edición">
+        <button type="button" class="tool-btn" title="Negrita" (click)="exec('bold')"><strong>B</strong></button>
+        <button type="button" class="tool-btn" title="Cursiva" (click)="exec('italic')"><i>I</i></button>
+        <button type="button" class="tool-btn" title="Subrayado" (click)="exec('underline')"><u>U</u></button>
+        <span class="toolbar-separator"></span>
+        <button type="button" class="tool-btn" title="Alinear izquierda" (click)="exec('justifyLeft')"><i class="pi pi-align-left"></i></button>
+        <button type="button" class="tool-btn" title="Centrar" (click)="exec('justifyCenter')"><i class="pi pi-align-center"></i></button>
+        <button type="button" class="tool-btn" title="Alinear derecha" (click)="exec('justifyRight')"><i class="pi pi-align-right"></i></button>
+        <span class="toolbar-separator"></span>
+        <button type="button" class="tool-btn" title="Lista" (click)="exec('insertUnorderedList')"><i class="pi pi-list"></i></button>
+        <button type="button" class="tool-btn" title="Numeración" (click)="exec('insertOrderedList')"><i class="pi pi-sort-numeric-down"></i></button>
+        <button type="button" class="tool-btn" title="Enlace" (click)="insertLink()"><i class="pi pi-link"></i></button>
+        <span class="toolbar-separator"></span>
+        <select class="tool-select" title="Fuente" (change)="setFont($any($event.target).value)">
+          @for (font of fontOptions; track font.value) {
+            <option [value]="font.value">{{ font.label }}</option>
+          }
+        </select>
+        <select class="tool-select" title="Tamaño" (change)="setSize($any($event.target).value)">
+          @for (size of sizeOptions; track size.value) {
+            <option [value]="size.value">{{ size.label }}</option>
+          }
+        </select>
+        <label class="color-tool" title="Color de texto">
+          <i class="pi pi-palette"></i>
+          <input type="color" value="#1e293b" (input)="setColor($any($event.target).value)" />
+        </label>
+        <label class="color-tool" title="Color de resaltado">
+          <i class="pi pi-stop"></i>
+          <input type="color" value="#fef3c7" (input)="setBackground($any($event.target).value)" />
+        </label>
+      </div>
+
+      <div
+        #editor
+        class="rich-editor"
+        contenteditable="true"
+        role="textbox"
+        aria-multiline="true"
+        (input)="onEditorInput()"
+        (blur)="onEditorInput()"
+      ></div>
+      @if (editorTouched && !editorHtml.replace('<br>', '').trim()) {
+        <small class="field-error">Escribe el cuerpo del comunicado.</small>
+      }
+    </div>
+
+    <div class="field">
+      <label>Adjuntos</label>
+      <label class="attachment-picker">
+        <input type="file" multiple [accept]="attachmentAccept" hidden (change)="onFilesSelected($event)" />
+        <i class="pi pi-paperclip"></i>
+        <span>Adjuntar archivos</span>
+        <small>PDF, imágenes, Excel, Word, PowerPoint, CSV, TXT o ZIP. Máximo 8 archivos de 15 MB.</small>
+      </label>
+
+      @if (selectedFiles().length) {
+        <div class="attachment-list">
+          @for (file of selectedFiles(); track file.name + file.size; let i = $index) {
+            <div class="attachment-item">
+              <i class="pi pi-file"></i>
+              <span>{{ file.name }}</span>
+              <small>{{ fileSizeLabel(file.size) }}</small>
+              <button type="button" class="remove-attachment" title="Quitar adjunto" (click)="removeFile(i)">
+                <i class="pi pi-times"></i>
+              </button>
+            </div>
+          }
+        </div>
+      }
+    </div>
+  </p-card>
+
+  <aside class="settings-panel">
     <p-card>
-      <form [formGroup]="form" (ngSubmit)="submit()">
-        <div class="grid">
+      <div class="field">
+        <label>Tipo</label>
+        <p-dropdown formControlName="type" [options]="typeOptions" optionLabel="label" optionValue="value" styleClass="w-full" />
+      </div>
 
-          <div class="col-12 field">
-            <label>Título *</label>
-            <input pInputText formControlName="title" class="w-full" />
+      <div class="field">
+        <label>Programar envío</label>
+        <p-calendar formControlName="scheduledAt" [showTime]="true" dateFormat="yy-mm-dd" [showIcon]="true" styleClass="w-full" />
+      </div>
+
+      <label class="send-toggle">
+        <p-checkbox formControlName="sendEmail" [binary]="true" />
+        <span>Enviar por correo electrónico</span>
+      </label>
+
+      @if (form.value.sendEmail) {
+        <div class="delivery-section">
+          <label>Destinatarios</label>
+          <button type="button" class="delivery-option" [class.active]="selectedDeliveryMode === 'BULK'" (click)="setDeliveryMode('BULK')">
+            <i class="pi pi-users"></i>
+            <span>
+              <strong>Todos en un solo correo</strong>
+              <small>Un mensaje con propietarios en copia oculta.</small>
+            </span>
+          </button>
+          <button type="button" class="delivery-option" [class.active]="selectedDeliveryMode === 'INDIVIDUAL'" (click)="setDeliveryMode('INDIVIDUAL')">
+            <i class="pi pi-send"></i>
+            <span>
+              <strong>Todos individual</strong>
+              <small>Todos los propietarios reciben su propio correo como destinatario principal, sin copia oculta.</small>
+            </span>
+          </button>
+          <button type="button" class="delivery-option" [class.active]="selectedDeliveryMode === 'SINGLE'" (click)="setDeliveryMode('SINGLE')">
+            <i class="pi pi-user"></i>
+            <span>
+              <strong>Propietario específico</strong>
+              <small>Selecciona una propiedad puntual.</small>
+            </span>
+          </button>
+
+          @if (selectedDeliveryMode === 'SINGLE') {
+            <div class="field mt-3">
+              <label>Propietario</label>
+              <p-dropdown
+                formControlName="singleOwnerId"
+                [options]="ownerOptions()"
+                optionLabel="label"
+                optionValue="value"
+                [filter]="true"
+                [loading]="loadingOwners()"
+                placeholder="Selecciona propietario"
+                styleClass="w-full"
+              />
+            </div>
+          }
+
+          <div class="recipient-summary">
+            <i class="pi pi-envelope"></i>
+            <span>{{ owners().length }} propietario(s) con correo disponible</span>
           </div>
-
-          <div class="col-12 field">
-            <label>Cuerpo del mensaje *</label>
-            <textarea pInputTextarea formControlName="body" [rows]="6" class="w-full"></textarea>
-          </div>
-
-          <div class="col-12 md:col-4 field">
-            <label>Tipo</label>
-            <p-dropdown formControlName="type"
-                        [options]="[
-                          {label:'Información', value:'INFO'},
-                          {label:'Urgente',     value:'URGENT'},
-                          {label:'Recordatorio', value:'REMINDER'},
-                        ]"
-                        optionLabel="label" optionValue="value" class="w-full" />
-          </div>
-
-          <div class="col-12 md:col-4 field">
-            <label>Programar envío (opcional)</label>
-            <p-calendar formControlName="scheduledAt" [showTime]="true"
-                        dateFormat="yy-mm-dd" [showIcon]="true" class="w-full" />
-          </div>
-
-          <div class="col-12 md:col-2 field flex align-items-end">
-            <p-checkbox formControlName="sendEmail" [binary]="true" label="Enviar por email" />
-          </div>
-
-          <div class="col-12 md:col-2 field flex align-items-end">
-            <p-checkbox formControlName="targetAll" [binary]="true" label="Todos los empleados" />
-          </div>
-
         </div>
+      }
 
-        <div class="flex justify-content-end gap-2 mt-3">
-          <p-button type="submit" label="Guardar comunicado"
-                    icon="pi pi-check" [loading]="saving()" />
-        </div>
-      </form>
+      <div class="form-actions">
+        <p-button type="submit" label="Guardar" icon="pi pi-save" [outlined]="true" [loading]="saving()" />
+        @if (form.value.sendEmail && !form.value.scheduledAt) {
+          <p-button type="button" label="Guardar y enviar" icon="pi pi-send" [loading]="saving()" (onClick)="submit(true)" />
+        }
+      </div>
     </p-card>
+  </aside>
+</form>

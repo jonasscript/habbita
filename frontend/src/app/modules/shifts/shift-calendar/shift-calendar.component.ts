@@ -18,6 +18,7 @@ import { AuthService } from '../../../core/services/auth.service';
 import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 type RotationRole = 'morning' | 'afternoon' | 'night' | 'rest';
+type ReplacementShiftRole = Exclude<RotationRole, 'rest'>;
 
 interface ShiftTemplate {
   id: string;
@@ -49,6 +50,12 @@ interface VacationBlock {
   reason?: string;
   firstName: string;
   lastName: string;
+  replacementEmployeeId?: string;
+  replacementFirstName?: string;
+  replacementLastName?: string;
+  replacementShiftRoles?: ReplacementShiftRole[];
+  replacementIncludeWeekends?: boolean;
+  replacementIncludeHolidays?: boolean;
 }
 
 interface RotationRoleView {
@@ -57,6 +64,11 @@ interface RotationRoleView {
   templateId: string;
   color: string;
   schedule: string;
+}
+
+interface SelectOption {
+  label: string;
+  value: string;
 }
 
 const ROLE_META: Record<RotationRole, { label: string; match: string[]; startTime: string; endTime: string }> = {
@@ -100,6 +112,11 @@ const CALENDAR_SPANISH_LOCALE = {
 })
 export class ShiftCalendarComponent implements OnInit {
   readonly calendarLocale = CALENDAR_SPANISH_LOCALE;
+  readonly replacementShiftOptions: SelectOption[] = [
+    { label: 'Mañana', value: 'morning' },
+    { label: 'Tarde', value: 'afternoon' },
+    { label: 'Noche', value: 'night' },
+  ];
 
   assignments = signal<Assignment[]>([]);
   vacations = signal<VacationBlock[]>([]);
@@ -117,6 +134,8 @@ export class ShiftCalendarComponent implements OnInit {
 
   generation = {
     employeeIds: [] as string[],
+    startDate: null as Date | null,
+    endDate: null as Date | null,
     morningShiftTemplateId: '',
     afternoonShiftTemplateId: '',
     nightShiftTemplateId: '',
@@ -127,6 +146,9 @@ export class ShiftCalendarComponent implements OnInit {
   vacationForm = {
     employeeId: '',
     replacementEmployeeId: '',
+    replacementShiftRole: 'morning' as ReplacementShiftRole,
+    replacementIncludeWeekends: true,
+    replacementIncludeHolidays: true,
     startDate: null as Date | null,
     endDate: null as Date | null,
     daysRequested: 15,
@@ -277,6 +299,9 @@ export class ShiftCalendarComponent implements OnInit {
 
   openGenerateDialog() {
     this.setSuggestedTemplates();
+    const days = this.monthDays();
+    this.generation.startDate = new Date(days[0]);
+    this.generation.endDate = new Date(days[days.length - 1]);
     this.showGenerateDialog = true;
   }
 
@@ -300,6 +325,9 @@ export class ShiftCalendarComponent implements OnInit {
     this.vacationForm = {
       employeeId: '',
       replacementEmployeeId: '',
+      replacementShiftRole: 'morning',
+      replacementIncludeWeekends: true,
+      replacementIncludeHolidays: true,
       startDate: new Date(selectedDay),
       endDate: this.addCalendarDays(selectedDay, 14),
       daysRequested: 15,
@@ -310,23 +338,64 @@ export class ShiftCalendarComponent implements OnInit {
   }
 
   generateRotation() {
-    if (this.generation.employeeIds.length !== GUARDS_PER_ROTATION) {
+    if (!this.generation.startDate || !this.generation.endDate) {
+      this.msg.add({ severity: 'warn', summary: 'Selecciona el rango', detail: 'Indica la fecha inicial y final para generar la rotación.' });
+      return;
+    }
+    const startDate = this.toIsoDate(this.generation.startDate);
+    const endDate = this.toIsoDate(this.generation.endDate);
+    if (startDate > endDate) {
+      this.msg.add({ severity: 'warn', summary: 'Rango inválido', detail: 'La fecha inicial no puede ser posterior a la fecha final.' });
+      return;
+    }
+    if (!this.isDateInCurrentMonth(this.generation.startDate) || !this.isDateInCurrentMonth(this.generation.endDate)) {
+      this.msg.add({ severity: 'warn', summary: 'Rango fuera del mes', detail: 'Selecciona un rango dentro del mes que estás visualizando.' });
+      return;
+    }
+    const replacementVacations = this.configuredVacationReplacements();
+    const selectedReplacement = replacementVacations.find((vacation) =>
+      vacation.replacementEmployeeId && this.generation.employeeIds.includes(vacation.replacementEmployeeId)
+    );
+    if (selectedReplacement) {
       this.msg.add({
         severity: 'warn',
-        summary: 'Selecciona cuatro guardias',
-        detail: 'La rotación usa cuatro guardias: tres cubren turnos y uno descansa cada día.',
+        summary: 'No selecciones al reemplazo',
+        detail: `${this.vacationReplacementName(selectedReplacement)} ya está configurado como reemplazo. Puedes seleccionar al titular en vacaciones, pero no al reemplazo.`,
       });
       return;
     }
-    const days = this.monthDays();
+    if (this.generation.employeeIds.length === GUARDS_PER_ROTATION - 1 && replacementVacations.length !== 1) {
+      this.msg.add({
+        severity: 'warn',
+        summary: 'Reemplazo no definido',
+        detail: 'Para generar con tres guardias debe existir exactamente un guardia en vacaciones con reemplazo configurado en este rango.',
+      });
+      return;
+    }
+    if (this.generation.employeeIds.length !== GUARDS_PER_ROTATION && this.generation.employeeIds.length !== GUARDS_PER_ROTATION - 1) {
+      this.msg.add({
+        severity: 'warn',
+        summary: 'Selecciona los guardias',
+        detail: replacementVacations.length
+          ? 'Puedes seleccionar cuatro guardias, o tres si hay un solo guardia en vacaciones con reemplazo configurado.'
+          : 'La rotación usa cuatro guardias: tres cubren turnos y uno descansa cada día.',
+      });
+      return;
+    }
     this.generating.set(true);
     this.http.post<any>(`${environment.apiUrl}/shifts/rotation/generate`, {
-      ...this.generation,
-      startDate: this.toIsoDate(days[0]),
-      endDate: this.toIsoDate(days[days.length - 1]),
+      employeeIds: this.generation.employeeIds,
+      morningShiftTemplateId: this.generation.morningShiftTemplateId,
+      afternoonShiftTemplateId: this.generation.afternoonShiftTemplateId,
+      nightShiftTemplateId: this.generation.nightShiftTemplateId,
+      restShiftTemplateId: this.generation.restShiftTemplateId,
+      overwrite: this.generation.overwrite,
+      startDate,
+      endDate,
     }).subscribe({
       next: (response) => {
         const ids = response.data?.roleTemplateIds;
+        const replacementSummary = response.data?.replacementSummary;
         if (ids) {
           this.generation.morningShiftTemplateId = ids.morning || this.generation.morningShiftTemplateId;
           this.generation.afternoonShiftTemplateId = ids.afternoon || this.generation.afternoonShiftTemplateId;
@@ -337,7 +406,13 @@ export class ShiftCalendarComponent implements OnInit {
         this.showGenerateDialog = false;
         this.loadTemplates();
         this.loadMonth();
-        this.msg.add({ severity: 'success', summary: 'Horario generado', detail: response.message });
+        this.msg.add({
+          severity: 'success',
+          summary: 'Horario generado',
+          detail: replacementSummary?.rules
+            ? `${response.message}. Reemplazos aplicados: ${replacementSummary.reassigned}. Pendientes por regla: ${replacementSummary.unresolved}.`
+            : response.message,
+        });
       },
       error: (error) => {
         this.generating.set(false);
@@ -389,11 +464,18 @@ export class ShiftCalendarComponent implements OnInit {
       this.msg.add({ severity: 'warn', summary: 'Reemplazo inválido', detail: 'El reemplazo debe ser distinto al guardia que sale de vacaciones.' });
       return;
     }
+    if (this.vacationForm.reorganize && !this.vacationForm.replacementShiftRole) {
+      this.msg.add({ severity: 'warn', summary: 'Selecciona jornada', detail: 'Elige la jornada fija que cubrirá el reemplazo.' });
+      return;
+    }
 
     this.saving.set(true);
     this.http.post<any>(`${environment.apiUrl}/shifts/vacations`, {
       employeeId: this.vacationForm.employeeId,
       replacementEmployeeId: this.vacationForm.reorganize ? this.vacationForm.replacementEmployeeId : undefined,
+      replacementShiftRoles: this.vacationForm.reorganize ? [this.vacationForm.replacementShiftRole] : undefined,
+      replacementIncludeWeekends: this.vacationForm.reorganize ? this.vacationForm.replacementIncludeWeekends : undefined,
+      replacementIncludeHolidays: this.vacationForm.reorganize ? this.vacationForm.replacementIncludeHolidays : undefined,
       startDate,
       endDate,
       daysRequested: this.vacationForm.daysRequested,
@@ -409,7 +491,7 @@ export class ShiftCalendarComponent implements OnInit {
           severity: 'success',
           summary: 'Vacaciones registradas',
           detail: reorg
-            ? `Turnos afectados: ${reorg.affected}. Reasignados: ${reorg.reassigned}. Pendientes: ${reorg.unresolved}.`
+            ? `Turnos afectados: ${reorg.affected}. Reasignados: ${reorg.reassigned}. Pendientes por regla: ${reorg.unresolved}.`
             : undefined,
         });
       },
@@ -489,6 +571,46 @@ export class ShiftCalendarComponent implements OnInit {
     return this.vacationsForDay(day).map((vacation) => this.vacationName(vacation)).join(', ');
   }
 
+  configuredVacationReplacements(): VacationBlock[] {
+    const range = this.generationRange();
+    return this.vacations().filter((vacation) =>
+      !!vacation.replacementEmployeeId &&
+      vacation.startDate.slice(0, 10) <= range.end &&
+      vacation.endDate.slice(0, 10) >= range.start
+    );
+  }
+
+  vacationReplacementName(vacation: VacationBlock): string {
+    return `${vacation.replacementFirstName || ''} ${vacation.replacementLastName || ''}`.trim() || 'El reemplazo';
+  }
+
+  vacationReplacementDetail(vacation: VacationBlock): string {
+    const roles = (vacation.replacementShiftRoles || [])
+      .map((role) => ROLE_META[role]?.label)
+      .filter(Boolean)
+      .join(', ') || 'jornada configurada';
+    const days = [
+      'lunes a viernes',
+      vacation.replacementIncludeWeekends ? 'sábados y domingos' : null,
+      vacation.replacementIncludeHolidays ? 'feriados nacionales' : null,
+    ].filter(Boolean).join('; ');
+    return `${this.vacationName(vacation)} será cubierto por ${this.vacationReplacementName(vacation)} en ${roles}, ${days}.`;
+  }
+
+  generationRangeText(): string {
+    const range = this.generationRange();
+    return `${this.formatIsoDate(range.start)} - ${this.formatIsoDate(range.end)}`;
+  }
+
+  generationMinDate(): Date {
+    return new Date(this.monthDays()[0]);
+  }
+
+  generationMaxDate(): Date {
+    const days = this.monthDays();
+    return new Date(days[days.length - 1]);
+  }
+
   isEmployeeOnVacation(employeeId: string, day: Date): boolean {
     const date = this.toIsoDate(day);
     return this.vacations().some((vacation) =>
@@ -563,6 +685,24 @@ export class ShiftCalendarComponent implements OnInit {
   }
 
   private firstDayOfMonth(date: Date): Date { return new Date(date.getFullYear(), date.getMonth(), 1); }
+
+  private generationRange(): { start: string; end: string } {
+    const days = this.monthDays();
+    return {
+      start: this.generation.startDate ? this.toIsoDate(this.generation.startDate) : this.toIsoDate(days[0]),
+      end: this.generation.endDate ? this.toIsoDate(this.generation.endDate) : this.toIsoDate(days[days.length - 1]),
+    };
+  }
+
+  private isDateInCurrentMonth(date: Date): boolean {
+    const month = this.currentMonth();
+    return date.getFullYear() === month.getFullYear() && date.getMonth() === month.getMonth();
+  }
+
+  private formatIsoDate(date: string): string {
+    const [year, month, day] = date.split('-');
+    return `${day}/${month}/${year}`;
+  }
 
   private toIsoDate(date: Date): string {
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;

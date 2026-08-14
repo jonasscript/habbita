@@ -35,7 +35,7 @@ export class LoginComponent {
     this.error = '';
 
     this.auth.login(this.form.value as any).subscribe({
-      next: () => this.router.navigate(['/dashboard']),
+      next: () => this.router.navigate([this.auth.defaultRoute]),
       error: (err) => {
         this.error = err.error?.message || 'Credenciales inválidas';
         this.loading = false;

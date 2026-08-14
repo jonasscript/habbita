@@ -20,7 +20,7 @@ import { DropdownModule } from 'primeng/dropdown';
 import { MenuModule } from 'primeng/menu';
 import { MessageService, ConfirmationService, MenuItem } from 'primeng/api';
 import { AliquotEmailJobStatus, CondominiumService } from '../../../shared/models/condominium.service';
-import { AliquotPayment, AliquotPaymentRecord, CondoConfig, CondoExpensePeriod, CondoFixedFeeSource, CondoPeriodExpenseItem, OcrOwnerMatch, OcrScanResult, PaymentExtra, PaymentStatus } from '../../../shared/models/models';
+import { AliquotPayment, AliquotPaymentRecord, CondoConfig, CondoExpensePeriod, CondoFixedFeeSource, CondoPeriodExpenseItem, CondoPeriodType, OcrOwnerMatch, OcrScanResult, PaymentExtra, PaymentStatus } from '../../../shared/models/models';
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
 import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 import { AuthService } from '../../../core/services/auth.service';
@@ -244,15 +244,19 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   get canShowPaymentActions(): boolean {
-    return this.canRegisterAndUploadPayment ||
+    return this.canRegisterPayment ||
       this.canAny([
         this.periodDetailPermissions.downloadPdf,
         this.periodDetailPermissions.sendEmail,
       ]);
   }
 
-  get canRegisterAndUploadPayment(): boolean {
-    return this.can(this.periodDetailPermissions.registerPayment) && this.can(this.periodDetailPermissions.upload);
+  get canRegisterPayment(): boolean {
+    return this.can(this.periodDetailPermissions.registerPayment);
+  }
+
+  get canUploadPaymentProof(): boolean {
+    return this.can(this.periodDetailPermissions.upload);
   }
 
   get paymentTableColumnCount(): number {
@@ -266,6 +270,10 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
 
   get isFixedFeePeriod(): boolean {
     return this.period?.billing_mode === 'FIXED_FEE';
+  }
+
+  get isExtraordinaryPeriod(): boolean {
+    return !!this.period && this.periodType(this.period) === 'EXTRAORDINARY';
   }
 
   get unitLabel(): string {
@@ -967,7 +975,13 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   periodLabel(period: CondoExpensePeriod): string {
-    return `${MONTHS[period.month - 1]} ${period.year}`;
+    const concept = period.period_concept || period.periodConcept || 'Extraordinaria';
+    const suffix = this.periodType(period) === 'EXTRAORDINARY' ? ` · ${concept}` : '';
+    return `${MONTHS[period.month - 1]} ${period.year}${suffix}`;
+  }
+
+  periodType(period: CondoExpensePeriod): CondoPeriodType {
+    return period.period_type || period.periodType || 'REGULAR';
   }
 
   get manualPeriodOptions() {
@@ -1103,7 +1117,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
 
   // ── Payment ──────────────────────────────────────────────
   openPaymentDialog(payment: AliquotPayment) {
-    if (!this.canRegisterAndUploadPayment) return;
+    if (!this.canRegisterPayment) return;
     this.selectedPayment = payment;
     this.selectedFile = null;
     this.paymentForm.reset({
@@ -1113,39 +1127,28 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   registerPayment() {
-    if (!this.canRegisterAndUploadPayment) return;
-    if (!this.selectedPayment || this.paymentForm.invalid || !this.selectedFile || !this.paymentAmountAllowed) return;
+    if (!this.canRegisterPayment) return;
+    if (!this.selectedPayment || this.paymentForm.invalid || !this.paymentAmountAllowed) return;
     this.saving = true;
+    this.uploadingProof = !!this.selectedFile;
     const { amountPaid, paymentDate, paymentMonth, notes } = this.paymentForm.value;
     const dateStr = paymentDate instanceof Date
       ? paymentDate.toISOString().split('T')[0]
       : String(paymentDate);
 
-    const proof = this.selectedFile;
     this.svc.registerPayment(this.selectedPayment.id, {
       amountPaid: amountPaid!,
       paymentDate: dateStr,
       paymentMonth: paymentMonth!,
       notes: notes ?? undefined,
+      file: this.selectedFile,
     }).subscribe({
-      next: (payment) => {
-        this.uploadingProof = true;
-        this.svc.uploadProof(payment.id, proof, payment.moraPaymentRecordIds, payment.paymentRecordId).subscribe({
-          next: () => this.finishPaymentRegistration(true),
-          error: (err) => {
-            this.saving = false;
-            this.uploadingProof = false;
-            this.showPaymentDialog = false;
-            this.selectedFile = null;
-            this.loadPeriod(this.period!.id);
-            this.msg.add({
-              severity: 'warn', summary: 'Pago registrado',
-              detail: err.error?.message || 'El comprobante no pudo subirse.',
-            });
-          },
-        });
+      next: () => this.finishPaymentRegistration(!!this.selectedFile),
+      error: (err) => {
+        this.msg.add({ severity: 'error', summary: 'Error', detail: err.error?.message });
+        this.saving = false;
+        this.uploadingProof = false;
       },
-      error: (err) => { this.msg.add({ severity: 'error', summary: 'Error', detail: err.error?.message }); this.saving = false; },
     });
   }
 

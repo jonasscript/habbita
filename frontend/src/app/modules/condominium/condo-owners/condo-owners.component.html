@@ -37,6 +37,7 @@
             <th>Teléfono</th>
             <th>{{ isFixedBilling ? 'Cuota fija' : '% Participación' }}</th>
             <th>Mora</th>
+            <th>Portal</th>
             <th>Estado</th>
             @if (canShowOwnerActions) {
               <th style="width:190px">Acciones</th>
@@ -68,6 +69,12 @@
               }
             </td>
             <td>
+              <div class="portal-cell">
+                <p-tag [value]="owner.portalEnabled ? 'Con acceso' : 'Sin acceso'" [severity]="owner.portalEnabled ? 'info' : 'secondary'" />
+                @if (owner.portalEmail) { <small>{{ owner.portalEmail }}</small> }
+              </div>
+            </td>
+            <td>
               <p-tag [value]="owner.isActive ? 'Activo' : 'Inactivo'" [severity]="owner.isActive ? 'success' : 'danger'" />
             </td>
             @if (canShowOwnerActions) {
@@ -83,7 +90,7 @@
           </tr>
         </ng-template>
         <ng-template pTemplate="emptymessage">
-          <tr><td [attr.colspan]="canShowOwnerActions ? 8 : 7" class="text-center p-4">No hay co-propietarios registrados</td></tr>
+          <tr><td [attr.colspan]="canShowOwnerActions ? 9 : 8" class="text-center p-4">No hay co-propietarios registrados</td></tr>
         </ng-template>
       </p-table>
     </div>
@@ -268,6 +275,29 @@
             <input pInputText formControlName="fixedFeeNotes" class="w-full" placeholder="Ej: lote esquinero, local, convenio" />
           </div>
         }
+        <div class="portal-access-box">
+          <label class="portal-check">
+            <input type="checkbox" formControlName="portalEnabled" />
+            <span>Habilitar acceso al portal del propietario</span>
+          </label>
+          @if (form.value.portalEnabled) {
+            <div class="field">
+              <label>Correo de acceso</label>
+              <input pInputText formControlName="portalEmail" type="email" class="w-full" placeholder="Puede compartirse entre varias propiedades" />
+              <small class="text-color-secondary">
+                Si este correo ya existe en otro propietario, se vinculará esta propiedad al mismo usuario.
+              </small>
+            </div>
+            <div class="field mb-0">
+              <label>{{ editingOwner?.portalEnabled ? 'Nueva contraseña (opcional)' : 'Contraseña inicial si el usuario es nuevo' }}</label>
+              <input pInputText formControlName="portalPassword" type="password" class="w-full" minlength="8"
+                [placeholder]="editingOwner?.portalEnabled ? 'Dejar vacío para mantener la actual' : 'Mínimo 8 caracteres'" />
+              <small class="text-color-secondary">
+                La clave no se muestra ni se guarda en pantalla. Si el usuario ya existe, puedes dejarla vacía.
+              </small>
+            </div>
+          }
+        </div>
         <div class="dialog-footer">
           <button pButton type="button" label="Cancelar" class="p-button-outlined" (click)="showDialog = false"></button>
           <button *appCan="[ownerPermissions.create, ownerPermissions.update]" pButton type="submit" label="Guardar" [loading]="saving" [disabled]="form.invalid"></button>

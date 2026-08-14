@@ -7,7 +7,12 @@
           <div>
             <a routerLink="/condominium/periods" class="back-link"><i class="pi pi-arrow-left mr-1"></i>Períodos</a>
             <h2>{{ monthName }} {{ period.year }}</h2>
-            <p-tag [value]="periodStatusLabel(period.status)" [severity]="statusSeverity(period.status)" />
+            <div class="flex align-items-center gap-2 flex-wrap">
+              <p-tag [value]="periodStatusLabel(period.status)" [severity]="statusSeverity(period.status)" />
+              @if (isExtraordinaryPeriod) {
+                <p-tag [value]="period.period_concept || period.periodConcept || 'Extraordinaria'" severity="warning" />
+              }
+            </div>
           </div>
           <div class="header-actions">
             <input #movementPdfInput type="file" accept="application/pdf,.pdf" hidden (change)="onMovementPdfSelected($event)" />
@@ -27,7 +32,7 @@
           @if (isFixedFeePeriod) {
             <div class="summary-card">
               <span class="label">Modo de cobro</span>
-              <span class="value-sm">Cuota fija</span>
+              <span class="value-sm">{{ isExtraordinaryPeriod ? 'Alícuota extraordinaria' : 'Cuota fija' }}</span>
             </div>
             <div class="summary-card">
               <span class="label">Cuota base</span>
@@ -180,9 +185,9 @@
               </td>
               @if (canShowPaymentActions) {
                 <td class="payment-actions">
-                  @if (canRegisterAndUploadPayment) {
+                  @if (canRegisterPayment) {
                     <button pButton icon="pi pi-dollar" [rounded]="true" [text]="true"
-                      (click)="openPaymentDialog(payment)" pTooltip="Registrar pago y comprobante" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"
+                      (click)="openPaymentDialog(payment)" pTooltip="Registrar pago" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"
                       [disabled]="payment.status === 'PAID'"></button>
                   }
                   <button *appCan="periodDetailPermissions.downloadPdf" pButton icon="pi pi-file-pdf" [rounded]="true" [text]="true" severity="secondary"
@@ -590,24 +595,28 @@
             <input pInputText formControlName="notes" class="w-full" />
           </div>
           <div class="field payment-proof-field">
-            <label>Comprobante *</label>
-            @if (selectedFile) {
-              <div class="payment-proof-selected">
-                <i class="pi pi-paperclip"></i>
-                <span>{{ selectedFile.name }}</span>
-                <button pButton icon="pi pi-times" [rounded]="true" [text]="true" severity="danger" type="button" (click)="clearFile()"></button>
-              </div>
+            <label>Comprobante <small class="text-color-secondary">(opcional)</small></label>
+            @if (canUploadPaymentProof) {
+              @if (selectedFile) {
+                <div class="payment-proof-selected">
+                  <i class="pi pi-paperclip"></i>
+                  <span>{{ selectedFile.name }}</span>
+                  <button pButton icon="pi pi-times" [rounded]="true" [text]="true" severity="danger" type="button" (click)="clearFile()"></button>
+                </div>
+              } @else {
+                <label class="payment-proof-picker">
+                  <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" hidden (change)="onFileSelect($event)" />
+                  <i class="pi pi-upload"></i> Adjuntar comprobante
+                </label>
+              }
             } @else {
-              <label class="payment-proof-picker">
-                <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" hidden (change)="onFileSelect($event)" />
-                <i class="pi pi-upload"></i> Adjuntar comprobante
-              </label>
+              <small class="text-color-secondary">Tu perfil puede registrar el pago, pero no adjuntar archivos.</small>
             }
           </div>
           <div class="dialog-footer">
             <button pButton type="button" label="Cancelar" class="p-button-outlined" (click)="showPaymentDialog = false"></button>
-            @if (canRegisterAndUploadPayment) {
-              <button pButton type="submit" label="Registrar y subir" [loading]="saving || uploadingProof" [disabled]="paymentForm.invalid || !selectedFile || !paymentAmountAllowed"></button>
+            @if (canRegisterPayment) {
+              <button pButton type="submit" [label]="selectedFile ? 'Registrar y subir' : 'Registrar pago'" [loading]="saving || uploadingProof" [disabled]="paymentForm.invalid || !paymentAmountAllowed"></button>
             }
           </div>
         </form>
@@ -616,6 +625,7 @@
 
     <!-- Vista previa del comprobante sin salir de la pantalla -->
     <p-dialog [(visible)]="showProofPreview" header="Comprobante de pago" [modal]="true"
+      [appendTo]="'body'" [baseZIndex]="10000" [blockScroll]="true"
       (onHide)="clearProofPreview()"
       [style]="{ width: '900px', maxWidth: '96vw' }" [draggable]="false">
       @if (proofPreviewUrl) {
@@ -1033,9 +1043,9 @@
           @if (selectedPayment.proofUrl) {
             <div class="current-proof">
               <p class="text-sm text-color-secondary">Comprobante actual:</p>
-              <a [href]="selectedPayment.proofUrl" target="_blank" class="proof-link">
-                <i class="pi pi-external-link mr-1"></i>Ver comprobante actual
-              </a>
+              <button pButton type="button" icon="pi pi-paperclip" label="Ver comprobante actual"
+                [text]="true" size="small" class="proof-link"
+                (click)="openProofPreview(selectedPayment)"></button>
             </div>
           }
         </div>

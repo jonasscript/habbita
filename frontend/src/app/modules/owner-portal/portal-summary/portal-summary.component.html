@@ -1,0 +1,69 @@
+@if (dashboard$ | async; as dashboard) {
+  <section class="status-band" [ngClass]="statusClass(dashboard)">
+    <div>
+      <span>Estado de alícuota</span>
+      <strong>{{ dashboard.trafficLight.label }}</strong>
+    </div>
+    <div class="period-pill">{{ monthLabel(dashboard) }}</div>
+  </section>
+
+  <section class="grid">
+    <article class="summary">
+      <span>Alícuota pendiente</span>
+      <strong>${{ (dashboard.currentPayment?.pendingAmount || 0) | number:'1.2-2' }}</strong>
+    </article>
+    <article class="summary mora">
+      <span>Mora</span>
+      <strong>${{ (dashboard.owner.moraAmount || 0) | number:'1.2-2' }}</strong>
+    </article>
+    <article class="summary">
+      <span>Total sugerido</span>
+      <strong>${{ totalToPay(dashboard) | number:'1.2-2' }}</strong>
+    </article>
+  </section>
+
+  <section class="content-grid">
+    <article class="panel action-panel">
+      <div>
+        <span class="eyebrow">Siguiente acción</span>
+        <h2>{{ totalToPay(dashboard) > 0 ? 'Cargar comprobante' : 'Sin pagos pendientes' }}</h2>
+        <p>
+          {{ totalToPay(dashboard) > 0
+            ? 'Puedes subir tu comprobante del período actual y se aplicará primero a la mora pendiente.'
+            : 'Tu estado actual no registra valores pendientes para el período vigente.' }}
+        </p>
+      </div>
+      <button pButton icon="pi pi-cloud-upload" label="Ir a pagos" routerLink="../pagos"></button>
+    </article>
+
+    <article class="panel">
+      <h2>Propiedad activa</h2>
+      <dl>
+        <dt>{{ dashboard.owner.unitLabel || 'Unidad' }}</dt><dd>{{ dashboard.owner.unitNumber }}</dd>
+        <dt>Propietario</dt><dd>{{ dashboard.owner.fullName }}</dd>
+        <dt>Correo</dt><dd>{{ dashboard.owner.email }}</dd>
+        <dt>Participación</dt><dd>{{ dashboard.owner.participationPct || 0 }}%</dd>
+      </dl>
+    </article>
+  </section>
+
+  <section class="panel">
+    <div class="panel-header">
+      <h2>Últimos movimientos</h2>
+      <a routerLink="../historial">Ver historial</a>
+    </div>
+    <div class="mini-list">
+      @for (payment of dashboard.payments.slice(0, 4); track payment.id) {
+        <div class="mini-row">
+          <div>
+            <strong>{{ MONTHS[payment.month] || payment.month }} {{ payment.year }}</strong>
+            <span>Pendiente ${{ payment.pendingAmount | number:'1.2-2' }}</span>
+          </div>
+          <p-tag [value]="statusLabel(payment.status)" [severity]="statusSeverity(payment.status)" />
+        </div>
+      } @empty {
+        <div class="empty-inline">Aún no hay movimientos registrados.</div>
+      }
+    </div>
+  </section>
+}

@@ -1,0 +1,24 @@
+@if (dashboard$ | async; as dashboard) {
+  <section class="content-grid">
+    <article class="panel">
+      <div class="panel-header">
+        <div>
+          <span class="eyebrow">Comprobante</span>
+          <h2>{{ monthLabel(dashboard) }}</h2>
+        </div>
+        <strong class="amount-due">${{ totalToPay(dashboard) | number:'1.2-2' }}</strong>
+      </div>
+
+      <app-portal-upload-proof [dashboard]="dashboard" />
+    </article>
+
+    <article class="panel">
+      <h2>Aplicación del pago</h2>
+      <div class="payment-breakdown">
+        <div><span>Mora actual</span><strong>${{ (dashboard.owner.moraAmount || 0) | number:'1.2-2' }}</strong></div>
+        <div><span>Período actual</span><strong>${{ (dashboard.currentPayment?.pendingAmount || 0) | number:'1.2-2' }}</strong></div>
+        <div><span>Total sugerido</span><strong>${{ totalToPay(dashboard) | number:'1.2-2' }}</strong></div>
+      </div>
+    </article>
+  </section>
+}

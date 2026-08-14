@@ -7,14 +7,28 @@ export const routes: Routes = [
     loadChildren: () => import('./modules/auth/auth.routes').then(m => m.AUTH_ROUTES),
   },
   {
+    path: 'portal',
+    loadChildren: () => import('./modules/owner-portal/owner-portal.module').then(m => m.OwnerPortalModule),
+  },
+  {
     path: '',
     canActivate: [authGuard],
     loadComponent: () => import('./layout/app-layout.component').then(m => m.AppLayoutComponent),
     children: [
-      { path: '', redirectTo: 'dashboard', pathMatch: 'full' },
+      {
+        path: '',
+        pathMatch: 'full',
+        loadComponent: () => import('./core/components/default-redirect.component').then(m => m.DefaultRedirectComponent),
+      },
       {
         path: 'dashboard',
+        canActivate: [permissionGuard('dashboard.view')],
         loadComponent: () => import('./modules/dashboard/dashboard.component').then(m => m.DashboardComponent),
+      },
+      {
+        path: 'cliente',
+        canActivate: [permissionGuard('owner_portal.view')],
+        loadChildren: () => import('./modules/owner-portal/owner-portal.routes').then(m => m.OWNER_PORTAL_CHILD_ROUTES),
       },
       {
         path: 'employees',

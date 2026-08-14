@@ -7,6 +7,7 @@ import {
   CondoConfig, CondoExpenseItem, CondoExpenseItemsResponse,
   CondoExpensePeriod, CondoFundEntry, CondoFundSummary, CondoOwner, CondoOwnerPaymentHistoryReport, CondoPeriodExpenseItem,
   CondoPeriodFixedFee, MovementImportResult, OcrScanResult, PaymentExtra, ProvisionCatalogItem,
+  OwnerPaymentRequest,
 } from '../models/models';
 
 export interface AliquotEmailJobStatus {
@@ -114,6 +115,8 @@ export class CondominiumService extends ApiService {
   createPeriod(data: {
     month: number;
     year: number;
+    periodType?: 'REGULAR' | 'EXTRAORDINARY';
+    periodConcept?: string;
     items?: { expenseItemId?: string | null; name?: string; category?: string; expenseType?: string; amount: number }[];
     variableExpenses?: number;
     variableNotes?: string;
@@ -151,12 +154,37 @@ export class CondominiumService extends ApiService {
   }
   getPayment(id: string): Observable<AliquotPayment> { return this.get(`/condominium/payments/${id}`); }
 
-  registerPayment(id: string, data: { amountPaid: number; paymentDate: string; paymentMonth: string; notes?: string }): Observable<AliquotPayment> {
+  registerPayment(id: string, data: { amountPaid: number; paymentDate: string; paymentMonth: string; notes?: string; file?: File | null }): Observable<AliquotPayment> {
+    if (data.file) {
+      const formData = new FormData();
+      formData.append('file', data.file);
+      formData.append('paidAmount', String(data.amountPaid));
+      formData.append('paymentDate', data.paymentDate);
+      if (data.notes) formData.append('notes', data.notes);
+      return this.postFormData(`/condominium/payments/${id}/register`, formData);
+    }
+
     return this.post(`/condominium/payments/${id}/register`, {
       paidAmount: data.amountPaid,
       paymentDate: data.paymentDate,
       notes: data.notes,
     });
+  }
+
+  getPaymentRequests(filters?: {
+    status?: 'PENDING' | 'APPROVED' | 'REJECTED';
+    ownerId?: string;
+    paymentId?: string;
+    periodId?: string;
+  }): Observable<OwnerPaymentRequest[]> {
+    return this.get('/condominium/payment-requests', filters);
+  }
+
+  reviewPaymentRequest(id: string, data: {
+    status: 'APPROVED' | 'REJECTED';
+    reviewNotes?: string;
+  }): Observable<any> {
+    return this.patch(`/condominium/payment-requests/${id}/review`, data);
   }
 
   uploadProof(paymentId: string, file: File, moraPaymentRecordIds?: string[], paymentRecordId?: string): Observable<AliquotPayment> {

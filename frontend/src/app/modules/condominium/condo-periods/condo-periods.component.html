@@ -23,7 +23,14 @@
     </ng-template>
     <ng-template pTemplate="body" let-p>
       <tr>
-        <td><strong>{{ monthName(p.month) }} {{ p.year }}</strong></td>
+        <td>
+          <div class="period-cell">
+            <strong>{{ monthName(p.month) }} {{ p.year }}</strong>
+            @if (isExtraordinary(p)) {
+              <p-tag [value]="periodConcept(p) || 'Extraordinaria'" severity="warning" />
+            }
+          </div>
+        </td>
         <td>
           @if (p.billing_mode === 'FIXED_FEE') {
             <span class="text-color-secondary">Cuota fija</span>
@@ -92,11 +99,32 @@
 
     <p-divider />
 
+    <div class="expense-section">
+      <div class="section-header">
+        <div>
+          <h4 class="section-title">Tipo de alícuota</h4>
+        </div>
+        @if (editingPeriod && isDialogExtraordinary) {
+          <p-tag value="Extraordinaria" severity="warning" />
+        }
+      </div>
+      <p-selectButton
+        [(ngModel)]="selectedPeriodType"
+        [options]="periodTypeOptions"
+        optionLabel="label"
+        optionValue="value"
+        [disabled]="!!editingPeriod || loadingItems"
+        (ngModelChange)="onPeriodTypeChanged()"
+      />
+    </div>
+
+    <p-divider />
+
     @if (isDialogFixedBilling) {
       <div class="expense-section">
         <div class="section-header">
           <div>
-            <h4 class="section-title">Cuota fija mensual</h4>
+            <h4 class="section-title">{{ isDialogExtraordinary ? 'Alícuota extraordinaria' : 'Cuota fija mensual' }}</h4>
             <p class="section-sub">La cuota base se aplica a todas las propiedades sin excepción configurada.</p>
           </div>
         </div>
@@ -117,9 +145,9 @@
                   @if (row.source === 'OWNER_OVERRIDE') {
                     <p-tag value="Excepción propietario" severity="warning" />
                   } @else if (row.source === 'PERIOD_OVERRIDE') {
-                    <p-tag value="Ajuste del mes" severity="info" />
+                    <p-tag [value]="isDialogExtraordinary ? 'Ajuste extraordinario' : 'Ajuste del mes'" severity="info" />
                   } @else {
-                    <p-tag value="Base" severity="secondary" />
+                    <p-tag [value]="isDialogExtraordinary ? 'Base extraordinaria' : 'Base'" severity="secondary" />
                   }
                 </div>
               </div>

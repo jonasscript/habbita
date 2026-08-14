@@ -1,0 +1,29 @@
+@if (dashboard?.currentPayment) {
+  <div class="upload-box" (click)="fileInput.click()">
+    <i class="pi pi-cloud-upload"></i>
+    <strong>{{ selectedFile?.name || 'Seleccionar imagen o PDF' }}</strong>
+    <span>Formatos aceptados: JPG, PNG, WEBP o PDF.</span>
+    <input #fileInput type="file" accept="image/jpeg,image/png,image/webp,application/pdf" hidden (change)="selectFile($event)" />
+  </div>
+
+  <div class="form-row">
+    <label>
+      <span>Monto pagado</span>
+      <input
+        pInputText
+        type="number"
+        inputmode="decimal"
+        min="0"
+        step="0.01"
+        [(ngModel)]="amount"
+        placeholder="Monto pagado"
+      />
+    </label>
+    <label><span>Fecha</span><input pInputText type="date" [(ngModel)]="paymentDate" /></label>
+  </div>
+
+  <label class="notes"><span>Nota</span><input pInputText [(ngModel)]="notes" placeholder="Referencia, banco o comentario" /></label>
+  <button pButton icon="pi pi-upload" label="Enviar solicitud" [loading]="uploading" [disabled]="!selectedFile || amountValue <= 0" (click)="uploadProof()"></button>
+} @else {
+  <div class="empty-inline">No existe una alícuota vigente para cargar comprobantes.</div>
+}

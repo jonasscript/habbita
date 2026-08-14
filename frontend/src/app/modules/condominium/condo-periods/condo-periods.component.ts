@@ -20,7 +20,7 @@ import { MessageService, ConfirmationService } from 'primeng/api';
 import { ConfirmDialogModule } from 'primeng/confirmdialog';
 import { AuthService } from '../../../core/services/auth.service';
 import { CondominiumService } from '../../../shared/models/condominium.service';
-import { AliquotPayment, CondoBillingMode, CondoConfig, CondoExpensePeriod, CondoFixedFeeSource, CondoOwner, ExpenseCategory, ExpenseType, OcrOwnerMatch, OcrScanResult, ProvisionCatalogItem } from '../../../shared/models/models';
+import { AliquotPayment, CondoBillingMode, CondoConfig, CondoExpensePeriod, CondoFixedFeeSource, CondoOwner, CondoPeriodType, ExpenseCategory, ExpenseType, OcrOwnerMatch, OcrScanResult, ProvisionCatalogItem } from '../../../shared/models/models';
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
 import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
@@ -125,12 +125,14 @@ export class CondoPeriodsComponent implements OnInit {
   // ── Dialog state ──────────────────────────────────────────
   selectedMonth = new Date().getMonth() + 1;
   selectedYear  = new Date().getFullYear();
+  selectedPeriodType: CondoPeriodType = 'REGULAR';
   lineItems: PeriodLineItem[]  = [];
   adHocItems: PeriodLineItem[] = [];
   loadingItems = false;
   periodNotes  = '';
   defaultFixedFee = 0;
   fixedFeeRows: FixedFeeDraftRow[] = [];
+  dialogOwners: CondoOwner[] = [];
 
   // Provision selection (from catalog, toggled per-period)
   provisionCatalog: ProvisionCatalogItem[] = [];
@@ -192,6 +194,10 @@ export class CondoPeriodsComponent implements OnInit {
     { label: 'Fijo',     value: 'FIXED'    as ExpenseType },
     { label: 'Variable', value: 'VARIABLE' as ExpenseType },
   ];
+  periodTypeOptions = [
+    { label: 'Mensual', value: 'REGULAR' as CondoPeriodType },
+    { label: 'Extraordinaria', value: 'EXTRAORDINARY' as CondoPeriodType },
+  ];
 
   get billingMode(): CondoBillingMode {
     return this.config?.billing_mode || 'EXPENSE_PERCENTAGE';
@@ -204,7 +210,11 @@ export class CondoPeriodsComponent implements OnInit {
   get isDialogFixedBilling(): boolean {
     return this.editingPeriod
       ? this.editingPeriod.billing_mode === 'FIXED_FEE'
-      : this.isFixedBilling;
+      : this.isFixedBilling || this.selectedPeriodType === 'EXTRAORDINARY';
+  }
+
+  get isDialogExtraordinary(): boolean {
+    return this.selectedPeriodType === 'EXTRAORDINARY';
   }
 
   get fixedFeeTotal(): number {
@@ -258,11 +268,13 @@ export class CondoPeriodsComponent implements OnInit {
     this.editingPeriod = null;
     this.selectedMonth = new Date().getMonth() + 1;
     this.selectedYear  = new Date().getFullYear();
+    this.selectedPeriodType = 'REGULAR';
     this.adHocItems    = [];
     this.lineItems     = [];
     this.periodNotes   = '';
     this.defaultFixedFee = Number(this.config?.default_fixed_fee || 0);
     this.fixedFeeRows = [];
+    this.dialogOwners = [];
     this.loadingItems  = true;
     this.showDialog    = true;
 
@@ -274,12 +286,15 @@ export class CondoPeriodsComponent implements OnInit {
     }).subscribe({
       next: ({ items, config, catalog, owners }) => {
         this.config = config;
-        this.defaultFixedFee = Number(config.default_fixed_fee || 0);
-        if (config.billing_mode === 'FIXED_FEE') {
+        this.dialogOwners = owners.owners;
+        this.defaultFixedFee = this.selectedPeriodType === 'EXTRAORDINARY'
+          ? 0
+          : Number(config.default_fixed_fee || 0);
+        if (this.isDialogFixedBilling) {
           this.provisionCatalog = [];
           this.provisionItems = [];
           this.lineItems = [];
-          this.fixedFeeRows = this.fixedRowsFromOwners(owners.owners, this.defaultFixedFee);
+          this.fixedFeeRows = this.fixedRowsFromOwners(owners.owners, this.defaultFixedFee, !this.isDialogExtraordinary);
           this.loadingItems = false;
           return;
         }
@@ -318,6 +333,7 @@ export class CondoPeriodsComponent implements OnInit {
     this.editingPeriod = period;
     this.selectedMonth = period.month;
     this.selectedYear  = period.year;
+    this.selectedPeriodType = this.periodType(period);
     this.adHocItems    = [];
     this.lineItems     = [];
     this.periodNotes   = period.notes || '';
@@ -338,6 +354,7 @@ export class CondoPeriodsComponent implements OnInit {
           this.selectedMonth = fullPeriod.month;
           this.selectedYear = fullPeriod.year;
           this.periodNotes = fullPeriod.notes || '';
+          this.selectedPeriodType = this.periodType(fullPeriod);
           this.defaultFixedFee = Number(fullPeriod.default_fixed_fee || 0);
           this.lineItems = [];
           this.adHocItems = [];
@@ -373,6 +390,7 @@ export class CondoPeriodsComponent implements OnInit {
         this.editingPeriod = fullPeriod;
         this.selectedMonth = fullPeriod.month;
         this.selectedYear  = fullPeriod.year;
+        this.selectedPeriodType = this.periodType(fullPeriod);
         this.periodNotes   = fullPeriod.notes || '';
 
         const periodItemByCatalogId = new Map(
@@ -472,6 +490,7 @@ export class CondoPeriodsComponent implements OnInit {
       return {
         month: this.selectedMonth,
         year: this.selectedYear,
+        periodType: this.selectedPeriodType,
         defaultFixedFee: Number(this.defaultFixedFee || 0),
         notes: this.periodNotes || undefined,
       };
@@ -497,6 +516,7 @@ export class CondoPeriodsComponent implements OnInit {
     return {
       month: this.selectedMonth,
       year: this.selectedYear,
+      periodType: this.selectedPeriodType,
       items,
       notes:            this.periodNotes || undefined,
       provisionIds:     selectedProvisions.map(p => p.id),
@@ -528,11 +548,11 @@ export class CondoPeriodsComponent implements OnInit {
 
   async create() {
     if (!this.can(this.periodPermissions.create)) return;
-    if ((this.isFixedBilling && this.defaultFixedFee <= 0) || (!this.isFixedBilling && this.grandTotal === 0)) return;
+    if ((this.isDialogFixedBilling && this.defaultFixedFee <= 0) || (!this.isDialogFixedBilling && this.grandTotal === 0)) return;
     this.saving = true;
     try {
       const period = await firstValueFrom(this.svc.createPeriod(this.periodPayload()));
-      if (this.isFixedBilling && this.fixedFeeRows.some(row => row.source === 'PERIOD_OVERRIDE')) {
+      if (this.isDialogFixedBilling && this.fixedFeeRows.some(row => row.source === 'PERIOD_OVERRIDE')) {
         await firstValueFrom(this.svc.updatePeriodFixedFees(period.id, this.fixedFeePayload()));
       }
         this.msg.add({ severity: 'success', summary: 'Período creado' });
@@ -566,7 +586,7 @@ export class CondoPeriodsComponent implements OnInit {
     }
   }
 
-  fixedRowsFromOwners(owners: CondoOwner[], defaultFixedFee: number): FixedFeeDraftRow[] {
+  fixedRowsFromOwners(owners: CondoOwner[], defaultFixedFee: number, useOwnerOverrides = true): FixedFeeDraftRow[] {
     return owners
       .filter(owner => owner.isActive)
       .sort((first, second) => String(first.apartmentNumber || '').localeCompare(String(second.apartmentNumber || ''), 'es', { numeric: true, sensitivity: 'base' }))
@@ -574,10 +594,20 @@ export class CondoPeriodsComponent implements OnInit {
         ownerId: owner.id,
         apartmentNumber: owner.apartmentNumber,
         fullName: owner.fullName,
-        amount: owner.fixedFeeOverride ?? defaultFixedFee,
-        source: owner.fixedFeeOverride !== null && owner.fixedFeeOverride !== undefined ? 'OWNER_OVERRIDE' : 'DEFAULT',
-        notes: owner.fixedFeeNotes || null,
+        amount: useOwnerOverrides ? (owner.fixedFeeOverride ?? defaultFixedFee) : defaultFixedFee,
+        source: useOwnerOverrides && owner.fixedFeeOverride !== null && owner.fixedFeeOverride !== undefined ? 'OWNER_OVERRIDE' : 'DEFAULT',
+        notes: useOwnerOverrides ? (owner.fixedFeeNotes || null) : null,
       }));
+  }
+
+  onPeriodTypeChanged() {
+    if (this.editingPeriod || this.loadingItems) return;
+    this.defaultFixedFee = this.isDialogExtraordinary ? 0 : Number(this.config?.default_fixed_fee || 0);
+    if (this.isDialogFixedBilling) {
+      this.fixedFeeRows = this.fixedRowsFromOwners(this.dialogOwners, this.defaultFixedFee, !this.isDialogExtraordinary);
+    } else {
+      this.fixedFeeRows = [];
+    }
   }
 
   onDefaultFixedFeeChanged() {
@@ -594,6 +624,18 @@ export class CondoPeriodsComponent implements OnInit {
 
   // ── Helpers ───────────────────────────────────────────────
   monthName(m: number) { return MONTHS[m - 1]; }
+
+  periodType(period: CondoExpensePeriod): CondoPeriodType {
+    return period.period_type || period.periodType || 'REGULAR';
+  }
+
+  isExtraordinary(period: CondoExpensePeriod): boolean {
+    return this.periodType(period) === 'EXTRAORDINARY';
+  }
+
+  periodConcept(period: CondoExpensePeriod): string {
+    return period.period_concept || period.periodConcept || '';
+  }
 
   severity(s: string): TagSeverity {
     return s === 'CLOSED' ? 'danger' : s === 'APPROVED' ? 'success' : 'info';

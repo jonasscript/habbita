@@ -114,6 +114,7 @@ export interface Announcement {
 // ── Condominium ──────────────────────────────────────────────
 export type CondoBillingMode = 'EXPENSE_PERCENTAGE' | 'FIXED_FEE';
 export type CondoFixedFeeSource = 'DEFAULT' | 'OWNER_OVERRIDE' | 'PERIOD_OVERRIDE';
+export type CondoPeriodType = 'REGULAR' | 'EXTRAORDINARY';
 
 export interface CondoConfig {
   id: string;
@@ -142,7 +143,7 @@ export interface CondoConfig {
 export interface CondoOwner {
   id: string; fullName: string; apartmentNumber: string; email: string; phone?: string;
   participationPct: number; fixedFeeOverride?: number | null; fixedFeeNotes?: string | null;
-  moraAmount: number; isActive: boolean; createdAt: string;
+  moraAmount: number; userId?: string | null; portalEmail?: string | null; portalEnabled?: boolean; isActive: boolean; createdAt: string;
   overduePeriods?: number;
   debtPeriods?: CondoMoraPeriod[];
   moraPayments?: MoraPaymentRecord[];
@@ -224,6 +225,10 @@ export interface CondoOwnerPaymentHistoryReport {
 }
 export interface CondoExpensePeriod {
   id: string; month: number; year: number;
+  period_type?: CondoPeriodType;
+  periodType?: CondoPeriodType;
+  period_concept?: string;
+  periodConcept?: string;
   fixed_maintenance: number; fixed_security: number; fixed_cleaning: number; fixed_other: number;
   variable_expenses: number; variable_notes?: string;
   total_expenses: number;
@@ -274,6 +279,30 @@ export interface AliquotPaymentRecord {
   notes?: string;
   sourceType: 'MANUAL' | 'OCR' | 'PROOF';
   createdAt: string;
+}
+
+export interface OwnerPaymentRequest {
+  id: string;
+  paymentId: string;
+  ownerId: string;
+  periodId: string;
+  periodType?: CondoPeriodType;
+  amount: number;
+  amountForPeriod: number;
+  amountForMora: number;
+  paymentDate: string;
+  proofUrl: string;
+  notes?: string | null;
+  status: RequestStatus;
+  reviewNotes?: string | null;
+  reviewedAt?: string | null;
+  createdAt: string;
+  ownerName?: string;
+  unitNumber?: string;
+  currentMoraAmount?: number;
+  month?: number;
+  year?: number;
+  reviewedByEmail?: string | null;
 }
 
 export interface AliquotPayment {

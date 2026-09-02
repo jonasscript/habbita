@@ -9,6 +9,7 @@ import { ButtonModule } from 'primeng/button';
 import { DialogModule } from 'primeng/dialog';
 import { InputNumberModule } from 'primeng/inputnumber';
 import { InputTextModule } from 'primeng/inputtext';
+import { SidebarModule } from 'primeng/sidebar';
 import { ToastModule } from 'primeng/toast';
 import { MessageService } from 'primeng/api';
 import { forkJoin, of } from 'rxjs';
@@ -19,12 +20,14 @@ import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo
 import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 const MONTHS = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+type MoraSortMode = 'UNIT_ASC' | 'MORA_DESC' | 'MORA_ASC' | 'OWNER_ASC';
+type MoraDebtPeriod = NonNullable<CondoOwner['debtPeriods']>[number];
 
 @Component({
   selector: 'app-condo-morosidad',
   standalone: true,
   imports: [CommonModule, FormsModule, TableModule, TagModule, CardModule, ButtonModule,
-    DialogModule, InputNumberModule, InputTextModule, ToastModule, HasPermissionDirective],
+    DialogModule, InputNumberModule, InputTextModule, SidebarModule, ToastModule, HasPermissionDirective],
   providers: [MessageService],
   templateUrl: './condo-morosidad.component.html',
   styleUrl: './condo-morosidad.component.css',
@@ -36,6 +39,7 @@ export class CondoMorosidadComponent implements OnInit {
   owners: CondoOwner[] = [];
   config: CondoConfig | null = null;
   loading = false;
+  showFilters = false;
   showDebtPeriods = false;
   showMoraPayment = false;
   showProofPreview = false;
@@ -47,10 +51,52 @@ export class CondoMorosidadComponent implements OnInit {
   savingMoraPayment = false;
   proofPreviewUrl = '';
   proofPreviewResource: SafeResourceUrl | null = null;
+  ownerFilter = '';
+  dateFrom = '';
+  dateTo = '';
+  minMora: number | null = null;
+  maxMora: number | null = null;
+  onlyWithDebtPeriods = false;
+  onlyWithMoraPayments = false;
+  sortMode: MoraSortMode = 'MORA_DESC';
 
-  get totalMora() { return this.owners.reduce((s, o) => s + Number(o.moraAmount), 0); }
+  get filteredOwners(): CondoOwner[] {
+    const ownerSearch = this.normalizeText(this.ownerFilter);
+    const from = this.dateFrom ? new Date(`${this.dateFrom}T00:00:00`) : null;
+    const to = this.dateTo ? new Date(`${this.dateTo}T23:59:59`) : null;
+    const filtered = this.owners.filter(owner => {
+      const ownerText = this.normalizeText(`${owner.fullName} ${owner.apartmentNumber} ${owner.email || ''}`);
+      const moraAmount = Number(owner.moraAmount || 0);
+      if (ownerSearch && !ownerText.includes(ownerSearch)) return false;
+      if (this.minMora !== null && moraAmount < this.minMora) return false;
+      if (this.maxMora !== null && moraAmount > this.maxMora) return false;
+      if (this.onlyWithDebtPeriods && !(owner.debtPeriods?.length || 0)) return false;
+      if (this.onlyWithMoraPayments && !(owner.moraPayments?.length || 0)) return false;
+      if ((from || to) && !this.ownerHasDateInRange(owner, from, to)) return false;
+      return true;
+    });
+    return [...filtered].sort((first, second) => this.compareOwners(first, second));
+  }
+
+  get totalMora() { return this.filteredOwners.reduce((s, o) => s + Number(o.moraAmount), 0); }
+  get activeFilterCount(): number {
+    return [
+      this.ownerFilter.trim(),
+      this.dateFrom,
+      this.dateTo,
+      this.minMora !== null,
+      this.maxMora !== null,
+      this.onlyWithDebtPeriods,
+      this.onlyWithMoraPayments,
+      this.sortMode !== 'MORA_DESC',
+    ].filter(Boolean).length;
+  }
   get unitLabelShort() { return terminologyFromConfig(this.config).unitLabelShort; }
   unitDisplay(value?: string | number | null, short = true) { return unitDisplay(value, this.config, short); }
+  participationLabel(value?: number | null): string {
+    const participation = Number(value || 0);
+    return participation > 0 ? `${participation}%` : 'NA';
+  }
 
   ngOnInit() {
     this.load();
@@ -139,4 +185,300 @@ export class CondoMorosidadComponent implements OnInit {
   }
 
   monthName(month: number) { return MONTHS[month - 1] || ''; }
+
+  resetFilters() {
+    this.ownerFilter = '';
+    this.dateFrom = '';
+    this.dateTo = '';
+    this.minMora = null;
+    this.maxMora = null;
+    this.onlyWithDebtPeriods = false;
+    this.onlyWithMoraPayments = false;
+    this.sortMode = 'MORA_DESC';
+  }
+
+  exportExcel() {
+    const rows = this.filteredOwners;
+    if (!rows.length) return;
+    const header = [this.unitLabelShort, 'Propietario', 'Email', 'Participación', 'Mora acumulada', 'Mora en períodos', 'Sin período', 'Períodos con deuda', 'Abonos a mora'];
+    const summaryRows = rows.map(owner => [
+      owner.apartmentNumber,
+      owner.fullName,
+      owner.email || '',
+      this.participationLabel(owner.participationPct),
+      Number(owner.moraAmount || 0).toFixed(2),
+      Number(owner.debtPeriodsTotal || 0).toFixed(2),
+      Number(owner.unassignedMoraAmount || 0).toFixed(2),
+      String(owner.overduePeriods || 0),
+      String(owner.moraPayments?.length || 0),
+    ]);
+    const debtHeader = [this.unitLabelShort, 'Propietario', 'Período', 'Alícuota', 'Extras', 'Pagado', 'Pendiente que generó mora', 'Fecha de cierre'];
+    const debtRows = this.filteredDebtPeriodRows(rows).map(({ owner, debt }) => [
+      owner.apartmentNumber,
+      owner.fullName,
+      `${this.monthName(debt.month)} ${debt.year}`,
+      Number(debt.aliquotAmount || 0).toFixed(2),
+      Number(debt.extrasTotal || 0).toFixed(2),
+      Number(debt.amountPaid || 0).toFixed(2),
+      Number(debt.pendingAmount || 0).toFixed(2),
+      this.formatDate(debt.closedAt),
+    ]);
+    const html = this.buildExcelHtml(
+      [header, ...summaryRows],
+      [debtHeader, ...debtRows],
+      'Reporte de Morosidad',
+    );
+    this.downloadBlob(html, `reporte-morosidad-${new Date().toISOString().slice(0, 10)}.xls`, 'application/vnd.ms-excel;charset=utf-8');
+  }
+
+  exportPdf() {
+    const rows = this.filteredOwners;
+    if (!rows.length) return;
+    const printedAt = new Date().toLocaleString('es-EC');
+    const debtRows = this.filteredDebtPeriodRows(rows);
+    const pdf = this.buildPdfDocument('Reporte de Morosidad', `Generado: ${printedAt} · Registros: ${rows.length}`, [
+      {
+        title: 'Resumen por propietario',
+        headers: [this.unitLabelShort, 'Propietario', 'Email', '% Part.', 'Mora', 'Períodos', 'Sin período', 'Deudas', 'Abonos'],
+        widths: [46, 128, 150, 52, 62, 62, 68, 48, 48],
+        rows: rows.map(owner => [
+          String(owner.apartmentNumber || ''),
+          owner.fullName || '',
+          owner.email || '',
+          this.participationLabel(owner.participationPct),
+          `$${Number(owner.moraAmount || 0).toFixed(2)}`,
+          `$${Number(owner.debtPeriodsTotal || 0).toFixed(2)}`,
+          `$${Number(owner.unassignedMoraAmount || 0).toFixed(2)}`,
+          String(owner.overduePeriods || 0),
+          String(owner.moraPayments?.length || 0),
+        ]),
+      },
+      {
+        title: 'Períodos que generaron mora',
+        headers: [this.unitLabelShort, 'Propietario', 'Período', 'Alícuota', 'Extras', 'Pagado', 'Pendiente', 'Cierre'],
+        widths: [48, 132, 78, 62, 55, 55, 78, 70],
+        rows: debtRows.length
+          ? debtRows.map(({ owner, debt }) => [
+            String(owner.apartmentNumber || ''),
+            owner.fullName || '',
+            `${this.monthName(debt.month)} ${debt.year}`,
+            `$${Number(debt.aliquotAmount || 0).toFixed(2)}`,
+            `$${Number(debt.extrasTotal || 0).toFixed(2)}`,
+            `$${Number(debt.amountPaid || 0).toFixed(2)}`,
+            `$${Number(debt.pendingAmount || 0).toFixed(2)}`,
+            this.formatDate(debt.closedAt),
+          ])
+          : [['Sin períodos generadores de mora para los registros filtrados.', '', '', '', '', '', '', '']],
+      },
+    ]);
+    this.downloadBlob(pdf, `reporte-morosidad-${new Date().toISOString().slice(0, 10)}.pdf`, 'application/pdf');
+  }
+
+  private filteredDebtPeriodRows(owners: CondoOwner[]): Array<{ owner: CondoOwner; debt: MoraDebtPeriod }> {
+    return owners.flatMap(owner =>
+      (owner.debtPeriods || []).map(debt => ({ owner, debt })),
+    );
+  }
+
+  private ownerHasDateInRange(owner: CondoOwner, from: Date | null, to: Date | null): boolean {
+    const dates = [
+      ...(owner.debtPeriods || []).map(period => period.closedAt),
+      ...(owner.moraPayments || []).map(payment => payment.paymentDate),
+    ].filter(Boolean) as string[];
+    if (!dates.length) return false;
+    return dates.some(value => {
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return false;
+      if (from && date < from) return false;
+      if (to && date > to) return false;
+      return true;
+    });
+  }
+
+  private compareOwners(first: CondoOwner, second: CondoOwner): number {
+    if (this.sortMode === 'MORA_DESC') return Number(second.moraAmount || 0) - Number(first.moraAmount || 0);
+    if (this.sortMode === 'MORA_ASC') return Number(first.moraAmount || 0) - Number(second.moraAmount || 0);
+    if (this.sortMode === 'OWNER_ASC') return first.fullName.localeCompare(second.fullName, 'es', { sensitivity: 'base' });
+    return first.apartmentNumber.localeCompare(second.apartmentNumber, 'es', { numeric: true, sensitivity: 'base' });
+  }
+
+  private normalizeText(value: string): string {
+    return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  }
+
+  private buildExcelHtml(summaryRows: string[][], debtRows: string[][], title: string): string {
+    const summaryBody = this.buildExcelTableRows(summaryRows);
+    const debtBody = debtRows.length > 1
+      ? this.buildExcelTableRows(debtRows)
+      : this.buildExcelTableRows([debtRows[0], ['Sin períodos generadores de mora para los registros filtrados.', '', '', '', '', '', '', '']]);
+    return `<html><head><meta charset="UTF-8"></head><body>
+      <h3>${this.escapeHtml(title)}</h3>
+      <h4>Resumen por propietario</h4>
+      <table border="1">${summaryBody}</table>
+      <h4>Períodos que generaron mora</h4>
+      <table border="1">${debtBody}</table>
+    </body></html>`;
+  }
+
+  private buildExcelTableRows(rows: string[][]): string {
+    return rows.map((row, index) => `<tr>${row.map(cell => {
+      const tag = index === 0 ? 'th' : 'td';
+      return `<${tag}>${this.escapeHtml(cell)}</${tag}>`;
+    }).join('')}</tr>`).join('');
+  }
+
+  private buildPdfDocument(
+    title: string,
+    subtitle: string,
+    sections: Array<{ title: string; headers: string[]; rows: string[][]; widths: number[] }>,
+  ): Uint8Array {
+    const pageWidth = 842;
+    const pageHeight = 595;
+    const margin = 32;
+    const pages: string[] = [];
+    let commands: string[] = [];
+    let y = pageHeight - margin;
+
+    const newPage = () => {
+      if (commands.length) pages.push(commands.join('\n'));
+      commands = [];
+      y = pageHeight - margin;
+    };
+    const ensureSpace = (height: number) => {
+      if (y - height < margin) newPage();
+    };
+    const addText = (text: string, x: number, size = 9) => {
+      commands.push(`BT /F1 ${size} Tf 1 0 0 1 ${x.toFixed(2)} ${y.toFixed(2)} Tm ${this.pdfText(text)} Tj ET`);
+    };
+    const addLine = () => {
+      commands.push(`${margin} ${y.toFixed(2)} m ${pageWidth - margin} ${y.toFixed(2)} l S`);
+    };
+
+    addText(title, margin, 18);
+    y -= 18;
+    addText(subtitle, margin, 9);
+    y -= 20;
+
+    for (const section of sections) {
+      ensureSpace(54);
+      addText(section.title, margin, 13);
+      y -= 14;
+      addLine();
+      y -= 14;
+      this.addPdfRow(commands, y, margin, section.headers, section.widths, true);
+      y -= 18;
+      addLine();
+      y -= 8;
+      for (const row of section.rows) {
+        const height = this.pdfRowHeight(row, section.widths);
+        ensureSpace(height + 8);
+        this.addPdfRow(commands, y, margin, row, section.widths, false);
+        y -= height;
+      }
+      y -= 14;
+    }
+
+    pages.push(commands.join('\n'));
+    return this.writePdf(pages, pageWidth, pageHeight);
+  }
+
+  private addPdfRow(commands: string[], y: number, xStart: number, row: string[], widths: number[], header: boolean) {
+    let x = xStart;
+    const fontSize = header ? 8.5 : 8;
+    row.forEach((cell, index) => {
+      const lines = this.wrapPdfCell(cell, widths[index]).slice(0, 3);
+      lines.forEach((line, lineIndex) => {
+        commands.push(`BT /F1 ${fontSize} Tf 1 0 0 1 ${x.toFixed(2)} ${(y - lineIndex * 10).toFixed(2)} Tm ${this.pdfText(line)} Tj ET`);
+      });
+      x += widths[index];
+    });
+  }
+
+  private pdfRowHeight(row: string[], widths: number[]): number {
+    const lineCount = Math.max(1, ...row.map((cell, index) => this.wrapPdfCell(cell, widths[index]).slice(0, 3).length));
+    return lineCount * 10 + 6;
+  }
+
+  private wrapPdfCell(value: string, width: number): string[] {
+    const maxChars = Math.max(6, Math.floor(width / 4.4));
+    const words = String(value || '—').split(/\s+/);
+    const lines: string[] = [];
+    let current = '';
+    for (const word of words) {
+      if (!current) {
+        current = word;
+      } else if (`${current} ${word}`.length <= maxChars) {
+        current += ` ${word}`;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    }
+    if (current) lines.push(current);
+    return lines.length ? lines : ['—'];
+  }
+
+  private pdfText(value: string): string {
+    const text = String(value || '—');
+    let hex = 'FEFF';
+    for (let index = 0; index < text.length; index++) {
+      hex += text.charCodeAt(index).toString(16).padStart(4, '0').toUpperCase();
+    }
+    return `<${hex}>`;
+  }
+
+  private writePdf(pageStreams: string[], pageWidth: number, pageHeight: number): Uint8Array {
+    const objects: string[] = [];
+    objects[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+    objects[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
+    const pageRefs: string[] = [];
+    let objectNumber = 4;
+    for (const stream of pageStreams) {
+      const pageObject = objectNumber++;
+      const contentObject = objectNumber++;
+      pageRefs.push(`${pageObject} 0 R`);
+      objects[pageObject] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentObject} 0 R >>`;
+      objects[contentObject] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+    }
+    objects[2] = `<< /Type /Pages /Kids [${pageRefs.join(' ')}] /Count ${pageRefs.length} >>`;
+
+    let pdf = '%PDF-1.4\n';
+    const offsets = [0];
+    for (let index = 1; index < objects.length; index++) {
+      offsets[index] = pdf.length;
+      pdf += `${index} 0 obj\n${objects[index]}\nendobj\n`;
+    }
+    const xrefOffset = pdf.length;
+    pdf += `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
+    for (let index = 1; index < objects.length; index++) {
+      pdf += `${String(offsets[index]).padStart(10, '0')} 00000 n \n`;
+    }
+    pdf += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
+    return new TextEncoder().encode(pdf);
+  }
+
+  private formatDate(value?: string | null): string {
+    if (!value) return '—';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString('es-EC');
+  }
+
+  private downloadBlob(content: BlobPart, filename: string, type: string) {
+    const blob = new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
 }

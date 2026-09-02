@@ -23,11 +23,10 @@ const seed = async () => {
 
     // ON CONFLICT: si ya existe el email, actualiza la contraseña y retorna el id
     const userRes = await client.query(
-      `INSERT INTO users (id, email, password, role, role_id)
-       VALUES ($1, 'admin@rrhh.com', $2, 'ADMIN', (SELECT id FROM roles WHERE code = 'ADMIN'))
+      `INSERT INTO users (id, email, password, role_id)
+       VALUES ($1, 'admin@rrhh.com', $2, (SELECT id FROM roles WHERE code = 'ADMIN'))
        ON CONFLICT (email) DO UPDATE SET
          password = EXCLUDED.password,
-         role = 'ADMIN',
          role_id = (SELECT id FROM roles WHERE code = 'ADMIN')
        RETURNING id`,
       [uuidv4(), hashed]

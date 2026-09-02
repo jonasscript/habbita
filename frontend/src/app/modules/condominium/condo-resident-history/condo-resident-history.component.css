@@ -1,0 +1,487 @@
+:host {
+  display: block;
+  height: calc(100vh - 104px);
+  min-height: 0;
+}
+
+.resident-history-page {
+  display: flex;
+  flex-direction: column;
+  gap: .65rem;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.page-header,
+.section-title,
+.page-actions,
+.section-actions {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+}
+
+.page-header {
+  justify-content: space-between;
+}
+
+.page-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.section-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: .45rem;
+}
+
+.page-header h1 {
+  margin: 0;
+  color: #1e293b;
+  font-size: 1.25rem;
+}
+
+.page-header p {
+  margin: .1rem 0 0;
+  color: #64748b;
+  font-size: .85rem;
+}
+
+.owner-lookup,
+.metric,
+.table-panel {
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  border-radius: 8px;
+}
+
+.owner-lookup {
+  display: grid;
+  grid-template-columns: minmax(260px, 420px) minmax(220px, 1fr) minmax(420px, 1.25fr);
+  gap: .55rem;
+  align-items: center;
+  padding: .55rem .65rem;
+}
+
+.owner-search-block {
+  display: flex;
+  flex-direction: column;
+  gap: .2rem;
+}
+
+.owner-select,
+.payments-search input,
+.account-filters input,
+.account-filters p-dropdown {
+  width: 100%;
+}
+
+.panel-label,
+.metric span,
+.section-title span {
+  color: #64748b;
+  font-size: .82rem;
+}
+
+.owner-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem .75rem;
+  align-items: center;
+  color: #475569;
+  font-size: .82rem;
+  min-width: 0;
+}
+
+.owner-inline strong {
+  flex-basis: 100%;
+  overflow: hidden;
+  color: #0f172a;
+  font-size: .95rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.owner-inline span,
+.movement-cell,
+.payment-proof-selected,
+.payment-proof-picker,
+.payment-note {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+}
+
+.lookup-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .4rem;
+}
+
+.metric {
+  padding: .45rem .55rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 48px;
+}
+
+.metric strong {
+  color: #0f172a;
+  font-size: 1.02rem;
+  margin-top: .12rem;
+}
+
+.metric.pending strong,
+.danger-text {
+  color: #dc2626;
+}
+
+.table-panel {
+  padding: .85rem;
+  min-width: 0;
+}
+
+.tables-tabs-panel {
+  flex: 1;
+  min-height: 280px;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.tab-table-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+}
+
+.table-scroll {
+  flex: 1;
+  max-height: calc(100vh - 280px);
+  min-height: 0;
+  box-sizing: border-box;
+  overflow: auto;
+  padding-bottom: 1.5rem;
+}
+
+.account-panel .table-scroll {
+  max-height: calc(100vh - 340px);
+}
+
+.section-title {
+  justify-content: space-between;
+  margin-bottom: .45rem;
+}
+
+.section-title h3 {
+  margin: 0;
+  color: #1e293b;
+  font-size: 1rem;
+}
+
+.payments-title {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.payments-search {
+  flex: 0 1 280px;
+}
+
+.account-filters {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.3fr) repeat(2, minmax(130px, .8fr)) repeat(2, minmax(120px, .8fr)) repeat(3, minmax(130px, .85fr));
+  gap: .4rem;
+  align-items: center;
+  padding: .45rem;
+  margin-bottom: .5rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.source-cell {
+  display: flex;
+  flex-direction: column;
+  gap: .2rem;
+  min-width: 150px;
+}
+
+.source-cell small,
+.movement-cell small {
+  color: #64748b;
+  font-size: .76rem;
+  line-height: 1.2;
+}
+
+.amount-strong {
+  color: #0f172a;
+  font-weight: 800;
+}
+
+.muted-dash {
+  color: #94a3b8;
+}
+
+.movement-cell {
+  min-width: 190px;
+}
+
+.movement-cell > div {
+  display: flex;
+  flex-direction: column;
+  gap: .12rem;
+}
+
+.movement-cell strong {
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.movement-icon {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.movement-icon.charge {
+  color: #334155;
+  background: #e2e8f0;
+}
+
+.movement-icon.payment {
+  color: #166534;
+  background: #dcfce7;
+}
+
+.empty-state {
+  min-height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .6rem;
+  color: #64748b;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+:host ::ng-deep .resident-history-tabs {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+:host ::ng-deep .resident-history-tabs .p-tabview-nav-container {
+  flex: 0 0 auto;
+}
+
+:host ::ng-deep .resident-history-tabs .p-tabview-panels {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: .65rem;
+  overflow: hidden;
+}
+
+:host ::ng-deep .resident-history-tabs .p-tabview-panel[hidden] {
+  display: none !important;
+}
+
+:host ::ng-deep .resident-history-tabs .p-tabview-panel:not([hidden]) {
+  flex: 1;
+  display: block;
+  min-height: 0;
+  overflow: hidden;
+}
+
+:host ::ng-deep .table-scroll .p-datatable-thead > tr > th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.empty-state.compact {
+  min-height: 90px;
+}
+
+.resident-payment-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: .85rem;
+}
+
+.payment-context,
+.mora-dialog-summary {
+  display: grid;
+  gap: .35rem;
+  padding: .75rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.payment-context strong {
+  color: #0f172a;
+}
+
+.payment-context span {
+  color: #64748b;
+  font-size: .9rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+}
+
+.field label {
+  color: #334155;
+  font-size: .84rem;
+  font-weight: 700;
+}
+
+.payment-proof-selected {
+  justify-content: space-between;
+  width: 100%;
+  padding: .55rem .7rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.payment-proof-selected span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.payment-proof-picker {
+  justify-content: center;
+  min-height: 42px;
+  color: #2563eb;
+  border: 1px dashed #93c5fd;
+  border-radius: 8px;
+  background: #eff6ff;
+  cursor: pointer;
+}
+
+.payment-note {
+  align-items: flex-start;
+  padding: .65rem .75rem;
+  color: #1e40af;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  background: #eff6ff;
+  font-size: .86rem;
+  line-height: 1.35;
+}
+
+.mora-dialog-summary {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: .8rem;
+}
+
+.mora-dialog-summary div {
+  display: flex;
+  flex-direction: column;
+  gap: .25rem;
+}
+
+.mora-dialog-summary span {
+  color: #64748b;
+  font-size: .8rem;
+}
+
+.mora-dialog-summary strong {
+  color: #0f172a;
+  font-size: 1.05rem;
+}
+
+.proof-dialog-body {
+  height: min(76vh, 760px);
+  min-height: 420px;
+  background: #0f172a;
+}
+
+.proof-dialog-body iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #ffffff;
+}
+
+@media (max-width: 1280px) {
+  .account-filters {
+    grid-template-columns: repeat(4, minmax(150px, 1fr));
+  }
+}
+
+@media (max-width: 1100px) {
+  .owner-lookup {
+    grid-template-columns: minmax(260px, 1fr);
+  }
+
+  .lookup-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  :host {
+    height: auto;
+    min-height: calc(100vh - 104px);
+  }
+
+  .resident-history-page {
+    height: auto;
+    overflow: visible;
+  }
+
+  .page-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .page-actions {
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .account-filters,
+  .mora-dialog-summary,
+  .lookup-metrics {
+    grid-template-columns: 1fr;
+  }
+
+  .tables-tabs-panel {
+    min-height: 520px;
+  }
+
+  .payments-search {
+    flex-basis: 100%;
+  }
+
+  .proof-dialog-body {
+    height: 72vh;
+    min-height: 360px;
+  }
+}

@@ -12,9 +12,32 @@
           <input pInputText formControlName="name" class="w-full" placeholder="Ej: Edificio Las Palmas" />
         </div>
         <div class="field">
+          <label>Razón social</label>
+          <input pInputText formControlName="legalName" class="w-full" placeholder="Ej: ASOCIACIÓN DE PROPIETARIOS..." />
+          <small class="hint">Se muestra debajo del nombre en certificados y comprobantes.</small>
+        </div>
+        <div class="field">
           <label>Email del administrador *</label>
           <input pInputText formControlName="adminEmail" type="email" class="w-full" />
           <small class="hint">Aparece como remitente en los correos de cobro.</small>
+        </div>
+        <div class="field logo-field">
+          <label>Logo institucional</label>
+          <div class="logo-config-row">
+            @if (logoPreviewUrl) {
+              <img class="logo-preview" [src]="logoPreviewUrl" alt="Logo configurado" />
+            } @else {
+              <div class="logo-placeholder">
+                <i class="pi pi-image"></i>
+              </div>
+            }
+            <label class="logo-upload-action" [class.is-disabled]="uploadingLogo">
+              <input type="file" accept="image/png,image/jpeg" [disabled]="uploadingLogo" (change)="onLogoSelected($event)" />
+              <i class="pi pi-upload"></i>
+              <span>{{ uploadingLogo ? 'Subiendo...' : 'Subir logo' }}</span>
+            </label>
+          </div>
+          <small class="hint">Usa PNG o JPG. Se verá en el encabezado y en los PDFs.</small>
         </div>
       </div>
     </p-card>

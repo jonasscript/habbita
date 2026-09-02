@@ -13,7 +13,7 @@ const cleanEnv = (value, fallback = '') => {
 
 const awsSesRegion = cleanEnv(process.env.AWS_SES_REGION || process.env.EMAIL_SES_REGION, 'us-east-2');
 const awsSesDomain = cleanEnv(process.env.AWS_SES_DOMAIN || process.env.EMAIL_SES_DOMAIN, 'nubbik.com');
-const awsSesFromLocalPart = cleanEnv(process.env.AWS_SES_FROM_LOCAL_PART, 'no-reply');
+const awsSesFromLocalPart = process.env.AWS_SES_FROM_LOCAL_PART;
 const awsSesFromAddress = `${awsSesFromLocalPart}@${awsSesDomain}`;
 
 const config = {

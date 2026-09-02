@@ -2,12 +2,12 @@ import { Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
 import { ApiService } from '../../core/services/api.service';
 import {
-  AliquotPayment, BalanceReport, CondoAdminExpense, CondoAdminExpenseListResponse, CondoAdminExpenseSummary,
+  AliquotPayment, AliquotPaymentTransactionsResponse, BalanceReport, CondoAdminExpense, CondoAdminExpenseListResponse, CondoAdminExpenseSummary,
   CondoAdminExpenseCategory, CondoAdminExpenseType, CondoAdminPaymentMethod,
   CondoConfig, CondoExpenseItem, CondoExpenseItemsResponse,
   CondoExpensePeriod, CondoFundEntry, CondoFundSummary, CondoOwner, CondoOwnerPaymentHistoryReport, CondoPeriodExpenseItem,
   CondoPeriodFixedFee, MovementImportResult, OcrScanResult, PaymentExtra, ProvisionCatalogItem,
-  OwnerPaymentRequest,
+  OwnerPaymentRequest, ResidentStatement,
 } from '../models/models';
 
 export interface AliquotEmailJobStatus {
@@ -23,12 +23,21 @@ export interface AliquotEmailJobStatus {
   finishedAt: string | null;
 }
 
+export interface AliquotEmailOptions {
+  includeBalance?: boolean;
+}
+
 @Injectable({ providedIn: 'root' })
 export class CondominiumService extends ApiService {
 
   // Config
   getConfig(): Observable<CondoConfig> { return this.get('/condominium/config'); }
   saveConfig(data: Partial<CondoConfig>): Observable<CondoConfig> { return this.put('/condominium/config', data); }
+  uploadConfigLogo(file: File): Observable<CondoConfig> {
+    const formData = new FormData();
+    formData.append('file', file);
+    return this.postFormData('/condominium/config/logo', formData);
+  }
 
   // Expense Items
   getExpenseItems(): Observable<CondoExpenseItemsResponse> { return this.get('/condominium/expense-items'); }
@@ -107,6 +116,23 @@ export class CondominiumService extends ApiService {
   }): Observable<CondoOwnerPaymentHistoryReport> {
     return this.get('/condominium/owners/payment-history', filters);
   }
+  getResidentStatement(ownerId: string, filters?: {
+    dateFrom?: string; dateTo?: string; movementType?: 'ALL' | 'CHARGE' | 'PAYMENT' | 'MORA';
+    sortBy?: 'date' | 'amount' | 'period' | 'type'; sortDir?: 'asc' | 'desc';
+  }): Observable<ResidentStatement> {
+    return this.get(`/condominium/owners/${ownerId}/statement`, filters);
+  }
+  getPaymentTransactions(filters?: {
+    ownerId?: string; dateFrom?: string; dateTo?: string;
+  }): Observable<AliquotPaymentTransactionsResponse> {
+    return this.get('/condominium/payment-transactions', filters);
+  }
+  downloadNoDebtCertificate(ownerId: string): Observable<Blob> {
+    return this.http.get(`${this.BASE}/condominium/owners/${ownerId}/no-debt-certificate.pdf`, { responseType: 'blob' });
+  }
+  downloadDebtCertificate(ownerId: string): Observable<Blob> {
+    return this.http.get(`${this.BASE}/condominium/owners/${ownerId}/debt-certificate.pdf`, { responseType: 'blob' });
+  }
 
   // Periods
   getPeriods(): Observable<CondoExpensePeriod[]> { return this.get('/condominium/periods'); }
@@ -134,18 +160,19 @@ export class CondominiumService extends ApiService {
     fees?: { ownerId: string; amount: number; notes?: string | null }[];
   }): Observable<CondoPeriodFixedFee[]> { return this.patch(`/condominium/periods/${id}/fixed-fees`, data); }
   generateAliquots(id: string): Observable<CondoExpensePeriod> { return this.post(`/condominium/periods/${id}/generate`, {}); }
-  sendAliquotEmails(id: string): Observable<AliquotEmailJobStatus> {
-    return this.post(`/condominium/periods/${id}/send-emails`, {});
+  sendAliquotEmails(id: string, options: AliquotEmailOptions = {}): Observable<AliquotEmailJobStatus> {
+    return this.post(`/condominium/periods/${id}/send-emails`, options);
   }
   getAliquotEmailJob(id: string): Observable<AliquotEmailJobStatus> {
     return this.get(`/condominium/periods/${id}/email-job`);
   }
-  sendAliquotEmail(id: string, paymentId: string): Observable<{
+  sendAliquotEmail(id: string, paymentId: string, options: AliquotEmailOptions = {}): Observable<{
     sent: number; paymentId: string; ownerEmail: string; ownerName: string; unitNumber: string;
   }> {
-    return this.post(`/condominium/periods/${id}/payments/${paymentId}/send-email`, {});
+    return this.post(`/condominium/periods/${id}/payments/${paymentId}/send-email`, options);
   }
   closePeriod(id: string): Observable<CondoExpensePeriod> { return this.post(`/condominium/periods/${id}/close`, {}); }
+  reopenPeriod(id: string): Observable<CondoExpensePeriod> { return this.post(`/condominium/periods/${id}/reopen`, {}); }
   deletePeriod(id: string): Observable<void> { return this.delete(`/condominium/periods/${id}`); }
 
   // Payments
@@ -154,12 +181,13 @@ export class CondominiumService extends ApiService {
   }
   getPayment(id: string): Observable<AliquotPayment> { return this.get(`/condominium/payments/${id}`); }
 
-  registerPayment(id: string, data: { amountPaid: number; paymentDate: string; paymentMonth: string; notes?: string; file?: File | null }): Observable<AliquotPayment> {
+  registerPayment(id: string, data: { amountPaid: number; paymentDate: string; paymentMonth: string; sourceReference?: string; notes?: string; file?: File | null }): Observable<AliquotPayment> {
     if (data.file) {
       const formData = new FormData();
       formData.append('file', data.file);
       formData.append('paidAmount', String(data.amountPaid));
       formData.append('paymentDate', data.paymentDate);
+      if (data.sourceReference) formData.append('sourceReference', data.sourceReference);
       if (data.notes) formData.append('notes', data.notes);
       return this.postFormData(`/condominium/payments/${id}/register`, formData);
     }
@@ -167,6 +195,7 @@ export class CondominiumService extends ApiService {
     return this.post(`/condominium/payments/${id}/register`, {
       paidAmount: data.amountPaid,
       paymentDate: data.paymentDate,
+      sourceReference: data.sourceReference,
       notes: data.notes,
     });
   }
@@ -195,11 +224,12 @@ export class CondominiumService extends ApiService {
     return this.postFormData(`/condominium/payments/${paymentId}/proof`, formData);
   }
 
-  registerMoraPayment(ownerId: string, file: File, data: { amount: number; paymentDate: string; notes?: string }): Observable<any> {
+  registerMoraPayment(ownerId: string, file: File, data: { amount: number; paymentDate: string; sourceReference?: string; notes?: string }): Observable<any> {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('amount', String(data.amount));
     formData.append('paymentDate', data.paymentDate);
+    if (data.sourceReference) formData.append('sourceReference', data.sourceReference);
     if (data.notes) formData.append('notes', data.notes);
     return this.postFormData(`/condominium/owners/${ownerId}/mora/payments`, formData);
   }
@@ -218,9 +248,18 @@ export class CondominiumService extends ApiService {
     return this.postFormData('/condominium/movements/scan', formData);
   }
 
+  importMovementExcel(file: File, periodId: string): Observable<MovementImportResult> {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('periodId', periodId);
+    return this.postFormData('/condominium/movements/import-excel', formData);
+  }
+
   confirmOcrPayment(paymentId: string, file: File | null, data: {
     amount: number; paymentDate: string; ocrSenderName?: string | null; ocrBank?: string | null;
     movementProofUrl?: string; movementProofPublicId?: string;
+    movementSourceType?: 'OCR' | 'BANK_MOVEMENT';
+    movementRowData?: Record<string, unknown>;
   }): Observable<AliquotPayment> {
     const formData = new FormData();
     if (file) formData.append('file', file);
@@ -230,11 +269,21 @@ export class CondominiumService extends ApiService {
     if (data.ocrBank) formData.append('ocrBank', data.ocrBank);
     if (data.movementProofUrl) formData.append('movementProofUrl', data.movementProofUrl);
     if (data.movementProofPublicId) formData.append('movementProofPublicId', data.movementProofPublicId);
+    if (data.movementSourceType) formData.append('movementSourceType', data.movementSourceType);
+    if (data.movementRowData) formData.append('movementRowData', JSON.stringify(data.movementRowData));
     return this.postFormData(`/condominium/payments/${paymentId}/ocr-confirm`, formData);
   }
 
   deleteProof(paymentId: string): Observable<AliquotPayment> {
     return this.delete(`/condominium/payments/${paymentId}/proof`);
+  }
+
+  deletePaymentRecord(recordId: string): Observable<void> {
+    return this.delete(`/condominium/payment-records/${recordId}`);
+  }
+
+  deleteMoraPaymentRecord(recordId: string): Observable<void> {
+    return this.delete(`/condominium/mora-payment-records/${recordId}`);
   }
 
   // ── Extras CRUD ──────────────────────────────────────────
@@ -252,6 +301,17 @@ export class CondominiumService extends ApiService {
 
   downloadPaymentPdf(paymentId: string): Observable<Blob> {
     return this.http.get(`${this.BASE}/condominium/payments/${paymentId}/pdf`, { responseType: 'blob' });
+  }
+  downloadPaymentRecordPdf(recordId: string): Observable<Blob> {
+    return this.http.get(`${this.BASE}/condominium/payment-records/${recordId}/pdf`, { responseType: 'blob' });
+  }
+  downloadPaymentTransactionPdf(transactionId: string): Observable<Blob> {
+    return this.http.get(`${this.BASE}/condominium/payment-transactions/${transactionId}/pdf`, { responseType: 'blob' });
+  }
+  sendPaymentRecordEmail(recordId: string): Observable<{
+    sent: number; recordId: string; ownerEmail: string; ownerName: string; unitNumber: string;
+  }> {
+    return this.post(`/condominium/payment-records/${recordId}/send-email`, {});
   }
 
   getMorosidadReport(): Observable<CondoOwner[]> { return this.get('/condominium/reports/morosidad'); }

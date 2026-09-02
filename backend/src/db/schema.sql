@@ -11,9 +11,6 @@
 -- TIPOS ENUMERADOS (idempotentes)
 -- ============================================================
 
-DO $$ BEGIN CREATE TYPE user_role AS ENUM ('ADMIN','HR','SUPERVISOR','EMPLEADO');
-EXCEPTION WHEN OTHERS THEN NULL; END $$;
-
 DO $$ BEGIN CREATE TYPE contract_type AS ENUM ('INDEFINIDO','PLAZO_FIJO','OBRA_CIERTA');
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
@@ -60,7 +57,6 @@ CREATE TABLE IF NOT EXISTS users (
   id         VARCHAR(36)  NOT NULL PRIMARY KEY,
   email      VARCHAR(255) NOT NULL UNIQUE,
   password   VARCHAR(255) NOT NULL,
-  role       user_role    NOT NULL DEFAULT 'EMPLEADO',
   is_active  BOOLEAN      NOT NULL DEFAULT TRUE,
   created_by VARCHAR(36)  REFERENCES users(id) ON DELETE SET NULL,
   updated_by VARCHAR(36)  REFERENCES users(id) ON DELETE SET NULL,
@@ -341,6 +337,38 @@ DO $$ BEGIN
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 -- ============================================================
+-- REGLAS DE REEMPLAZO POR VACACIONES
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS vacation_replacement_rules (
+  id                      VARCHAR(36)  NOT NULL PRIMARY KEY,
+  vacation_request_id     VARCHAR(36)  NOT NULL REFERENCES vacation_requests(id) ON DELETE CASCADE,
+  absent_employee_id      VARCHAR(36)  NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  replacement_employee_id VARCHAR(36)  NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  shift_roles             VARCHAR(20)[] NOT NULL DEFAULT ARRAY['morning','afternoon','night']::VARCHAR(20)[],
+  include_workdays        BOOLEAN      NOT NULL DEFAULT TRUE,
+  include_weekends        BOOLEAN      NOT NULL DEFAULT TRUE,
+  include_holidays        BOOLEAN      NOT NULL DEFAULT TRUE,
+  created_by              VARCHAR(36)  REFERENCES users(id) ON DELETE SET NULL,
+  updated_by              VARCHAR(36)  REFERENCES users(id) ON DELETE SET NULL,
+  created_at              TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  updated_at              TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  CHECK (absent_employee_id <> replacement_employee_id),
+  CHECK (array_length(shift_roles, 1) > 0)
+);
+
+DO $$ BEGIN
+  CREATE INDEX IF NOT EXISTS idx_vacation_replacement_rules_request ON vacation_replacement_rules(vacation_request_id);
+  CREATE INDEX IF NOT EXISTS idx_vacation_replacement_rules_absent ON vacation_replacement_rules(absent_employee_id);
+  CREATE INDEX IF NOT EXISTS idx_vacation_replacement_rules_replacement ON vacation_replacement_rules(replacement_employee_id);
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+DO $$ BEGIN
+  CREATE TRIGGER trg_vacation_replacement_rules_updated_at
+    BEFORE UPDATE ON vacation_replacement_rules FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+-- ============================================================
 -- PLANTILLAS DE TURNO
 -- ============================================================
 
@@ -460,6 +488,9 @@ CREATE TABLE IF NOT EXISTS announcements (
   status       announcement_status NOT NULL DEFAULT 'DRAFT',
   send_email   BOOLEAN             NOT NULL DEFAULT FALSE,
   target_all   BOOLEAN             NOT NULL DEFAULT TRUE,
+  audience     VARCHAR(20)         NOT NULL DEFAULT 'EMPLOYEES',
+  delivery_mode VARCHAR(20)        NOT NULL DEFAULT 'INDIVIDUAL',
+  single_owner_id VARCHAR(36),
   scheduled_at TIMESTAMPTZ,
   sent_at      TIMESTAMPTZ,
   created_by   VARCHAR(36)         REFERENCES users(id) ON DELETE SET NULL,
@@ -467,6 +498,12 @@ CREATE TABLE IF NOT EXISTS announcements (
   created_at   TIMESTAMPTZ         NOT NULL DEFAULT NOW(),
   updated_at   TIMESTAMPTZ         NOT NULL DEFAULT NOW()
 );
+
+DO $$ BEGIN
+  ALTER TABLE announcements ADD COLUMN IF NOT EXISTS audience VARCHAR(20) NOT NULL DEFAULT 'EMPLOYEES';
+  ALTER TABLE announcements ADD COLUMN IF NOT EXISTS delivery_mode VARCHAR(20) NOT NULL DEFAULT 'INDIVIDUAL';
+  ALTER TABLE announcements ADD COLUMN IF NOT EXISTS single_owner_id VARCHAR(36);
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 -- Destinatarios específicos (cuando target_all = false)
 CREATE TABLE IF NOT EXISTS announcement_recipients (
@@ -478,9 +515,22 @@ CREATE TABLE IF NOT EXISTS announcement_recipients (
   UNIQUE (announcement_id, employee_id)
 );
 
+CREATE TABLE IF NOT EXISTS announcement_attachments (
+  id              VARCHAR(36)  NOT NULL PRIMARY KEY,
+  announcement_id VARCHAR(36)  NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  file_name       VARCHAR(255) NOT NULL,
+  mime_type       VARCHAR(160) NOT NULL,
+  file_size       INTEGER      NOT NULL DEFAULT 0,
+  file_url        TEXT         NOT NULL,
+  public_id       TEXT         NOT NULL,
+  created_by      VARCHAR(36)  REFERENCES users(id) ON DELETE SET NULL,
+  created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
 DO $$ BEGIN
   CREATE INDEX IF NOT EXISTS idx_announcements_status    ON announcements(status);
   CREATE INDEX IF NOT EXISTS idx_announcements_scheduled ON announcements(scheduled_at) WHERE status = 'SCHEDULED';
+  CREATE INDEX IF NOT EXISTS idx_announcement_attachments_ann ON announcement_attachments(announcement_id);
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 DO $$ BEGIN
@@ -495,6 +545,9 @@ EXCEPTION WHEN OTHERS THEN NULL; END $$;
 CREATE TABLE IF NOT EXISTS condo_config (
   id                VARCHAR(36)   NOT NULL PRIMARY KEY,
   name              VARCHAR(200)  NOT NULL DEFAULT 'Condominio',
+  legal_name        VARCHAR(255),
+  logo_url          TEXT,
+  logo_public_id    TEXT,
   admin_email       VARCHAR(255),
   module_label      VARCHAR(80)   NOT NULL DEFAULT 'Condominio',
   unit_label        VARCHAR(80)   NOT NULL DEFAULT 'Departamento',
@@ -523,6 +576,9 @@ CREATE TABLE IF NOT EXISTS condo_config (
 );
 
 DO $$ BEGIN
+  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS legal_name VARCHAR(255);
+  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS logo_url TEXT;
+  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS logo_public_id TEXT;
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS module_label VARCHAR(80) NOT NULL DEFAULT 'Condominio';
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS unit_label VARCHAR(80) NOT NULL DEFAULT 'Departamento';
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS unit_label_short VARCHAR(30) NOT NULL DEFAULT 'Depto.';
@@ -551,6 +607,7 @@ CREATE TABLE IF NOT EXISTS condo_owners (
   fixed_fee_override NUMERIC(10,2),
   fixed_fee_notes    TEXT,
   mora_amount       NUMERIC(10,2) NOT NULL DEFAULT 0,
+  user_id           VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
   is_active         BOOLEAN       NOT NULL DEFAULT TRUE,
   created_by        VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
   updated_by        VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
@@ -561,12 +618,39 @@ CREATE TABLE IF NOT EXISTS condo_owners (
 DO $$ BEGIN
   ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS fixed_fee_override NUMERIC(10,2);
   ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS fixed_fee_notes TEXT;
+  ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS user_id VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL;
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 DO $$ BEGIN
   CREATE TRIGGER trg_condo_owners_updated_at
     BEFORE UPDATE ON condo_owners FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+CREATE TABLE IF NOT EXISTS owner_user_links (
+  user_id    VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  owner_id   VARCHAR(36) NOT NULL REFERENCES condo_owners(id) ON DELETE CASCADE,
+  is_primary BOOLEAN     NOT NULL DEFAULT FALSE,
+  created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, owner_id)
+);
+
+DO $$ BEGIN
+  CREATE INDEX IF NOT EXISTS idx_owner_user_links_owner ON owner_user_links(owner_id);
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+DO $$ BEGIN
+  CREATE TRIGGER trg_owner_user_links_updated_at
+    BEFORE UPDATE ON owner_user_links FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+INSERT INTO owner_user_links (user_id, owner_id, is_primary)
+SELECT user_id::varchar(36), id::varchar(36), TRUE
+FROM condo_owners
+WHERE user_id IS NOT NULL
+ON CONFLICT (user_id, owner_id) DO NOTHING;
 
 -- ============================================================
 -- CONDOMINIO — PERÍODOS DE GASTO
@@ -576,6 +660,9 @@ CREATE TABLE IF NOT EXISTS condo_expense_periods (
   id                VARCHAR(36)   NOT NULL PRIMARY KEY,
   month             SMALLINT      NOT NULL CHECK (month BETWEEN 1 AND 12),
   year              SMALLINT      NOT NULL CHECK (year >= 2000),
+  period_type       VARCHAR(20)   NOT NULL DEFAULT 'REGULAR'
+                     CHECK (period_type IN ('REGULAR','EXTRAORDINARY')),
+  period_concept    VARCHAR(200)  NOT NULL DEFAULT 'Gastos Comunes (Alicuota Ordinaria)',
   fixed_maintenance NUMERIC(10,2) NOT NULL DEFAULT 0,
   fixed_security    NUMERIC(10,2) NOT NULL DEFAULT 0,
   fixed_cleaning    NUMERIC(10,2) NOT NULL DEFAULT 0,
@@ -598,13 +685,24 @@ CREATE TABLE IF NOT EXISTS condo_expense_periods (
   updated_by        VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
   created_at        TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
   updated_at        TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
-  UNIQUE (month, year)
+  UNIQUE (month, year, period_type, period_concept)
 );
 
 DO $$ BEGIN
+  ALTER TABLE condo_expense_periods ADD COLUMN IF NOT EXISTS period_type VARCHAR(20) NOT NULL DEFAULT 'REGULAR'
+    CHECK (period_type IN ('REGULAR','EXTRAORDINARY'));
+  ALTER TABLE condo_expense_periods ADD COLUMN IF NOT EXISTS period_concept VARCHAR(200) NOT NULL DEFAULT 'Gastos Comunes (Alicuota Ordinaria)';
   ALTER TABLE condo_expense_periods ADD COLUMN IF NOT EXISTS billing_mode VARCHAR(30) NOT NULL DEFAULT 'EXPENSE_PERCENTAGE'
     CHECK (billing_mode IN ('EXPENSE_PERCENTAGE','FIXED_FEE'));
   ALTER TABLE condo_expense_periods ADD COLUMN IF NOT EXISTS default_fixed_fee NUMERIC(10,2) NOT NULL DEFAULT 0;
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+DO $$ BEGIN
+  ALTER TABLE condo_expense_periods DROP CONSTRAINT IF EXISTS condo_expense_periods_month_year_key;
+  ALTER TABLE condo_expense_periods DROP CONSTRAINT IF EXISTS condo_expense_periods_month_year_type_key;
+  ALTER TABLE condo_expense_periods DROP CONSTRAINT IF EXISTS condo_expense_periods_month_year_type_concept_key;
+  ALTER TABLE condo_expense_periods
+    ADD CONSTRAINT condo_expense_periods_month_year_type_concept_key UNIQUE (month, year, period_type, period_concept);
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 DO $$ BEGIN
@@ -715,11 +813,96 @@ DO $$ BEGIN
     BEFORE UPDATE ON aliquot_payments FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
+-- Solicitudes de pago enviadas por propietarios desde el portal/app.
+-- No afectan saldos hasta que administración las apruebe.
+CREATE TABLE IF NOT EXISTS owner_payment_requests (
+  id                 VARCHAR(36)    NOT NULL PRIMARY KEY,
+  payment_id         VARCHAR(36)    NOT NULL,
+  owner_id           VARCHAR(36)    NOT NULL,
+  period_id          VARCHAR(36)    NOT NULL,
+  amount             NUMERIC(10,2)  NOT NULL CHECK (amount > 0),
+  amount_for_period  NUMERIC(10,2)  NOT NULL DEFAULT 0,
+  amount_for_mora    NUMERIC(10,2)  NOT NULL DEFAULT 0,
+  payment_date       DATE           NOT NULL,
+  proof_url          TEXT           NOT NULL,
+  proof_public_id    TEXT           NOT NULL,
+  notes              TEXT,
+  status             request_status NOT NULL DEFAULT 'PENDING',
+  requested_by       VARCHAR(36)    REFERENCES users(id) ON DELETE SET NULL,
+  reviewed_by        VARCHAR(36)    REFERENCES users(id) ON DELETE SET NULL,
+  reviewed_at        TIMESTAMPTZ,
+  review_notes       TEXT,
+  payment_record_id  VARCHAR(36),
+  payment_transaction_id VARCHAR(36),
+  mora_record_ids    TEXT[]         NOT NULL DEFAULT ARRAY[]::TEXT[],
+  created_by         VARCHAR(36)    REFERENCES users(id) ON DELETE SET NULL,
+  updated_by         VARCHAR(36)    REFERENCES users(id) ON DELETE SET NULL,
+  created_at         TIMESTAMPTZ    NOT NULL DEFAULT NOW(),
+  updated_at         TIMESTAMPTZ    NOT NULL DEFAULT NOW()
+);
+
+DO $$ BEGIN
+  CREATE INDEX IF NOT EXISTS idx_owner_payment_requests_status
+    ON owner_payment_requests(status, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_owner_payment_requests_payment
+    ON owner_payment_requests(payment_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_owner_payment_requests_period
+    ON owner_payment_requests(period_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_owner_payment_requests_owner
+    ON owner_payment_requests(owner_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_owner_payment_requests_proof
+    ON owner_payment_requests(proof_public_id);
+  CREATE INDEX IF NOT EXISTS idx_owner_payment_requests_transaction
+    ON owner_payment_requests(payment_transaction_id);
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+DO $$ BEGIN
+  CREATE TRIGGER trg_owner_payment_requests_updated_at
+    BEFORE UPDATE ON owner_payment_requests FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+-- Cabecera real del dinero recibido. Un mismo comprobante/transferencia puede
+-- aplicarse al período actual y a varios períodos en mora.
+CREATE TABLE IF NOT EXISTS aliquot_payment_transactions (
+  id                 VARCHAR(36)   NOT NULL PRIMARY KEY,
+  owner_id           VARCHAR(36)   NOT NULL,
+  amount             NUMERIC(10,2) NOT NULL CHECK (amount > 0),
+  payment_date       DATE          NOT NULL,
+  payment_method     VARCHAR(20)   NOT NULL DEFAULT 'UNKNOWN',
+  proof_url          TEXT,
+  proof_public_id    TEXT,
+  notes              TEXT,
+  source_type        VARCHAR(20)   NOT NULL DEFAULT 'MANUAL'
+                       CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT','OWNER_REQUEST','DIRECT_MORA','IMPORT')),
+  source_reference   VARCHAR(120),
+  owner_payment_request_id VARCHAR(36),
+  registered_by      VARCHAR(36),
+  created_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
+  updated_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
+  created_at         TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+  updated_at         TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+
+DO $$ BEGIN
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_owner
+    ON aliquot_payment_transactions(owner_id, payment_date DESC, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_proof
+    ON aliquot_payment_transactions(proof_public_id);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_request
+    ON aliquot_payment_transactions(owner_payment_request_id);
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+DO $$ BEGIN
+  CREATE TRIGGER trg_aliquot_payment_transactions_updated_at
+    BEFORE UPDATE ON aliquot_payment_transactions FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
 -- Detalle histórico de cada abono/comprobante registrado sobre una cabecera
 -- de alícuota. La cabecera conserva el acumulado; esta tabla conserva la
 -- trazabilidad de pagos parciales y sus comprobantes.
 CREATE TABLE IF NOT EXISTS aliquot_payment_records (
   id                 VARCHAR(36)   NOT NULL PRIMARY KEY,
+  transaction_id     VARCHAR(36),
   payment_id         VARCHAR(36)   NOT NULL,
   owner_id           VARCHAR(36)   NOT NULL,
   period_id          VARCHAR(36)   NOT NULL,
@@ -731,7 +914,8 @@ CREATE TABLE IF NOT EXISTS aliquot_payment_records (
   proof_public_id    TEXT,
   notes              TEXT,
   source_type        VARCHAR(20)   NOT NULL DEFAULT 'MANUAL'
-                       CHECK (source_type IN ('MANUAL','OCR','PROOF')),
+                       CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT')),
+  source_reference   VARCHAR(120),
   registered_by      VARCHAR(36),
   created_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
   updated_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
@@ -739,14 +923,51 @@ CREATE TABLE IF NOT EXISTS aliquot_payment_records (
 );
 
 DO $$ BEGIN
+  ALTER TABLE aliquot_payment_records ADD COLUMN IF NOT EXISTS transaction_id VARCHAR(36);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_payment
     ON aliquot_payment_records(payment_id, payment_date DESC, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_transaction
+    ON aliquot_payment_records(transaction_id);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_owner
     ON aliquot_payment_records(owner_id, payment_date DESC);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_period
     ON aliquot_payment_records(period_id);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_proof
     ON aliquot_payment_records(proof_public_id);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_bank_reference
+    ON aliquot_payment_records(period_id, source_reference)
+    WHERE source_type = 'BANK_MOVEMENT' AND source_reference IS NOT NULL;
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+CREATE TABLE IF NOT EXISTS condo_bank_movement_patterns (
+  id                VARCHAR(36)   NOT NULL PRIMARY KEY,
+  owner_id          VARCHAR(36)   NOT NULL REFERENCES condo_owners(id) ON DELETE CASCADE,
+  period_id         VARCHAR(36)   REFERENCES condo_expense_periods(id) ON DELETE SET NULL,
+  column_name       VARCHAR(80)   NOT NULL,
+  normalized_value  TEXT          NOT NULL,
+  sample_value      TEXT,
+  weight            NUMERIC(6,2)  NOT NULL DEFAULT 1,
+  match_count       INTEGER       NOT NULL DEFAULT 1,
+  last_matched_at   TIMESTAMPTZ,
+  created_by        VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
+  updated_by        VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
+  created_at        TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+  updated_at        TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
+  UNIQUE (owner_id, column_name, normalized_value)
+);
+
+DO $$ BEGIN
+  CREATE INDEX IF NOT EXISTS idx_condo_bank_movement_patterns_value
+    ON condo_bank_movement_patterns(normalized_value);
+  CREATE INDEX IF NOT EXISTS idx_condo_bank_movement_patterns_owner
+    ON condo_bank_movement_patterns(owner_id);
+  CREATE INDEX IF NOT EXISTS idx_condo_bank_movement_patterns_column_value
+    ON condo_bank_movement_patterns(column_name, normalized_value);
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+DO $$ BEGIN
+  CREATE TRIGGER trg_condo_bank_movement_patterns_updated_at
+    BEFORE UPDATE ON condo_bank_movement_patterns FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 -- ============================================================
@@ -761,8 +982,10 @@ CREATE TABLE IF NOT EXISTS mora_payment_records (
   owner_id           VARCHAR(36)   NOT NULL,
   -- Pago vencido cuyo saldo se cubrió con este abono. Se mantiene sin FK
   -- por compatibilidad con roles de despliegue sin permiso REFERENCES.
+  transaction_id     VARCHAR(36),
   debt_payment_id    VARCHAR(36),
   aliquot_payment_id VARCHAR(36),
+  aliquot_payment_record_id VARCHAR(36),
   amount             NUMERIC(10,2) NOT NULL CHECK (amount > 0),
   payment_date       DATE          NOT NULL,
   payment_type       VARCHAR(20)   NOT NULL CHECK (payment_type IN ('ALIQUOT_EXCESS', 'DIRECT')),
@@ -776,13 +999,17 @@ CREATE TABLE IF NOT EXISTS mora_payment_records (
 );
 
 DO $$ BEGIN
+  ALTER TABLE mora_payment_records ADD COLUMN IF NOT EXISTS transaction_id VARCHAR(36);
   ALTER TABLE mora_payment_records ADD COLUMN IF NOT EXISTS debt_payment_id VARCHAR(36);
+  ALTER TABLE mora_payment_records ADD COLUMN IF NOT EXISTS aliquot_payment_record_id VARCHAR(36);
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 DO $$ BEGIN
+  CREATE INDEX IF NOT EXISTS idx_mora_payment_records_transaction ON mora_payment_records(transaction_id);
   CREATE INDEX IF NOT EXISTS idx_mora_payment_records_owner ON mora_payment_records(owner_id, payment_date DESC);
   CREATE INDEX IF NOT EXISTS idx_mora_payment_records_aliquot ON mora_payment_records(aliquot_payment_id);
   CREATE INDEX IF NOT EXISTS idx_mora_payment_records_debt ON mora_payment_records(debt_payment_id);
+  CREATE INDEX IF NOT EXISTS idx_mora_payment_records_payment_record ON mora_payment_records(aliquot_payment_record_id);
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 -- ============================================================
@@ -993,6 +1220,7 @@ BEGIN
     'condo_owners',
     'condo_expense_periods',
     'aliquot_payments',
+    'aliquot_payment_transactions',
     'aliquot_payment_records',
     'mora_payment_records',
     'aliquot_payment_extras',
@@ -1493,7 +1721,8 @@ FROM (VALUES
   ('ADMIN', 'Administrador del sistema', 'Acceso total a configuración, seguridad y operación.'),
   ('ADMINISTRADOR', 'Administrador operativo', 'Gestión operativa del sistema. Reemplaza al antiguo HR.'),
   ('SUPERVISOR', 'Supervisor', 'Supervisión y operación limitada.'),
-  ('EMPLEADO', 'Empleado', 'Acceso básico autenticado.')
+  ('EMPLEADO', 'Empleado', 'Acceso básico autenticado.'),
+  ('PROPIETARIO', 'Propietario', 'Acceso al portal de propietarios para consultar y cargar comprobantes.')
 ) AS seed(code, name, description)
 ON CONFLICT (code) DO UPDATE SET
   name = EXCLUDED.name,
@@ -1504,22 +1733,45 @@ ON CONFLICT (code) DO UPDATE SET
 ALTER TABLE users
   ADD COLUMN IF NOT EXISTS role_id VARCHAR(36) REFERENCES roles(id);
 
-UPDATE users u
-SET role_id = r.id
-FROM roles r
-WHERE u.role_id IS NULL
-  AND r.code = CASE u.role::TEXT
-    WHEN 'ADMIN' THEN 'ADMIN'
-    WHEN 'HR' THEN 'ADMINISTRADOR'
-    WHEN 'SUPERVISOR' THEN 'SUPERVISOR'
-    ELSE 'EMPLEADO'
-  END;
+DO $$ BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'users'
+      AND column_name = 'role'
+  ) THEN
+    UPDATE users u
+    SET role_id = r.id
+    FROM roles r
+    WHERE u.role_id IS NULL
+      AND r.code = CASE u.role::TEXT
+        WHEN 'ADMIN' THEN 'ADMIN'
+        WHEN 'HR' THEN 'ADMINISTRADOR'
+        WHEN 'ADMINISTRADOR' THEN 'ADMINISTRADOR'
+        WHEN 'SUPERVISOR' THEN 'SUPERVISOR'
+        WHEN 'PROPIETARIO' THEN 'PROPIETARIO'
+        ELSE 'EMPLEADO'
+      END;
+  END IF;
+END $$;
+
+UPDATE users
+SET role_id = (SELECT id FROM roles WHERE code = 'EMPLEADO')
+WHERE role_id IS NULL;
 
 ALTER TABLE users
   ALTER COLUMN role_id SET DEFAULT 'c75ae217-7853-3529-a4f8-218aeb3f96e7';
 
 DO $$ BEGIN
   ALTER TABLE users ALTER COLUMN role_id SET NOT NULL;
+EXCEPTION WHEN OTHERS THEN NULL;
+END $$;
+
+ALTER TABLE users DROP COLUMN IF EXISTS role;
+
+DO $$ BEGIN
+  DROP TYPE IF EXISTS user_role;
 EXCEPTION WHEN OTHERS THEN NULL;
 END $$;
 
@@ -1546,6 +1798,7 @@ FROM (VALUES
   ('condo_config', 'Configuración', 'Configuración del módulo'),
   ('condo_funds', 'Fondos', 'Fondos y movimientos'),
   ('condo_provisions', 'Provisiones', 'Catálogo de provisiones'),
+  ('owner_portal', 'Portal cliente', 'Portal de propietarios para consultar estado y cargar comprobantes'),
   ('users', 'Usuarios', 'Gestión de usuarios'),
   ('roles', 'Roles', 'Gestión de roles'),
   ('permissions', 'Permisos', 'Gestión de permisos'),
@@ -1568,6 +1821,7 @@ FROM (VALUES
   ('approve', 'Aprobar', 'Aprobar o revisar solicitudes'),
   ('generate', 'Generar', 'Generar procesos del módulo'),
   ('close', 'Cerrar', 'Cerrar períodos'),
+  ('reopen', 'Reabrir', 'Reabrir períodos cerrados'),
   ('import', 'Importar', 'Importar datos'),
   ('upload', 'Subir archivos', 'Cargar archivos o comprobantes'),
   ('send_email', 'Enviar email', 'Enviar correos del sistema'),
@@ -1623,11 +1877,18 @@ FROM (VALUES
   ('condominium_admin_expenses', 'Gastos Admin.', '/condominium/admin-expenses', 'pi-receipt', 'condominium', 84, TRUE),
   ('condominium_periods', 'Períodos', '/condominium/periods', 'pi-calendar', 'condominium', 85, TRUE),
   ('condominium_period_detail', 'Detalle de período', '/condominium/periods/:id', 'pi-list', 'condominium_periods', 86, FALSE),
-  ('condominium_morosidad', 'Morosidad', '/condominium/morosidad', 'pi-exclamation-circle', 'condominium', 87, TRUE),
-  ('condominium_config', 'Configuración', '/condominium/config', 'pi-cog', 'condominium', 88, TRUE),
-  ('condominium_funds', 'Fondos Reserva', '/condominium/funds', 'pi-wallet', 'condominium', 89, TRUE),
-  ('condominium_provisions', 'Provisiones', '/condominium/provisions', 'pi-shield', 'condominium', 90, TRUE),
-  ('condominium_reports', 'Reportes', '/condominium/reports', 'pi-chart-bar', 'condominium', 91, TRUE),
+  ('condominium_payment_requests', 'Solicitudes', '/condominium/payment-requests', 'pi-inbox', 'condominium', 87, TRUE),
+  ('condominium_morosidad', 'Morosidad', '/condominium/morosidad', 'pi-exclamation-circle', 'condominium', 88, TRUE),
+  ('condominium_resident_history', 'Historial residente', '/condominium/resident-history', 'pi-id-card', 'condominium', 89, TRUE),
+  ('condominium_config', 'Configuración', '/condominium/config', 'pi-cog', 'condominium', 89, TRUE),
+  ('condominium_funds', 'Fondos Reserva', '/condominium/funds', 'pi-wallet', 'condominium', 90, TRUE),
+  ('condominium_provisions', 'Provisiones', '/condominium/provisions', 'pi-shield', 'condominium', 91, TRUE),
+  ('condominium_reports', 'Reportes', '/condominium/reports', 'pi-chart-bar', 'condominium', 92, TRUE),
+  ('owner_portal', 'Portal cliente', '/cliente', 'pi-id-card', NULL, 95, TRUE),
+  ('owner_portal_summary', 'Resumen', '/cliente/resumen', 'pi-chart-line', 'owner_portal', 96, TRUE),
+  ('owner_portal_payments', 'Pagos', '/cliente/pagos', 'pi-cloud-upload', 'owner_portal', 97, TRUE),
+  ('owner_portal_history', 'Historial', '/cliente/historial', 'pi-list', 'owner_portal', 98, TRUE),
+  ('owner_portal_profile', 'Perfil', '/cliente/perfil', 'pi-user', 'owner_portal', 99, TRUE),
   ('security', 'Seguridad', '/security', 'pi-lock', NULL, 100, TRUE),
   ('security_roles', 'Roles', '/security/roles', 'pi-id-card', 'security', 101, TRUE),
   ('security_permissions', 'Permisos', '/security/permissions', 'pi-key', 'security', 102, TRUE),
@@ -1686,6 +1947,17 @@ WHERE r.code = 'EMPLEADO'
   AND a.code = 'view'
 ON CONFLICT DO NOTHING;
 
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id
+FROM roles r
+JOIN permissions p ON TRUE
+JOIN permission_components c ON c.id = p.component_id
+JOIN permission_actions a ON a.id = p.action_id
+WHERE r.code = 'PROPIETARIO'
+  AND c.code = 'owner_portal'
+  AND a.code IN ('view','update','upload')
+ON CONFLICT DO NOTHING;
+
 INSERT INTO role_menu_options (role_id, menu_option_id)
 SELECT r.id, mo.id
 FROM roles r
@@ -1708,7 +1980,7 @@ JOIN menu_options mo ON mo.name IN (
   'dashboard','employees','shifts','vacations',
   'condominium','condominium_dashboard','condominium_owners',
   'condominium_periods','condominium_period_detail',
-  'condominium_morosidad','condominium_reports'
+  'condominium_morosidad','condominium_resident_history','condominium_reports'
 )
 WHERE r.code = 'SUPERVISOR'
 ON CONFLICT DO NOTHING;
@@ -1718,6 +1990,19 @@ SELECT r.id, mo.id
 FROM roles r
 JOIN menu_options mo ON mo.name IN ('dashboard','vacations','shifts')
 WHERE r.code = 'EMPLEADO'
+ON CONFLICT DO NOTHING;
+
+INSERT INTO role_menu_options (role_id, menu_option_id)
+SELECT r.id, mo.id
+FROM roles r
+JOIN menu_options mo ON mo.name IN (
+  'owner_portal',
+  'owner_portal_summary',
+  'owner_portal_payments',
+  'owner_portal_history',
+  'owner_portal_profile'
+)
+WHERE r.code = 'PROPIETARIO'
 ON CONFLICT DO NOTHING;
 
 CREATE INDEX IF NOT EXISTS idx_users_role_id ON users(role_id);

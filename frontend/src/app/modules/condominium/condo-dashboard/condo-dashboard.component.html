@@ -3,6 +3,14 @@
     <div>
       <h2>{{ moduleLabel }}</h2>
       <p>Vista rápida para saber qué necesita atención hoy.</p>
+      <div class="header-shortcuts">
+        @for (shortcut of shortcuts; track shortcut.route) {
+          <a class="header-shortcut" [routerLink]="shortcut.route">
+            <i [class]="shortcut.icon"></i>
+            <span>{{ shortcut.label }}</span>
+          </a>
+        }
+      </div>
     </div>
     @if (!loading && latestPeriod) {
       <p-tag
@@ -17,28 +25,62 @@
     @if (hasError) {
       <div class="empty-state">No se pudo cargar el resumen de {{ moduleLabel.toLowerCase() }}.</div>
     } @else {
-      <section class="status-band">
+      <!-- <section class="status-band">
         <div>
           <span class="eyebrow">Estado general</span>
           <h3>{{ statusTitle }}</h3>
           <p>{{ statusHint }}</p>
         </div>
         <p-tag [value]="statusTitle" [severity]="statusSeverity" />
-      </section>
+      </section> -->
 
-      <div class="metrics-grid">
-        @for (metric of metrics; track metric.label) {
-          <p-card [styleClass]="'metric-card metric-card--' + metric.tone">
-            <div class="metric-content">
-              <span class="metric-icon"><i [class]="metric.icon"></i></span>
-              <div class="metric-body">
-                <span class="metric-label">{{ metric.label }}</span>
-                <strong class="metric-value">{{ metricValue(metric) }}</strong>
-                <span class="metric-hint">{{ metric.hint }}</span>
+      <div class="insights-grid">
+        <p-card styleClass="panel-card income-panel">
+          <ng-template pTemplate="header">
+            <div class="panel-header income-header">
+              <div>
+                <span class="eyebrow">Ingresos y cartera vencida</span>
+                <h3>Últimos meses</h3>
+                <p>Ingresos: {{ incomeTrendLabel }} · Cartera: {{ overdueTrendLabel }}</p>
+              </div>
+              <label class="month-selector">
+                <span>Meses</span>
+                <select [(ngModel)]="trendMonths">
+                  @for (option of trendMonthOptions; track option) {
+                    <option [ngValue]="option">{{ option }}</option>
+                  }
+                </select>
+              </label>
+            </div>
+          </ng-template>
+
+          @if (incomeTrendRows.length > 0 || overdueTrendRows.length > 0) {
+            <div class="income-summary">
+              <div>
+                <span>Total ingresos</span>
+                <strong>{{ currency(incomeTotal) }}</strong>
+              </div>
+              <div>
+                <span>Ingreso último mes</span>
+                <strong>{{ currency(latestIncomeTrend?.amount || 0) }}</strong>
+              </div>
+              <div>
+                <span>Total cartera</span>
+                <strong>{{ currency(overdueTotal) }}</strong>
+              </div>
+              <div>
+                <span>Cartera último mes</span>
+                <strong>{{ currency(latestOverdueTrend?.amount || 0) }}</strong>
               </div>
             </div>
-          </p-card>
-        }
+
+            <div class="income-chart">
+              <p-chart type="line" [data]="collectionChartData" [options]="collectionChartOptions"></p-chart>
+            </div>
+          } @else {
+            <div class="empty-state">Aún no hay ingresos ni cartera vencida para graficar.</div>
+          }
+        </p-card>
       </div>
 
       <div class="dashboard-grid">

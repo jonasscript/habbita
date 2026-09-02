@@ -1,18 +1,179 @@
-<div class="dashboard">
-      <h2 class="page-title">Dashboard</h2>
-      <div class="grid">
-        <div class="col-12 md:col-6 lg:col-3" *ngFor="let stat of stats">
-          <p-card styleClass="stat-card">
-            <div class="stat-content">
-              <div class="stat-info">
-                <span class="stat-label">{{ stat.label }}</span>
-                <span class="stat-value">{{ stat.value }}</span>
-              </div>
-              <div class="stat-icon" [style.background]="stat.color">
-                <i [class]="'pi ' + stat.icon"></i>
-              </div>
-            </div>
-          </p-card>
-        </div>
+<div class="page">
+  <div class="page-header">
+    <div>
+      <h2>{{ moduleLabel }}</h2>
+      <p>Vista rápida para saber qué necesita atención hoy.</p>
+      <div class="header-shortcuts">
+        @for (shortcut of shortcuts; track shortcut.route) {
+          <a class="header-shortcut" [routerLink]="shortcut.route">
+            <i [class]="shortcut.icon"></i>
+            <span>{{ shortcut.label }}</span>
+          </a>
+        }
       </div>
     </div>
+    @if (!loading && latestPeriod) {
+      <p-tag
+        [value]="periodLabel(latestPeriod)"
+        [severity]="periodStatusSeverity(latestPeriod.status)" />
+    }
+  </div>
+
+  @if (loading) {
+    <div class="loading-state">Cargando métricas de {{ moduleLabel.toLowerCase() }}...</div>
+  } @else {
+    @if (hasError) {
+      <div class="empty-state">No se pudo cargar el resumen de {{ moduleLabel.toLowerCase() }}.</div>
+    } @else {
+      <!-- <section class="status-band">
+        <div>
+          <span class="eyebrow">Estado general</span>
+          <h3>{{ statusTitle }}</h3>
+          <p>{{ statusHint }}</p>
+        </div>
+        <p-tag [value]="statusTitle" [severity]="statusSeverity" />
+      </section> -->
+
+      <div class="insights-grid">
+        <p-card styleClass="panel-card income-panel">
+          <ng-template pTemplate="header">
+            <div class="panel-header income-header">
+              <div>
+                <span class="eyebrow">Ingresos y cartera vencida</span>
+                <h3>Últimos meses</h3>
+                <p>Ingresos: {{ incomeTrendLabel }} · Cartera: {{ overdueTrendLabel }}</p>
+              </div>
+              <label class="month-selector">
+                <span>Meses</span>
+                <select [(ngModel)]="trendMonths">
+                  @for (option of trendMonthOptions; track option) {
+                    <option [ngValue]="option">{{ option }}</option>
+                  }
+                </select>
+              </label>
+            </div>
+          </ng-template>
+
+          @if (incomeTrendRows.length > 0 || overdueTrendRows.length > 0) {
+            <div class="income-summary">
+              <div>
+                <span>Total ingresos</span>
+                <strong>{{ currency(incomeTotal) }}</strong>
+              </div>
+              <div>
+                <span>Ingreso último mes</span>
+                <strong>{{ currency(latestIncomeTrend?.amount || 0) }}</strong>
+              </div>
+              <div>
+                <span>Total cartera</span>
+                <strong>{{ currency(overdueTotal) }}</strong>
+              </div>
+              <div>
+                <span>Cartera último mes</span>
+                <strong>{{ currency(latestOverdueTrend?.amount || 0) }}</strong>
+              </div>
+            </div>
+
+            <div class="income-chart">
+              <p-chart type="line" [data]="collectionChartData" [options]="collectionChartOptions"></p-chart>
+            </div>
+          } @else {
+            <div class="empty-state">Aún no hay ingresos ni cartera vencida para graficar.</div>
+          }
+        </p-card>
+      </div>
+
+      <div class="dashboard-grid">
+        <p-card styleClass="panel-card panel-card--main">
+          <ng-template pTemplate="header">
+            <div class="panel-header">
+              <div>
+                <span class="eyebrow">Cobranza</span>
+                <h3>Último período</h3>
+                <p>{{ latestPeriod ? periodLabel(latestPeriod) : 'Sin períodos generados' }}</p>
+              </div>
+              @if (latestPeriod) {
+                <p-tag
+                  [value]="periodStatusLabel(latestPeriod.status)"
+                  [severity]="periodStatusSeverity(latestPeriod.status)" />
+              }
+            </div>
+          </ng-template>
+
+          @if (latestPeriod) {
+            <div class="collection-summary">
+              <div class="collection-score">
+                <span class="section-label">Recaudación</span>
+                <strong>{{ latestCollectionPct }}%</strong>
+                <p-tag
+                  [value]="latestCollectionPct >= 90 ? 'Sano' : latestCollectionPct >= 60 ? 'En seguimiento' : 'Crítico'"
+                  [severity]="collectionSeverity(latestCollectionPct)" />
+              </div>
+
+              <div class="progress-track">
+                <div class="progress-fill" [style.width.%]="latestCollectionPct"></div>
+              </div>
+
+              <div class="period-stats">
+                <div>
+                  <span>Total a cubrir</span>
+                  <strong>{{ currency(latestBilled) }}</strong>
+                </div>
+                <div>
+                  <span>Cobrado</span>
+                  <strong>{{ currency(latestCollected) }}</strong>
+                </div>
+                <div>
+                  <span>Pendiente</span>
+                  <strong>{{ currency(latestPending) }}</strong>
+                </div>
+                <div>
+                  <span>Pagos completos</span>
+                  <strong>{{ paidPaymentsLabel }}</strong>
+                </div>
+              </div>
+            </div>
+          } @else {
+            <div class="empty-state">Aún no hay períodos registrados.</div>
+          }
+        </p-card>
+
+        <p-card styleClass="panel-card">
+          <ng-template pTemplate="header">
+            <div class="panel-header">
+              <div>
+                <span class="eyebrow">Prioridad</span>
+                <h3>Alertas</h3>
+                <p>Lo más importante para revisar primero.</p>
+              </div>
+            </div>
+          </ng-template>
+
+          <div class="alert-list">
+            <div class="alert-row" [class.alert-row--danger]="totalMora > 0">
+              <i class="pi pi-exclamation-circle"></i>
+              <div>
+                <strong>{{ morosos.length }} propietarios en mora</strong>
+                <span>{{ currency(totalMora) }} pendiente por recuperar</span>
+              </div>
+            </div>
+            <div class="alert-row" [class.alert-row--warning]="latestPeriod && latestCollectionPct < 90">
+              <i class="pi pi-chart-line"></i>
+              <div>
+                <strong>{{ latestCollectionPct }}% de recaudación</strong>
+                <span>{{ latestPeriod ? 'Del último período registrado' : 'Sin período para evaluar' }}</span>
+              </div>
+            </div>
+            <div class="alert-row" [class.alert-row--warning]="openPeriodsCount > 0">
+              <i class="pi pi-calendar-clock"></i>
+              <div>
+                <strong>{{ openPeriodsCount }} períodos abiertos</strong>
+                <span>Períodos no cerrados o aún en proceso</span>
+              </div>
+            </div>
+          </div>
+        </p-card>
+      </div>
+    }
+  }
+</div>

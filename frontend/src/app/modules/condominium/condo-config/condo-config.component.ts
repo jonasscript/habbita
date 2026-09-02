@@ -35,6 +35,8 @@ export class CondoConfigComponent implements OnInit {
   private conf = inject(ConfirmationService);
 
   saving = false;
+  uploadingLogo = false;
+  logoPreviewUrl = '';
   billingModeOptions = [
     { label: 'Gastos y porcentaje', value: 'EXPENSE_PERCENTAGE' },
     { label: 'Cuota fija', value: 'FIXED_FEE' },
@@ -50,6 +52,7 @@ export class CondoConfigComponent implements OnInit {
   // ── General config form ──────────────────────────────────────
   form = this.fb.group({
     name:             ['', Validators.required],
+    legalName:        [''],
     adminEmail:       ['', [Validators.required, Validators.email]],
     terminologyPreset: ['CONDO'],
     moduleLabel:      ['Condominio', Validators.required],
@@ -73,6 +76,7 @@ export class CondoConfigComponent implements OnInit {
         if (!cfg) return;
         this.form.patchValue({
           name:             cfg.name,
+          legalName:        cfg.legal_name || '',
           adminEmail:       cfg.admin_email,
           terminologyPreset: this.matchTerminologyPreset(cfg),
           moduleLabel:      cfg.module_label || 'Condominio',
@@ -89,6 +93,7 @@ export class CondoConfigComponent implements OnInit {
           moraRate:         cfg.mora_rate,
           moraGraceDays:    cfg.mora_grace_days,
         });
+        this.logoPreviewUrl = cfg.logo_url || '';
       },
     });
   }
@@ -117,13 +122,41 @@ export class CondoConfigComponent implements OnInit {
     if (this.form.invalid) return;
     this.saving = true;
     this.svc.saveConfig(this.form.value as any).subscribe({
-      next: () => {
+      next: (cfg) => {
+        this.logoPreviewUrl = cfg.logo_url || this.logoPreviewUrl;
+        window.dispatchEvent(new CustomEvent('condo-config-updated'));
         this.msg.add({ severity: 'success', summary: 'Configuración guardada' });
         this.saving = false;
       },
       error: (err) => {
         this.msg.add({ severity: 'error', summary: 'Error', detail: err.error?.message });
         this.saving = false;
+      },
+    });
+  }
+
+  onLogoSelected(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+
+    if (!['image/png', 'image/jpeg'].includes(file.type)) {
+      this.msg.add({ severity: 'warn', summary: 'Formato no válido', detail: 'Sube un logo PNG o JPG.' });
+      return;
+    }
+
+    this.uploadingLogo = true;
+    this.svc.uploadConfigLogo(file).subscribe({
+      next: (cfg) => {
+        this.logoPreviewUrl = cfg.logo_url || '';
+        window.dispatchEvent(new CustomEvent('condo-config-updated'));
+        this.msg.add({ severity: 'success', summary: 'Logo actualizado' });
+        this.uploadingLogo = false;
+      },
+      error: (err) => {
+        this.msg.add({ severity: 'error', summary: 'Error', detail: err.error?.message || 'No se pudo subir el logo.' });
+        this.uploadingLogo = false;
       },
     });
   }

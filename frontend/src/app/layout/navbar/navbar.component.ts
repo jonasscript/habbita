@@ -1,9 +1,9 @@
-import { Component, inject } from '@angular/core';
+import { Component, OnDestroy, OnInit, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ButtonModule } from 'primeng/button';
 import { MenuModule } from 'primeng/menu';
 import { AuthService } from '../../core/services/auth.service';
-import { MenuItem } from 'primeng/api';
+import { CondominiumService } from '../../shared/models/condominium.service';
 
 @Component({
   selector: 'app-navbar',
@@ -12,7 +12,9 @@ import { MenuItem } from 'primeng/api';
   template: `
     <header class="navbar">
       <div class="navbar-left">
-        
+        @if (condoLogoUrl) {
+          <img class="brand-logo" [src]="condoLogoUrl" [alt]="condoName || 'Logo de ciudadela'" />
+        }
       </div>
       <div class="navbar-right">
         <span class="user-name">{{ auth.currentUser?.email }}</span>
@@ -35,6 +37,33 @@ import { MenuItem } from 'primeng/api';
     .user-name { font-size: .85rem; color: #6b7280; }
   `],
 })
-export class NavbarComponent {
+export class NavbarComponent implements OnInit, OnDestroy {
   auth = inject(AuthService);
+  private condoSvc = inject(CondominiumService);
+
+  condoLogoUrl = '';
+  condoName = '';
+  private readonly configUpdatedHandler = () => this.loadBranding();
+
+  ngOnInit() {
+    this.loadBranding();
+    window.addEventListener('condo-config-updated', this.configUpdatedHandler);
+  }
+
+  ngOnDestroy() {
+    window.removeEventListener('condo-config-updated', this.configUpdatedHandler);
+  }
+
+  private loadBranding() {
+    this.condoSvc.getConfig().subscribe({
+      next: (cfg) => {
+        this.condoLogoUrl = cfg?.logo_url || '';
+        this.condoName = cfg?.name || '';
+      },
+      error: () => {
+        this.condoLogoUrl = '';
+        this.condoName = '';
+      },
+    });
+  }
 }

@@ -34,7 +34,6 @@ const authenticate = async (req, _res, next) => {
     role_code: user.role_code,
     role_name: user.role_name,
     role: user.role_code,
-    legacy_role: user.legacy_role,
     is_active: user.is_active,
     is_system_admin: isSystemAdminCode(user.role_code),
   };

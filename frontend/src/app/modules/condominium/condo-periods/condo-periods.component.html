@@ -56,6 +56,10 @@
               <button *appCan="periodPermissions.delete" pButton icon="pi pi-trash" [rounded]="true" [text]="true" severity="danger"
                 (click)="confirmDelete(p)" pTooltip="Eliminar período" [disabled]="deleting"></button>
             }
+            @if (p.status === 'CLOSED') {
+              <button *appCan="periodPermissions.reopen" pButton icon="pi pi-lock-open" [rounded]="true" [text]="true" severity="warning"
+                (click)="confirmReopen(p)" pTooltip="Reabrir período" [loading]="reopeningPeriodId === p.id"></button>
+            }
           </td>
         }
       </tr>

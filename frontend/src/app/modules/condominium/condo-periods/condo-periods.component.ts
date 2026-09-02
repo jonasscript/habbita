@@ -93,6 +93,7 @@ export class CondoPeriodsComponent implements OnInit {
     delete: 'condo_periods.delete',
     generate: 'condo_periods.generate',
     close: 'condo_periods.close',
+    reopen: 'condo_periods.reopen',
   } as const;
 
   readonly paymentPermissions = {
@@ -110,6 +111,7 @@ export class CondoPeriodsComponent implements OnInit {
   loading   = false;
   saving    = false;
   deleting  = false;
+  reopeningPeriodId = '';
   showDialog = false;
   editingPeriod: CondoExpensePeriod | null = null;
 
@@ -168,6 +170,7 @@ export class CondoPeriodsComponent implements OnInit {
       this.periodPermissions.view,
       this.periodPermissions.update,
       this.periodPermissions.delete,
+      this.periodPermissions.reopen,
     ]);
   }
 
@@ -584,6 +587,35 @@ export class CondoPeriodsComponent implements OnInit {
       this.msg.add({ severity: 'error', summary: 'Error', detail: err.error?.message });
       this.saving = false;
     }
+  }
+
+  confirmReopen(period: CondoExpensePeriod) {
+    if (!this.can(this.periodPermissions.reopen) || period.status !== 'CLOSED') return;
+    this.confirm.confirm({
+      header: 'Reabrir período',
+      icon: 'pi pi-exclamation-triangle',
+      message: `Se reabrirá ${this.monthName(period.month)} ${period.year}. Esto permitirá modificar/eliminar registros de pago. ¿Deseas continuar?`,
+      acceptLabel: 'Reabrir',
+      rejectLabel: 'Cancelar',
+      acceptButtonStyleClass: 'p-button-warning',
+      accept: () => this.reopenPeriod(period),
+    });
+  }
+
+  reopenPeriod(period: CondoExpensePeriod) {
+    if (!this.can(this.periodPermissions.reopen) || period.status !== 'CLOSED') return;
+    this.reopeningPeriodId = period.id;
+    this.svc.reopenPeriod(period.id).subscribe({
+      next: () => {
+        this.msg.add({ severity: 'success', summary: 'Período reabierto', detail: `${this.monthName(period.month)} ${period.year}` });
+        this.reopeningPeriodId = '';
+        this.load();
+      },
+      error: err => {
+        this.msg.add({ severity: 'error', summary: 'No se pudo reabrir', detail: err.error?.message || 'Intenta nuevamente.' });
+        this.reopeningPeriodId = '';
+      },
+    });
   }
 
   fixedRowsFromOwners(owners: CondoOwner[], defaultFixedFee: number, useOwnerOverrides = true): FixedFeeDraftRow[] {

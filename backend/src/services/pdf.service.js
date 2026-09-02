@@ -4,10 +4,31 @@ const MONTHS_ES = [
   '', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
   'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
 ];
+const MONTHS_SHORT_ES = [
+  '', 'Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun',
+  'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic',
+];
 
 const fmt = (n) => `$${parseFloat(n || 0).toFixed(2)}`;
 const configuredUnitLabel = (value) => value || 'Unidad';
 const roundMoney = (n) => Math.round((parseFloat(n || 0)) * 100) / 100;
+const formatReceiptDate = (value) => {
+  if (!value) return '—';
+  if (typeof value === 'string') {
+    const match = value.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (match) return `${match[3]}, ${MONTHS_SHORT_ES[Number(match[2])]}, ${match[1]}`;
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return `${String(date.getDate()).padStart(2, '0')}, ${MONTHS_SHORT_ES[date.getMonth() + 1]}, ${date.getFullYear()}`;
+};
+const receiptPeriodLabel = (record) => {
+  const monthName = record.month ? MONTHS_ES[record.month] : '';
+  if (monthName && record.year) return `${monthName} ${record.year}`;
+  if (Number(record.amountForMora || 0) > 0 && Number(record.amountForPeriod || 0) <= 0) return 'Varios meses';
+  if (Number(record.amountForMora || 0) > 0) return 'Periodo y varios meses';
+  return 'Pago registrado';
+};
 const actualProvisionSavings = (expectedProvision, totalCollected, totalOperatingExpenses) => {
   const expected = parseFloat(expectedProvision) || 0;
   if (expected <= 0) return 0;
@@ -478,6 +499,9 @@ const balanceRow = (doc, label, value, opts = {}) => {
     labelColor = '#1e293b',
     indent = 0,
     note = '',
+    valueX = 440,
+    valueWidth = 105,
+    valueAlign = 'right',
   } = opts;
   const y = doc.y;
   const left = 52 + indent;
@@ -487,8 +511,26 @@ const balanceRow = (doc, label, value, opts = {}) => {
   const labelEndY = doc.y;
   doc.y = y;
   doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? 10 : 9).fillColor(color);
-  doc.text(value, 440, y, { width: 105, align: 'right' });
-  doc.y = Math.max(labelEndY, y + 12) + 4;
+  doc.text(value, valueX, y, { width: valueWidth, align: valueAlign });
+  const valueEndY = doc.y;
+  doc.y = Math.max(labelEndY, valueEndY, y + 12) + 4;
+};
+
+const balanceTextBlock = (doc, label, value, opts = {}) => {
+  const {
+    labelColor = '#1e293b',
+    color = '#1e293b',
+    maxHeight = 64,
+  } = opts;
+  const text = String(value || '—').replace(/\s+/g, ' ').trim();
+  doc.font('Helvetica-Bold').fontSize(9).fillColor(labelColor)
+    .text(label, 52, doc.y, { width: 493 });
+  doc.moveDown(0.25);
+  const y = doc.y;
+  const height = Math.min(doc.heightOfString(text, { width: 493, lineGap: 2 }), maxHeight);
+  doc.font('Helvetica').fontSize(9).fillColor(color)
+    .text(text, 52, y, { width: 493, align: 'left', lineGap: 2, height, ellipsis: true });
+  doc.y = y + height + 6;
 };
 
 const balanceHeading = (doc, title, fill = '#eff6ff') => {
@@ -502,6 +544,272 @@ const balanceHeading = (doc, title, fill = '#eff6ff') => {
 const balanceDivider = (doc, color = '#cbd5e1') => {
   doc.moveTo(40, doc.y).lineTo(555, doc.y).stroke(color);
   doc.moveDown(0.45);
+};
+
+const formatLongDateEs = (value = new Date()) => {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value || '');
+  return date.toLocaleDateString('es-EC', { year: 'numeric', month: 'long', day: 'numeric' });
+};
+
+const formatEmissionDate = (value = new Date()) => {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value || '');
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}h${String(date.getMinutes()).padStart(2, '0')}`;
+};
+
+const loadPdfLogoBuffer = async (logoUrl) => {
+  if (!logoUrl) return null;
+  try {
+    if (/^data:image\/(png|jpe?g);base64,/i.test(logoUrl)) {
+      return Buffer.from(logoUrl.split(',')[1], 'base64');
+    }
+    const response = await fetch(logoUrl);
+    if (!response.ok) return null;
+    const contentType = response.headers.get('content-type') || '';
+    const looksSupported = /image\/(png|jpe?g)/i.test(contentType) || /\.(png|jpe?g)(\?|$)/i.test(logoUrl);
+    if (!looksSupported) return null;
+    return Buffer.from(await response.arrayBuffer());
+  } catch (_) {
+    return null;
+  }
+};
+
+const drawFormalHeader = (doc, title, {
+  condoName,
+  moduleLabel = 'Condominio',
+  legalName = '',
+  logoBuffer = null,
+} = {}) => {
+  const top = 42;
+  const displayName = String(condoName || 'HABBITA').trim().toUpperCase();
+  const subtitle = String(legalName || '').trim().toUpperCase()
+    || `ADMINISTRACION DE ${String(moduleLabel || 'Condominio').toUpperCase()}`;
+  if (logoBuffer) {
+    try {
+      doc.image(logoBuffer, 52, top - 2, { fit: [78, 78], align: 'center', valign: 'center' });
+    } catch (_) {
+      doc.save();
+      doc.circle(94, 78, 30).fill('#e0f2fe');
+      doc.font('Helvetica-Bold').fontSize(28).fillColor('#007c91').text('H', 83, 60, { width: 22, align: 'center' });
+      doc.restore();
+    }
+  } else {
+    doc.save();
+    doc.circle(94, 78, 30).fill('#e0f2fe');
+    doc.font('Helvetica-Bold').fontSize(28).fillColor('#007c91').text('H', 83, 60, { width: 22, align: 'center' });
+    doc.restore();
+  }
+  doc.font('Helvetica-Bold').fontSize(24).fillColor('#000000')
+    .text(displayName, 145, top + 8, { width: 390 });
+  doc.font('Helvetica').fontSize(11).fillColor('#000000')
+    .text(subtitle, 145, top + 42, { width: 390 });
+  doc.moveDown(3.2);
+  doc.font('Helvetica-Bold').fontSize(14).fillColor('#000000').text(title, 40, doc.y, { align: 'center' });
+  doc.moveDown(1.5);
+};
+
+const formalHeader = async (doc, title, {
+  condoName,
+  moduleLabel = 'Condominio',
+  legalName = '',
+  logoUrl = '',
+} = {}) => {
+  drawFormalHeader(doc, title, {
+    condoName,
+    moduleLabel,
+    legalName,
+    logoBuffer: await loadPdfLogoBuffer(logoUrl),
+  });
+};
+
+const formalInfoRows = (doc, rows, startX = 50, labelWidth = 145, valueWidth = 360) => {
+  for (const [label, value] of rows) {
+    const y = doc.y;
+    doc.font('Helvetica').fontSize(11).fillColor('#000000')
+      .text(`${label}:`, startX, y, { width: labelWidth });
+    doc.text(String(value || '-'), startX + labelWidth + 10, y, { width: valueWidth });
+    doc.y = y + 18;
+  }
+};
+
+const formatLegalIssueDateEs = (value = new Date(), city = 'Guayaquil') => {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return `${city}, a la fecha de emisión.`;
+  const day = date.getDate();
+  const month = MONTHS_ES[date.getMonth() + 1] || '';
+  const year = date.getFullYear();
+  return `${city}, a los ${day} días del mes de ${String(month).toLowerCase()} de ${year}.`;
+};
+
+const drawBulletParagraph = (doc, text, repeatHeader) => {
+  ensureFormalSpace(doc, 46, repeatHeader);
+  const y = doc.y;
+  doc.font('Helvetica-Bold').fontSize(12).fillColor('#000000').text('•', 72, y, { width: 16 });
+  doc.font('Helvetica').fontSize(10.5).fillColor('#000000')
+    .text(text, 96, y, { width: 430, lineGap: 3 });
+  doc.y = Math.max(doc.y, y + 26);
+  doc.moveDown(0.35);
+};
+
+const drawDebtCertificateNotesAndSignatures = (doc, {
+  condoName,
+  legalName = '',
+  owner,
+  unitLabel = 'Unidad',
+  issuedAt = new Date(),
+  repeatHeader = '',
+} = {}) => {
+  ensureFormalSpace(doc, 85, repeatHeader);
+  doc.moveDown(1.2);
+  doc.font('Helvetica').fontSize(11).fillColor('#000000').text('NOTA:', 50, doc.y);
+  doc.moveDown(0.65);
+
+  const legalTitle = String(legalName || '').trim().toUpperCase();
+  if (legalTitle) {
+    doc.font('Helvetica').fontSize(10.5).fillColor('#000000').text(legalTitle, 72, doc.y, { width: 470 });
+    doc.moveDown(0.5);
+  }
+
+  drawBulletParagraph(
+    doc,
+    'Recuerde cancelar a tiempo sus cuotas de convenio, asi como sus alicuotas ordinarias y extraordinarias.',
+    repeatHeader
+  );
+  drawBulletParagraph(
+    doc,
+    'En caso de no estar de acuerdo con el saldo pendiente expuesto en el presente estado de cuenta, acercarse a la Administración para regularizar en el plazo de 4 días laborables, pasado el plazo indicado se considerará como aceptado por el Residente los valores aquí detallados.',
+    repeatHeader
+  );
+
+  ensureFormalSpace(doc, 76, repeatHeader);
+  doc.font('Helvetica').fontSize(10.5).fillColor('#000000')
+    .text('Con sus pagos puntuales podemos mantener bella y segura nuestra urbanización recuerde que todos somos responsables de mantener en buen estado la misma.', 50, doc.y, { width: 500, lineGap: 3 });
+  doc.moveDown(0.45);
+  doc.text('Para más información comuníquese con nuestra administración', 50, doc.y, { width: 500 });
+  doc.moveDown(0.9);
+
+  ensureFormalSpace(doc, 124, repeatHeader);
+  const condoDisplayName = String(condoName || 'HABBITA').trim().toUpperCase();
+  const legalDisplayName = legalTitle ? ` (${legalTitle})` : '';
+  const propertyLabel = `${configuredUnitLabel(unitLabel)} ${owner?.apartmentNumber || owner?.unit_number || '-'}`;
+  doc.font('Helvetica-Bold').fontSize(11).fillColor('#000000').text('CERTIFICACIÓN Y DECLARACIÓN:', 50, doc.y);
+  doc.moveDown(0.4);
+  doc.font('Helvetica').fontSize(10.5).fillColor('#000000')
+    .text(`El suscrito Administrador de ${condoDisplayName}${legalDisplayName}, CERTIFICA que la presente liquidación de valores corresponde a las alícuotas ordinarias, extraordinarias y gastos comunes vencidos y actualmente exigibles al propietario del ${propertyLabel}, conforme a las actas de asamblea y reglamento interno de la urbanización.`, 50, doc.y, { width: 500, lineGap: 3, align: 'justify' });
+  doc.moveDown(0.45);
+  doc.text(`Para constancia y fines legales en la vía judicial (Art. 356.3 del COGEP), se firma la presente certificación en ${formatLegalIssueDateEs(issuedAt)}`, 50, doc.y, { width: 500, lineGap: 3, align: 'justify' });
+  doc.moveDown(0.8);
+
+  ensureFormalSpace(doc, 30, repeatHeader);
+  const availableBottom = doc.page.height - doc.page.margins.bottom;
+  const lineY = Math.min(Math.max(doc.y + 28, availableBottom - 58), availableBottom - 30);
+  doc.moveTo(92, lineY).lineTo(260, lineY).stroke('#000000');
+  doc.moveTo(330, lineY).lineTo(498, lineY).stroke('#000000');
+  doc.font('Helvetica').fontSize(10).fillColor('#000000')
+    .text('Firma Administración', 92, lineY + 8, { width: 168, align: 'center' })
+    .text('Firma Tesorero', 330, lineY + 8, { width: 168, align: 'center' });
+  doc.y = lineY + 32;
+};
+
+const ensureFormalSpace = (doc, height, topTitle = '') => {
+  const bottom = doc.page.height - doc.page.margins.bottom - 20;
+  if (doc.y + height <= bottom) return false;
+  doc.addPage();
+  if (typeof topTitle === 'function') {
+    topTitle();
+  } else if (topTitle) {
+    doc.font('Helvetica-Bold').fontSize(11).fillColor('#000000')
+      .text(topTitle, 50, doc.y, { width: 495, align: 'center' });
+    doc.moveDown(0.6);
+  }
+  return true;
+};
+
+const drawFormalTable = (doc, columns, rows, opts = {}) => {
+  const tableLeft = opts.left || 50;
+  const tableWidth = columns.reduce((sum, column) => sum + column.width, 0);
+  const headerHeight = 18;
+  const minRowHeight = opts.minRowHeight || 18;
+  const headerFill = opts.headerFill || '#7ec8e3';
+  const repeatTitle = opts.repeatTitle || '';
+  const repeatHeader = opts.repeatHeader || repeatTitle;
+
+  const drawHeader = () => {
+    const y = doc.y;
+    let x = tableLeft;
+    doc.rect(tableLeft, y, tableWidth, headerHeight).fillAndStroke(headerFill, '#000000');
+    for (const column of columns) {
+      doc.rect(x, y, column.width, headerHeight).stroke('#000000');
+      doc.font('Helvetica').fontSize(10).fillColor('#000000')
+        .text(column.label, x + 4, y + 4, { width: column.width - 8, align: column.align || 'left' });
+      x += column.width;
+    }
+    doc.y = y + headerHeight;
+  };
+
+  drawHeader();
+  for (const row of rows) {
+    const height = Math.max(
+      minRowHeight,
+      ...columns.map((column, index) => doc.heightOfString(String(row[index] ?? ''), {
+        width: column.width - 8,
+        align: column.align || 'left',
+      }) + 8),
+    );
+    const pageBefore = doc.page;
+    ensureFormalSpace(doc, height + headerHeight, repeatHeader);
+    if (doc.page !== pageBefore) drawHeader();
+    const y = doc.y;
+    let x = tableLeft;
+    for (const [index, column] of columns.entries()) {
+      doc.rect(x, y, column.width, height).stroke('#000000');
+      doc.font('Helvetica').fontSize(10).fillColor('#000000')
+        .text(String(row[index] ?? ''), x + 4, y + 5, {
+          width: column.width - 8,
+          align: column.align || 'left',
+        });
+      x += column.width;
+    }
+    doc.y = y + height;
+  }
+  doc.moveDown(1);
+};
+
+const paymentDocumentNumber = (record) => (
+  String(record.sourceReference || '')
+    .replace(/[^a-zA-Z0-9-]/g, '')
+    .slice(0, 120)
+);
+
+const paymentDescription = (record) => {
+  const pieces = [
+    record.sourceReference ? `REF.${record.sourceReference}` : '',
+    record.paymentDate ? `FECHA ${String(record.paymentDate).slice(0, 10)}` : '',
+    record.unitNumber ? `${configuredUnitLabel(record.unitLabelShort || record.unitLabel)} ${record.unitNumber}` : '',
+    receiptPeriodLabel(record).toUpperCase(),
+  ].filter(Boolean);
+  return pieces.join(' - ');
+};
+
+const receiptDetailRows = (record, appliedMoraPeriods = []) => {
+  const rows = [];
+  const addPeriod = (month, year, amount, label = 'Gastos Comunes (Alicuota Ordinaria)') => {
+    rows.push([
+      label,
+      month ? MONTHS_ES[month] : '-',
+      year || '-',
+      Number(amount || 0).toFixed(2),
+    ]);
+  };
+  for (const item of record.paidPeriods || []) {
+    addPeriod(item.month, item.year, item.amount);
+  }
+  for (const item of appliedMoraPeriods || []) {
+    addPeriod(item.debtMonth, item.debtYear, item.amount);
+  }
+  if (!rows.length) addPeriod(record.month, record.year, record.amount, receiptPeriodLabel(record));
+  return rows;
 };
 
 /**
@@ -824,6 +1132,204 @@ const generateShiftSchedulePdf = ({ startDate, endDate, assignments }) =>
     doc.end();
   });
 
+const generateNoDebtCertificatePdf = ({
+  condoName,
+  moduleLabel = 'Condominio',
+  legalName = '',
+  logoUrl = '',
+  owner,
+  issuedAt = new Date(),
+  unitLabel = 'Unidad',
+}) =>
+  new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ margin: 48, size: 'A4' });
+    const chunks = [];
+    doc.on('data', c => chunks.push(c));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    (async () => {
+      const dateText = issuedAt.toLocaleDateString('es-EC', { year: 'numeric', month: 'long', day: 'numeric' });
+
+      await formalHeader(doc, 'CERTIFICADO DE NO ADEUDAR EXPENSAS', { condoName, moduleLabel, legalName, logoUrl });
+
+      balanceHeading(doc, 'DATOS DEL PROPIETARIO');
+      balanceRow(doc, 'Propietario', owner.fullName || owner.name || 'Propietario');
+      balanceRow(doc, configuredUnitLabel(unitLabel), owner.apartmentNumber || owner.unit_number || '—');
+      if (owner.email) balanceRow(doc, 'Correo', owner.email);
+      doc.moveDown(1.5);
+
+      doc.font('Helvetica').fontSize(12).fillColor('#1e293b')
+        .text(
+          `Por medio del presente se certifica que el propietario indicado se encuentra al dia en el pago de expensas, alicuotas y saldos registrados en el sistema a la fecha de emision de este documento.`,
+          { align: 'justify', lineGap: 4 }
+        );
+      doc.moveDown(1);
+      balanceRow(doc, 'Saldo pendiente registrado', fmt(0), { bold: true, color: '#16a34a' });
+      balanceRow(doc, 'Fecha de emision', dateText);
+
+      doc.moveDown(3);
+      doc.moveTo(160, doc.y).lineTo(435, doc.y).stroke('#94a3b8');
+      doc.moveDown(0.4);
+      doc.fontSize(10).fillColor('#64748b').text('Administracion', { align: 'center' });
+      doc.moveDown(2);
+      doc.fontSize(8).fillColor('#94a3b8')
+        .text('Documento generado automaticamente por HABBITA.', { align: 'center' });
+      doc.end();
+    })().catch(reject);
+  });
+
+const generateDebtCertificatePdf = ({
+  condoName,
+  moduleLabel = 'Condominio',
+  legalName = '',
+  logoUrl = '',
+  owner,
+  issuedAt = new Date(),
+  unitLabel = 'Unidad',
+  debtPeriods = [],
+  totalPending = 0,
+  moraAmount = 0,
+  periodPending = 0,
+}) =>
+  new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ margin: 48, size: 'A4' });
+    const chunks = [];
+    doc.on('data', c => chunks.push(c));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    (async () => {
+      const logoBuffer = await loadPdfLogoBuffer(logoUrl);
+      const headerOptions = { condoName, moduleLabel, legalName, logoBuffer };
+      const repeatDebtHeader = () => drawFormalHeader(doc, 'CERTIFICADO DE DEUDA', headerOptions);
+
+      drawFormalHeader(doc, 'CERTIFICADO DE DEUDA', headerOptions);
+      formalInfoRows(doc, [
+        ['Dirección', `${configuredUnitLabel(unitLabel)} ${owner.apartmentNumber || '-'}`],
+        ['Código Catastral', '-'],
+        ['Cédula', '-'],
+        ['Propietario', owner.fullName || owner.name || 'Propietario'],
+        ['Fecha de corte', formatLongDateEs(issuedAt)],
+      ]);
+      doc.moveDown(1.1);
+
+      const residualMora = Math.max(0, Number(moraAmount || 0) - Number(periodPending || 0));
+      const rows = (debtPeriods || []).map(period => ([
+        'Gastos Comunes (Alicuota Ordinaria)',
+        period.month ? MONTHS_ES[period.month] : '-',
+        period.year || '-',
+        Number(period.pendingAmount || 0).toFixed(2),
+        '-',
+        Number(period.pendingAmount || 0).toFixed(2),
+      ]));
+      if (residualMora > 0.01) {
+        rows.push(['Mora sin período asociado', '-', '-', residualMora.toFixed(2), '-', residualMora.toFixed(2)]);
+      }
+      if (!rows.length) {
+        rows.push(['Sin valores pendientes registrados', '-', '-', '0.00', '-', '0.00']);
+      }
+
+      drawFormalTable(doc, [
+        { label: 'Detalle de la deuda', width: 210 },
+        { label: 'Mes', width: 70 },
+        { label: 'Año', width: 60, align: 'right' },
+        { label: 'Valor', width: 60, align: 'right' },
+        { label: 'Recargo', width: 60, align: 'right' },
+        { label: 'Saldo', width: 60, align: 'right' },
+      ], rows, { repeatHeader: repeatDebtHeader });
+
+      const total = Number(totalPending || 0);
+      const totalLeft = 250;
+      const totalY = doc.y;
+      doc.rect(totalLeft, totalY, 190, 18).stroke('#000000');
+      doc.rect(totalLeft + 190, totalY, 80, 18).stroke('#000000');
+      doc.font('Helvetica').fontSize(10).fillColor('#000000')
+        .text('Total capital adeudado', totalLeft + 5, totalY + 4, { width: 180 })
+        .text(total.toFixed(2), totalLeft + 195, totalY + 4, { width: 70, align: 'right' });
+      doc.rect(totalLeft, totalY + 18, 190, 18).stroke('#000000');
+      doc.rect(totalLeft + 190, totalY + 18, 80, 18).stroke('#000000');
+      doc.text('Total capital más recargos', totalLeft + 5, totalY + 22, { width: 260 })
+        .text(total.toFixed(2), totalLeft + 195, totalY + 22, { width: 70, align: 'right' });
+      doc.y = totalY + 58;
+
+      drawDebtCertificateNotesAndSignatures(doc, {
+        condoName,
+        legalName,
+        owner,
+        unitLabel,
+        issuedAt,
+        repeatHeader: repeatDebtHeader,
+      });
+
+      doc.end();
+    })().catch(reject);
+  });
+
+const generatePaymentRecordReceiptPdf = ({ condoName, unitLabel = 'Unidad', record, appliedMoraPeriods = [], includeMoraDetail = true }) =>
+  new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ margin: 48, size: 'A4' });
+    const chunks = [];
+    doc.on('data', c => chunks.push(c));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    (async () => {
+      await formalHeader(doc, 'COMPROBANTE DE PAGO', {
+        condoName,
+        moduleLabel: record.moduleLabel || 'Condominio',
+        legalName: record.legalName,
+        logoUrl: record.logoUrl,
+      });
+      formalInfoRows(doc, [
+        ['Dirección', `${configuredUnitLabel(unitLabel)} ${record.unitNumber || '-'}`],
+        ['Código Catastral', '-'],
+        ['Cédula', '-'],
+        ['Propietario', record.ownerName || 'Propietario'],
+        ['Fecha de emisión', formatEmissionDate(new Date())],
+        ['Valor', `USD ${Number(record.amount || 0).toFixed(2)}`],
+        ['Comprobante No.', paymentDocumentNumber(record)],
+        ['Descripción', paymentDescription(record)],
+      ]);
+      if (record.notes) {
+        doc.moveDown(0.2);
+        doc.font('Helvetica').fontSize(10).fillColor('#000000')
+          .text(String(record.notes).replace(/\s+/g, ' '), 205, doc.y, { width: 330, lineGap: 2, height: 34, ellipsis: true });
+      }
+      doc.moveDown(1.1);
+
+      const detailRows = includeMoraDetail
+        ? receiptDetailRows(record, appliedMoraPeriods)
+        : receiptDetailRows(record, []);
+      drawFormalTable(doc, [
+        { label: 'Detalle de las alícuotas pagadas', width: 280 },
+        { label: 'Mes', width: 70 },
+        { label: 'Año', width: 55, align: 'right' },
+        { label: 'Valor', width: 65, align: 'right' },
+      ], detailRows, { left: 80, repeatTitle: 'COMPROBANTE DE PAGO' });
+
+      const totalX = 430;
+      const totalY = doc.y - 12;
+      doc.rect(totalX, totalY, 55, 18).stroke('#000000');
+      doc.rect(totalX + 55, totalY, 65, 18).stroke('#000000');
+      doc.font('Helvetica').fontSize(10).fillColor('#000000')
+        .text('Total', totalX + 5, totalY + 4, { width: 45 })
+        .text(Number(record.amount || 0).toFixed(2), totalX + 60, totalY + 4, { width: 55, align: 'right' });
+      doc.y = totalY + 92;
+
+      ensureFormalSpace(doc, 80);
+      const lineY = doc.y;
+      doc.moveTo(92, lineY).lineTo(260, lineY).stroke('#000000');
+      doc.moveTo(330, lineY).lineTo(498, lineY).stroke('#000000');
+      doc.font('Helvetica').fontSize(10).fillColor('#000000')
+        .text('Recibido por:', 92, lineY + 6, { width: 160 })
+        .text('Cédula:', 92, lineY + 24, { width: 160 })
+        .text('Revisado por:', 330, lineY + 6, { width: 160 })
+        .text('Cédula:', 330, lineY + 24, { width: 160 });
+      doc.end();
+    })().catch(reject);
+  });
+
 module.exports = {
   generatePayrollPdf,
   generateAliquotPdf,
@@ -831,5 +1337,8 @@ module.exports = {
   generatePeriodSummaryPdf,
   generateAliquotEmailSummaryPdf,
   generateBalancePdf,
+  generateNoDebtCertificatePdf,
+  generateDebtCertificatePdf,
+  generatePaymentRecordReceiptPdf,
   generateShiftSchedulePdf,
 };

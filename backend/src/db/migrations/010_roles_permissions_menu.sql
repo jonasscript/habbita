@@ -111,7 +111,8 @@ FROM (VALUES
   ('ADMIN', 'Administrador del sistema', 'Acceso total a configuración, seguridad y operación.'),
   ('ADMINISTRADOR', 'Administrador operativo', 'Gestión operativa del sistema. Reemplaza al antiguo HR.'),
   ('SUPERVISOR', 'Supervisor', 'Supervisión y operación limitada.'),
-  ('EMPLEADO', 'Empleado', 'Acceso básico autenticado.')
+  ('EMPLEADO', 'Empleado', 'Acceso básico autenticado.'),
+  ('PROPIETARIO', 'Propietario', 'Acceso al portal de propietarios para consultar y cargar comprobantes.')
 ) AS seed(code, name, description)
 ON CONFLICT (code) DO UPDATE SET
   name = EXCLUDED.name,
@@ -122,22 +123,45 @@ ON CONFLICT (code) DO UPDATE SET
 ALTER TABLE users
   ADD COLUMN IF NOT EXISTS role_id VARCHAR(36) REFERENCES roles(id);
 
-UPDATE users u
-SET role_id = r.id
-FROM roles r
-WHERE u.role_id IS NULL
-  AND r.code = CASE u.role::TEXT
-    WHEN 'ADMIN' THEN 'ADMIN'
-    WHEN 'HR' THEN 'ADMINISTRADOR'
-    WHEN 'SUPERVISOR' THEN 'SUPERVISOR'
-    ELSE 'EMPLEADO'
-  END;
+DO $$ BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'users'
+      AND column_name = 'role'
+  ) THEN
+    UPDATE users u
+    SET role_id = r.id
+    FROM roles r
+    WHERE u.role_id IS NULL
+      AND r.code = CASE u.role::TEXT
+        WHEN 'ADMIN' THEN 'ADMIN'
+        WHEN 'HR' THEN 'ADMINISTRADOR'
+        WHEN 'ADMINISTRADOR' THEN 'ADMINISTRADOR'
+        WHEN 'SUPERVISOR' THEN 'SUPERVISOR'
+        WHEN 'PROPIETARIO' THEN 'PROPIETARIO'
+        ELSE 'EMPLEADO'
+      END;
+  END IF;
+END $$;
+
+UPDATE users
+SET role_id = (SELECT id FROM roles WHERE code = 'EMPLEADO')
+WHERE role_id IS NULL;
 
 ALTER TABLE users
   ALTER COLUMN role_id SET DEFAULT 'c75ae217-7853-3529-a4f8-218aeb3f96e7';
 
 ALTER TABLE users
   ALTER COLUMN role_id SET NOT NULL;
+
+ALTER TABLE users DROP COLUMN IF EXISTS role;
+
+DO $$ BEGIN
+  DROP TYPE IF EXISTS user_role;
+EXCEPTION WHEN OTHERS THEN NULL;
+END $$;
 
 INSERT INTO permission_components (id, code, name, description)
 SELECT pg_temp.rbac_seed_id('component:' || seed.code), seed.code, seed.name, seed.description
@@ -162,6 +186,7 @@ FROM (VALUES
   ('condo_config', 'Configuración', 'Configuración del módulo'),
   ('condo_funds', 'Fondos', 'Fondos y movimientos'),
   ('condo_provisions', 'Provisiones', 'Catálogo de provisiones'),
+  ('owner_portal', 'Portal cliente', 'Portal de propietarios para consultar estado y cargar comprobantes'),
   ('users', 'Usuarios', 'Gestión de usuarios'),
   ('roles', 'Roles', 'Gestión de roles'),
   ('permissions', 'Permisos', 'Gestión de permisos'),
@@ -184,6 +209,7 @@ FROM (VALUES
   ('approve', 'Aprobar', 'Aprobar o revisar solicitudes'),
   ('generate', 'Generar', 'Generar procesos del módulo'),
   ('close', 'Cerrar', 'Cerrar períodos'),
+  ('reopen', 'Reabrir', 'Reabrir períodos cerrados'),
   ('import', 'Importar', 'Importar datos'),
   ('upload', 'Subir archivos', 'Cargar archivos o comprobantes'),
   ('send_email', 'Enviar email', 'Enviar correos del sistema'),
@@ -247,6 +273,11 @@ FROM (VALUES
   ('condominium_funds', 'Fondos Reserva', '/condominium/funds', 'pi-wallet', 'condominium', 89, TRUE),
   ('condominium_provisions', 'Provisiones', '/condominium/provisions', 'pi-shield', 'condominium', 90, TRUE),
   ('condominium_reports', 'Reportes', '/condominium/reports', 'pi-chart-bar', 'condominium', 91, TRUE),
+  ('owner_portal', 'Portal cliente', '/cliente', 'pi-id-card', NULL, 95, TRUE),
+  ('owner_portal_summary', 'Resumen', '/cliente/resumen', 'pi-chart-line', 'owner_portal', 96, TRUE),
+  ('owner_portal_payments', 'Pagos', '/cliente/pagos', 'pi-cloud-upload', 'owner_portal', 97, TRUE),
+  ('owner_portal_history', 'Historial', '/cliente/historial', 'pi-list', 'owner_portal', 98, TRUE),
+  ('owner_portal_profile', 'Perfil', '/cliente/perfil', 'pi-user', 'owner_portal', 99, TRUE),
   ('security', 'Seguridad', '/security', 'pi-lock', NULL, 100, TRUE),
   ('security_roles', 'Roles', '/security/roles', 'pi-id-card', 'security', 101, TRUE),
   ('security_permissions', 'Permisos', '/security/permissions', 'pi-key', 'security', 102, TRUE),
@@ -305,6 +336,17 @@ WHERE r.code = 'EMPLEADO'
   AND a.code = 'view'
 ON CONFLICT DO NOTHING;
 
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id
+FROM roles r
+JOIN permissions p ON TRUE
+JOIN permission_components c ON c.id = p.component_id
+JOIN permission_actions a ON a.id = p.action_id
+WHERE r.code = 'PROPIETARIO'
+  AND c.code = 'owner_portal'
+  AND a.code IN ('view','update','upload')
+ON CONFLICT DO NOTHING;
+
 INSERT INTO role_menu_options (role_id, menu_option_id)
 SELECT r.id, mo.id
 FROM roles r
@@ -337,6 +379,19 @@ SELECT r.id, mo.id
 FROM roles r
 JOIN menu_options mo ON mo.name IN ('dashboard','vacations','shifts')
 WHERE r.code = 'EMPLEADO'
+ON CONFLICT DO NOTHING;
+
+INSERT INTO role_menu_options (role_id, menu_option_id)
+SELECT r.id, mo.id
+FROM roles r
+JOIN menu_options mo ON mo.name IN (
+  'owner_portal',
+  'owner_portal_summary',
+  'owner_portal_payments',
+  'owner_portal_history',
+  'owner_portal_profile'
+)
+WHERE r.code = 'PROPIETARIO'
 ON CONFLICT DO NOTHING;
 
 CREATE INDEX IF NOT EXISTS idx_users_role_id ON users(role_id);

@@ -3,16 +3,24 @@
 <div class="page">
       <div class="page-header">
         <h2>Reporte de Morosidad</h2>
+        <div class="header-actions">
+          <button pButton type="button" icon="pi pi-file-excel" label="Excel" severity="success"
+            [outlined]="true" [disabled]="!filteredOwners.length" (click)="exportExcel()"></button>
+          <button pButton type="button" icon="pi pi-file-pdf" label="PDF" severity="danger"
+            [outlined]="true" [disabled]="!filteredOwners.length" (click)="exportPdf()"></button>
+          <button pButton type="button" icon="pi pi-filter" [label]="activeFilterCount ? 'Filtros (' + activeFilterCount + ')' : 'Filtros'"
+            (click)="showFilters=true"></button>
+        </div>
       </div>
 
-      @if (!loading && owners.length === 0) {
+      @if (!loading && filteredOwners.length === 0) {
         <div class="empty-state">
-          <i class="pi pi-check-circle text-4xl text-green-500"></i>
-          <p>No hay co-propietarios con mora. Todo al día.</p>
+          <i class="pi pi-search text-4xl text-color-secondary"></i>
+          <p>{{ owners.length === 0 ? 'No hay co-propietarios con mora. Todo al día.' : 'No hay registros con los filtros seleccionados.' }}</p>
         </div>
       }
 
-      <p-table [value]="owners" [loading]="loading" stripedRows>
+      <p-table [value]="filteredOwners" [loading]="loading" stripedRows>
         <ng-template pTemplate="header">
           <tr>
             <th>{{ unitLabelShort }}</th>
@@ -28,7 +36,7 @@
             <td><strong>{{ owner.apartmentNumber }}</strong></td>
             <td>{{ owner.fullName }}</td>
             <td>{{ owner.email }}</td>
-            <td>{{ owner.participationPct }}%</td>
+            <td>{{ participationLabel(owner.participationPct) }}</td>
             <td>
               <span class="mora-badge">${{ owner.moraAmount | number:'1.2-2' }}</span>
               <button *appCan="'condo_morosidad.manage_mora'" pButton icon="pi pi-dollar" label="Pagar mora" [text]="true" size="small"
@@ -46,12 +54,83 @@
         </ng-template>
       </p-table>
 
-      @if (owners.length > 0) {
+      @if (filteredOwners.length > 0) {
         <div class="total-row">
           <strong>Total mora acumulada:</strong>
           <span class="mora-badge">${{ totalMora | number:'1.2-2' }}</span>
+          <small>{{ filteredOwners.length }} de {{ owners.length }} registro(s)</small>
         </div>
       }
+
+      <p-sidebar [(visible)]="showFilters" position="right" styleClass="mora-filter-sidebar">
+        <ng-template pTemplate="header">
+          <div class="filter-sidebar-title">
+            <i class="pi pi-filter"></i>
+            <strong>Filtros</strong>
+          </div>
+        </ng-template>
+
+        <div class="filter-panel">
+          <label class="filter-field">
+            <span>Propietario o {{ unitLabelShort }}</span>
+            <input pInputText [(ngModel)]="ownerFilter" placeholder="Nombre, email o unidad" />
+          </label>
+
+          <div class="filter-grid">
+            <label class="filter-field">
+              <span>Desde</span>
+              <input pInputText type="date" [(ngModel)]="dateFrom" />
+            </label>
+            <label class="filter-field">
+              <span>Hasta</span>
+              <input pInputText type="date" [(ngModel)]="dateTo" />
+            </label>
+          </div>
+
+          <div class="filter-grid">
+            <label class="filter-field">
+              <span>Mora mínima</span>
+              <p-inputNumber [(ngModel)]="minMora" [min]="0" [minFractionDigits]="2" [maxFractionDigits]="2"
+                prefix="$" styleClass="w-full" inputStyleClass="w-full" />
+            </label>
+            <label class="filter-field">
+              <span>Mora máxima</span>
+              <p-inputNumber [(ngModel)]="maxMora" [min]="0" [minFractionDigits]="2" [maxFractionDigits]="2"
+                prefix="$" styleClass="w-full" inputStyleClass="w-full" />
+            </label>
+          </div>
+
+          <label class="filter-field">
+            <span>Ordenar</span>
+            <select [(ngModel)]="sortMode">
+              <option value="MORA_DESC">Mora de mayor a menor</option>
+              <option value="MORA_ASC">Mora de menor a mayor</option>
+              <option value="UNIT_ASC">{{ unitLabelShort }} ascendente</option>
+              <option value="OWNER_ASC">Propietario A-Z</option>
+            </select>
+          </label>
+
+          <label class="filter-check">
+            <input type="checkbox" [(ngModel)]="onlyWithDebtPeriods" />
+            <span>Solo con períodos de deuda</span>
+          </label>
+          <label class="filter-check">
+            <input type="checkbox" [(ngModel)]="onlyWithMoraPayments" />
+            <span>Solo con abonos registrados</span>
+          </label>
+
+          <div class="filter-summary">
+            <strong>{{ filteredOwners.length }}</strong>
+            <span>registro(s) encontrados</span>
+          </div>
+
+          <div class="filter-actions">
+            <button pButton type="button" label="Limpiar" icon="pi pi-refresh" [outlined]="true"
+              severity="secondary" (click)="resetFilters()"></button>
+            <button pButton type="button" label="Aplicar" icon="pi pi-check" (click)="showFilters=false"></button>
+          </div>
+        </div>
+      </p-sidebar>
 
       <p-dialog [(visible)]="showDebtPeriods" header="Períodos que generaron mora" [modal]="true"
         [style]="{ width: '780px', maxWidth: '96vw' }" [draggable]="false">
@@ -87,6 +166,13 @@
             </p-table>
           } @else {
             <p class="text-color-secondary">Esta mora no tiene períodos asociados; pudo haber sido registrada manualmente.</p>
+          }
+
+          @if ((selectedOwner.unassignedMoraAmount || 0) > 0.01) {
+            <div class="unassigned-mora-note">
+              <span>Ajuste o mora sin período asociado</span>
+              <strong>{{ selectedOwner.unassignedMoraAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+            </div>
           }
 
           @if ((selectedOwner.moraPayments?.length || 0) > 0) {

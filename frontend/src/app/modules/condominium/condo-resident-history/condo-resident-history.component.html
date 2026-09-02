@@ -1,0 +1,481 @@
+<p-toast></p-toast>
+
+<div class="resident-history-page">
+  <header class="page-header">
+    <div>
+      <h1>Historial de residente</h1>
+      <p>Ficha del propietario, pagos recibidos, cartera vencida y estado de cuenta.</p>
+    </div>
+    <div class="page-actions">
+      @if (canShowResidentPaymentAction) {
+        <button
+          pButton
+          icon="pi pi-dollar"
+          label="Registrar pago"
+          [loading]="savingResidentPayment"
+          (click)="openResidentPaymentDialog()">
+        </button>
+      }
+      <button
+        *appCan="permissions.downloadPdf"
+        pButton
+        icon="pi pi-file-pdf"
+        label="Cert. deuda"
+        severity="danger"
+        [loading]="downloadingCertificate"
+        [disabled]="!statement"
+        pTooltip="Descargar certificado de deuda"
+        tooltipPosition="left"
+        [appendTo]="'body'"
+        [fitContent]="true"
+        (click)="downloadCertificate()">
+      </button>
+    </div>
+  </header>
+
+  <section class="owner-lookup">
+    <div class="owner-search-block">
+      <span class="panel-label">Buscar propietario</span>
+      <p-dropdown
+        class="owner-select"
+        [options]="ownerOptions"
+        [(ngModel)]="selectedOwnerId"
+        optionLabel="label"
+        optionValue="id"
+        [filter]="true"
+        filterBy="label,fullName,apartmentNumber,compactUnit,searchKey"
+        [showClear]="true"
+        [loading]="loadingOwners"
+        [placeholder]="'Nombre o ' + unitLabelShort + ' (ej. A1, A-1 o Mz A Villa 1)'"
+        (onChange)="loadStatement()">
+      </p-dropdown>
+    </div>
+    @if (statement) {
+      <div class="owner-inline">
+        <strong>{{ statement.owner.fullName }}</strong>
+        <span><i class="pi pi-building"></i>{{ unitDisplay(statement.owner.apartmentNumber) }}</span>
+        <span><i class="pi pi-envelope"></i>{{ statement.owner.email || 'Sin correo' }}</span>
+        <span><i class="pi pi-phone"></i>{{ statement.owner.phone || 'Sin teléfono' }}</span>
+      </div>
+      <div class="lookup-metrics">
+        <div class="metric">
+          <span>Alícuotas emitidas</span>
+          <strong>{{ statement.summary.totalCharged | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+        </div>
+        <div class="metric">
+          <span>Alícuotas pagadas</span>
+          <strong>{{ statement.summary.totalPaid | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+        </div>
+        <div class="metric">
+          <span>Mora cubierta</span>
+          <strong>{{ statement.summary.totalAppliedToMora | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+        </div>
+        <div class="metric" [class.pending]="statement.summary.currentMora > 0">
+          <span>Mora pendiente</span>
+          <strong>{{ statement.summary.currentMora | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+        </div>
+      </div>
+    }
+  </section>
+
+  @if (!selectedOwnerId) {
+    <div class="empty-state">
+      <i class="pi pi-search"></i>
+      <span>Seleccione un residente para consultar la información.</span>
+    </div>
+  }
+
+  @if (loadingStatement) {
+    <div class="empty-state">
+      <i class="pi pi-spinner pi-spin"></i>
+      <span>Cargando información del propietario...</span>
+    </div>
+  }
+
+  @if (statement) {
+    <section class="tables-tabs-panel">
+      <p-tabView styleClass="resident-history-tabs">
+        <p-tabPanel header="Reporte alícuotas">
+          <div class="table-panel tab-table-panel aliquot-report-panel">
+            <div class="section-title">
+              <div>
+                <h3>Reporte alícuotas</h3>
+                <span>{{ aliquotReportRows.length }} período(s) emitido(s)</span>
+              </div>
+              <p-tag [value]="statement.isDebtFree ? 'Al día' : 'Con mora'" [severity]="statement.isDebtFree ? 'success' : 'danger'"></p-tag>
+            </div>
+            <div class="table-scroll">
+            <p-table [value]="aliquotReportRows" [loading]="loadingStatement"
+              stripedRows responsiveLayout="scroll" styleClass="p-datatable-sm full-height-table">
+              <ng-template pTemplate="header">
+                <tr>
+                  <th>Alícuota</th>
+                  <th>Estado alícuota</th>
+                  <th class="text-right">Valor emitido</th>
+                  <th class="text-right">Pagado a la alícuota</th>
+                  <th class="text-right">Saldo</th>
+                </tr>
+              </ng-template>
+              <ng-template pTemplate="body" let-row>
+                <tr>
+                  <td>{{ historyPeriodLabel(row) }}</td>
+                  <td><p-tag [value]="aliquotReportStatusLabel(row)" [severity]="aliquotReportStatusSeverity(row)"></p-tag></td>
+                  <td class="text-right">{{ row.chargedAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+                  <td class="text-right">{{ row.paidAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+                  <td class="text-right" [class.danger-text]="row.pendingAmount > 0">
+                    {{ row.pendingAmount | currency:'USD':'symbol-narrow':'1.2-2' }}
+                  </td>
+                </tr>
+              </ng-template>
+              <ng-template pTemplate="emptymessage">
+                <tr><td colspan="5" class="text-center text-color-secondary p-3">Sin alícuotas emitidas para este propietario.</td></tr>
+              </ng-template>
+            </p-table>
+            </div>
+          </div>
+        </p-tabPanel>
+
+        <p-tabPanel header="Pagos registrados">
+          <div class="table-panel tab-table-panel payments-panel primary-payments-panel">
+            <div class="section-title payments-title">
+              <div>
+                <h3>Pagos registrados</h3>
+                <span>{{ filteredPaymentTransactions.length }} de {{ paymentTransactions.length }} pago(s) recibido(s)</span>
+              </div>
+              <span class="p-input-icon-left payments-search">
+                <i class="pi pi-search"></i>
+                <input pInputText [(ngModel)]="paymentsSearch" placeholder="Buscar monto o fecha" />
+              </span>
+            </div>
+            <div class="table-scroll">
+            <p-table [value]="filteredPaymentTransactions" [loading]="loadingStatement"
+              stripedRows responsiveLayout="scroll" styleClass="p-datatable-sm full-height-table">
+              <ng-template pTemplate="header">
+                <tr>
+                  <th>Fecha</th>
+                  <th>Origen</th>
+                  <th>Destino pago</th>
+                  <th class="text-right">Pago recibido</th>
+                  <th class="text-right">A período</th>
+                  <th class="text-right">A mora</th>
+                  <th>Soporte original</th>
+                  <th>PDF generado</th>
+                </tr>
+              </ng-template>
+              <ng-template pTemplate="body" let-transaction>
+                <tr>
+                  <td>{{ transaction.paymentDate | date:'dd/MM/yy' }}</td>
+                  <td>
+                    <div class="source-cell">
+                      <span>{{ transactionSourceLabel(transaction) }}</span>
+                      @if (transaction.sourceReference) {
+                        <small>{{ transaction.sourceReference }}</small>
+                      }
+                    </div>
+                  </td>
+                  <td>
+                    @if (transaction.amountForMora > 0) {
+                      <button pButton icon="pi pi-list-check" [label]="transactionPeriodLabel(transaction)" [text]="true" size="small" severity="info"
+                        pTooltip="Ver períodos de cartera vencida cubiertos"
+                        [appendTo]="'body'" [fitContent]="true"
+                        (click)="openMoraPeriods(transaction)">
+                      </button>
+                    } @else {
+                      {{ transactionPeriodLabel(transaction) }}
+                    }
+                  </td>
+                  <td class="text-right amount-strong">{{ transaction.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+                  <td class="text-right">{{ transaction.amountForPeriod | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+                  <td class="text-right">{{ transaction.amountForMora | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+                  <td>
+                    @if (transaction.proofUrl) {
+                      <button pButton icon="pi pi-paperclip" [rounded]="true" [text]="true" size="small" severity="secondary"
+                        pTooltip="Ver soporte adjunto"
+                        [appendTo]="'body'" [fitContent]="true"
+                        (click)="openTransactionProof(transaction)">
+                      </button>
+                    } @else {
+                      <span class="muted-dash">—</span>
+                    }
+                  </td>
+                  <td>
+                    <button pButton icon="pi pi-download" label="Comprobante" [text]="true" size="small" severity="success"
+                      [loading]="downloadingTransactionReceiptId === transaction.id"
+                      pTooltip="Descargar comprobante de pago generado"
+                      [appendTo]="'body'" [fitContent]="true"
+                      (click)="downloadTransactionReceipt(transaction)">
+                    </button>
+                  </td>
+                </tr>
+              </ng-template>
+              <ng-template pTemplate="emptymessage">
+                <tr><td colspan="8" class="text-center text-color-secondary p-3">Sin pagos registrados para este propietario.</td></tr>
+              </ng-template>
+            </p-table>
+            </div>
+          </div>
+        </p-tabPanel>
+
+        <p-tabPanel header="Cartera vencida">
+          <div class="table-panel tab-table-panel debt-panel">
+            <div class="section-title">
+              <div>
+                <h3>Cartera vencida</h3>
+                <span>{{ statement.debtPeriods.length }} período(s) pendiente(s)</span>
+              </div>
+              <p-tag [value]="statement.isDebtFree ? 'Al día' : 'Pendiente'" [severity]="statement.isDebtFree ? 'success' : 'danger'"></p-tag>
+            </div>
+            <div class="table-scroll">
+            <p-table [value]="statement.debtPeriods" [loading]="loadingStatement"
+              stripedRows responsiveLayout="scroll" styleClass="p-datatable-sm full-height-table">
+              <ng-template pTemplate="header">
+                <tr>
+                  <th>Período</th>
+                  <th class="text-right">Total</th>
+                  <th class="text-right">Pagado</th>
+                  <th class="text-right">Saldo</th>
+                  <th>Acción</th>
+                </tr>
+              </ng-template>
+              <ng-template pTemplate="body" let-period>
+                <tr>
+                  <td>{{ period.month && period.year ? months[period.month] + ' ' + period.year : '—' }}</td>
+                  <td class="text-right">{{ period.totalDue | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+                  <td class="text-right">{{ period.amountPaid | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+                  <td class="text-right danger-text">{{ period.pendingAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+                  <td>
+                    @if (canRegisterResidentPeriodPayment) {
+                      <button pButton icon="pi pi-dollar" label="Pagar" [text]="true" size="small"
+                        (click)="openResidentPaymentDialog(period.paymentId)"></button>
+                    } @else {
+                      <span class="muted-dash">—</span>
+                    }
+                  </td>
+                </tr>
+              </ng-template>
+              <ng-template pTemplate="emptymessage">
+                <tr><td colspan="5" class="text-center text-color-secondary p-3">Sin cartera vencida.</td></tr>
+              </ng-template>
+            </p-table>
+            </div>
+          </div>
+        </p-tabPanel>
+
+        <p-tabPanel header="Estado de cuenta">
+          <div class="table-panel tab-table-panel account-panel">
+            <div class="section-title account-title">
+              <div>
+                <h3>Estado de cuenta</h3>
+                <span>{{ filteredHistory.length }} de {{ statement.history.length }} movimiento(s)</span>
+              </div>
+              <div class="section-actions">
+                <button
+                  *appCan="permissions.downloadPdf"
+                  pButton
+                  icon="pi pi-file-pdf"
+                  label="Certificado deuda"
+                  severity="danger"
+                  [loading]="downloadingCertificate"
+                  pTooltip="Descargar certificado de deuda"
+                  [appendTo]="'body'"
+                  [fitContent]="true"
+                  (click)="downloadCertificate()">
+                </button>
+                <button pButton icon="pi pi-filter-slash" [text]="true" severity="secondary" pTooltip="Limpiar filtros del estado de cuenta"
+                  [appendTo]="'body'" [fitContent]="true" (click)="clearFilters()"></button>
+              </div>
+            </div>
+
+            <div class="account-filters">
+              <span class="p-input-icon-left filter-owner-priority">
+                <i class="pi pi-search"></i>
+                <input pInputText [(ngModel)]="historyPeriod" placeholder="Período: agosto, 2026..." />
+              </span>
+              <input pInputText type="date" [(ngModel)]="historyDateFrom" />
+              <input pInputText type="date" [(ngModel)]="historyDateTo" />
+              <p-inputNumber [(ngModel)]="historyAmountMin" [min]="0" [minFractionDigits]="2" prefix="$"
+                placeholder="Monto mín." inputStyleClass="w-full" styleClass="w-full" />
+              <p-inputNumber [(ngModel)]="historyAmountMax" [min]="0" [minFractionDigits]="2" prefix="$"
+                placeholder="Monto máx." inputStyleClass="w-full" styleClass="w-full" />
+              <p-dropdown [options]="movementOptions" [(ngModel)]="movementType" optionLabel="label" optionValue="value"></p-dropdown>
+              <p-dropdown [options]="sortOptions" [(ngModel)]="sortBy" optionLabel="label" optionValue="value"></p-dropdown>
+              <p-dropdown [options]="sortDirOptions" [(ngModel)]="sortDir" optionLabel="label" optionValue="value"></p-dropdown>
+            </div>
+
+            <div class="table-scroll">
+            <p-table [value]="filteredHistory" [loading]="loadingStatement"
+              stripedRows responsiveLayout="scroll" styleClass="p-datatable-sm account-table full-height-table">
+              <ng-template pTemplate="header">
+                <tr>
+                  <th>Fecha</th>
+                  <th>Movimiento</th>
+                  <th>Período</th>
+                  <th>Estado</th>
+                  <th class="text-right">Cargo</th>
+                  <th class="text-right">Pago</th>
+                  <th class="text-right">Saldo cuenta</th>
+                </tr>
+              </ng-template>
+              <ng-template pTemplate="body" let-row>
+                <tr>
+                  <td>{{ row.movementDate | date:'dd/MM/yy' }}</td>
+                  <td>
+                    <div class="movement-cell">
+                      <span class="movement-icon" [class.charge]="row.movementType === 'CHARGE'" [class.payment]="row.movementType !== 'CHARGE'">
+                        <i [class]="historyIcon(row)"></i>
+                      </span>
+                      <div>
+                        <strong>{{ historyLabel(row) }}</strong>
+                        <small>{{ statusHint(row) }}</small>
+                      </div>
+                    </div>
+                  </td>
+                  <td>{{ historyPeriodLabel(row) }}</td>
+                  <td><p-tag [value]="statusLabel(row.status)" [severity]="statusSeverity(row.status)"></p-tag></td>
+                  <td class="text-right">{{ row.chargedAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+                  <td class="text-right">{{ row.paidAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+                  <td class="text-right" [class.danger-text]="row.balanceAfter > 0">
+                    {{ row.balanceAfter | currency:'USD':'symbol-narrow':'1.2-2' }}
+                  </td>
+                </tr>
+              </ng-template>
+              <ng-template pTemplate="emptymessage">
+                <tr><td colspan="7" class="text-center text-color-secondary p-3">Sin movimientos para los filtros seleccionados.</td></tr>
+              </ng-template>
+            </p-table>
+            </div>
+          </div>
+        </p-tabPanel>
+      </p-tabView>
+    </section>
+  }
+</div>
+
+<p-dialog [(visible)]="showResidentPaymentDialog" header="Registrar pago del residente" [modal]="true"
+  [style]="{ width: '520px', maxWidth: '96vw' }" [draggable]="false">
+  @if (statement) {
+    <div class="resident-payment-dialog">
+      <div class="payment-context">
+        <strong>{{ unitDisplay(statement.owner.apartmentNumber) }} - {{ statement.owner.fullName }}</strong>
+        <span>Saldo pendiente: {{ statement.summary.pendingAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
+      </div>
+
+      <div class="field">
+        <label>Deuda a cancelar *</label>
+        <p-dropdown [options]="residentPaymentTargets" [(ngModel)]="residentPaymentTarget"
+          optionLabel="label" optionValue="value" class="w-full"
+          (onChange)="onResidentPaymentTargetChange()">
+        </p-dropdown>
+      </div>
+
+      <div class="field">
+        <label>Monto *</label>
+        <p-inputNumber [(ngModel)]="residentPaymentAmount" [min]="0.01" [max]="residentPaymentMaxAmount"
+          [minFractionDigits]="2" prefix="$" inputStyleClass="w-full" styleClass="w-full" />
+        @if (residentPaymentMaxAmount > 0) {
+          <small class="text-color-secondary">Máximo disponible: {{ residentPaymentMaxAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</small>
+        }
+      </div>
+
+      <div class="field">
+        <label>Nro. comprobante de pago *</label>
+        <input pInputText [(ngModel)]="residentPaymentReference" maxlength="120" class="w-full" placeholder="Ej. 71674445" />
+      </div>
+
+      <div class="field">
+        <label>Fecha de pago *</label>
+        <input pInputText type="date" [(ngModel)]="residentPaymentDate" class="w-full" />
+      </div>
+
+      <div class="field">
+        <label>Notas</label>
+        <textarea pInputTextarea [(ngModel)]="residentPaymentNotes" rows="3" class="w-full"></textarea>
+      </div>
+
+      <div class="field payment-proof-field">
+        <label>Comprobante @if (!residentPaymentRequiresFile) { <small class="text-color-secondary">(opcional)</small> } @else { <small class="danger-text">(obligatorio para mora)</small> }</label>
+        @if (residentPaymentFile) {
+          <div class="payment-proof-selected">
+            <i class="pi pi-paperclip"></i>
+            <span>{{ residentPaymentFile.name }}</span>
+            <button pButton icon="pi pi-times" [rounded]="true" [text]="true" severity="danger" type="button" (click)="clearResidentPaymentFile()"></button>
+          </div>
+        } @else {
+          <label class="payment-proof-picker">
+            <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" hidden (change)="onResidentPaymentFileSelect($event)" />
+            <i class="pi pi-upload"></i> Adjuntar comprobante
+          </label>
+        }
+      </div>
+
+      @if (residentPaymentTarget !== 'MORA' && statement.summary.currentMora > 0) {
+        <div class="payment-note">
+          <i class="pi pi-info-circle"></i>
+          <span>Si existe mora, el registro aplica prioridad a la cartera vencida y luego al período seleccionado.</span>
+        </div>
+      }
+    </div>
+  }
+  <ng-template pTemplate="footer">
+    <button pButton label="Cancelar" [outlined]="true" severity="secondary" (click)="showResidentPaymentDialog = false"></button>
+    <button pButton label="Registrar pago" icon="pi pi-check" [loading]="savingResidentPayment"
+      [disabled]="!residentPaymentValid" (click)="registerResidentPayment()"></button>
+  </ng-template>
+</p-dialog>
+
+<p-dialog [(visible)]="showMoraDialog" header="Períodos cubiertos con el pago" [modal]="true"
+  [style]="{ width: '640px', maxWidth: '96vw' }" [draggable]="false">
+  @if (selectedMoraTransaction) {
+    <div class="mora-dialog-summary">
+      <div>
+        <span>Total aplicado a mora</span>
+        <strong>{{ selectedMoraTransaction.amountForMora | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+      </div>
+      <div>
+        <span>Pago recibido</span>
+        <strong>{{ selectedMoraTransaction.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+      </div>
+    </div>
+
+    @if ((selectedMoraTransaction.moraApplications || []).length > 0) {
+      <p-table [value]="selectedMoraTransaction.moraApplications || []" stripedRows styleClass="p-datatable-sm">
+        <ng-template pTemplate="header">
+          <tr>
+            <th>Período</th>
+            <th class="text-right">Aplicado a mora</th>
+            <th class="text-right">Pendiente</th>
+            <th>Tipo</th>
+          </tr>
+        </ng-template>
+        <ng-template pTemplate="body" let-period>
+          <tr>
+            <td>{{ moraPeriodLabel(period) }}</td>
+            <td class="text-right">{{ period.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+            <td class="text-right" [class.danger-text]="(period.debtCurrentPending || 0) > 0">
+              {{ (period.debtCurrentPending || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}
+            </td>
+            <td>{{ period.paymentType === 'DIRECT' ? 'Abono directo' : 'Excedente de pago' }}</td>
+          </tr>
+        </ng-template>
+      </p-table>
+    } @else {
+      <div class="empty-state compact">
+        <i class="pi pi-info-circle"></i>
+        <span>Detalle histórico no disponible.</span>
+      </div>
+    }
+  }
+</p-dialog>
+
+<p-dialog [(visible)]="showProofDialog" [header]="selectedProofTitle" [modal]="true"
+  [style]="{ width: '900px', maxWidth: '96vw' }" [draggable]="false" (onHide)="closeProofDialog()">
+  @if (selectedProofSafeUrl) {
+    <div class="proof-dialog-body">
+      <iframe [src]="selectedProofSafeUrl" title="Comprobante"></iframe>
+    </div>
+  }
+  <ng-template pTemplate="footer">
+    <button pButton label="Abrir en nueva pestaña" icon="pi pi-external-link" [text]="true" (click)="openSelectedProofInNewTab()"></button>
+    <button pButton label="Cerrar" severity="secondary" (click)="closeProofDialog()"></button>
+  </ng-template>
+</p-dialog>

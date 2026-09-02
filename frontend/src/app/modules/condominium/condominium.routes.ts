@@ -43,6 +43,11 @@ export const CONDOMINIUM_ROUTES: Routes = [
     loadComponent: () => import('./condo-morosidad/condo-morosidad.component').then(m => m.CondoMorosidadComponent),
   },
   {
+    path: 'resident-history',
+    canActivate: [permissionGuard('condo_reports.view')],
+    loadComponent: () => import('./condo-resident-history/condo-resident-history.component').then(m => m.CondoResidentHistoryComponent),
+  },
+  {
     path: 'config',
     canActivate: [permissionGuard('condo_config.view')],
     loadComponent: () => import('./condo-config/condo-config.component').then(m => m.CondoConfigComponent),

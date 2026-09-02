@@ -2,6 +2,60 @@ const cron = require('node-cron');
 const { query } = require('../config/db');
 const { sendAnnouncementEmail, sendAliquotReminder } = require('../services/email.service');
 
+async function getCondoEmailContext() {
+  const { rows } = await query('SELECT name, admin_email FROM condo_config LIMIT 1');
+  return rows[0] || {};
+}
+
+async function getAnnouncementRecipients(ann) {
+  if (ann.audience === 'OWNERS') {
+    if (ann.delivery_mode === 'SINGLE') {
+      if (!ann.single_owner_id) return [];
+      const { rows } = await query(
+        `SELECT email, name, unit_number
+         FROM condo_owners
+         WHERE id = $1 AND is_active = TRUE AND NULLIF(TRIM(COALESCE(email, '')), '') IS NOT NULL`,
+        [ann.single_owner_id]
+      );
+      return rows;
+    }
+    const { rows } = await query(
+      `SELECT email, name, unit_number
+       FROM condo_owners
+       WHERE is_active = TRUE AND NULLIF(TRIM(COALESCE(email, '')), '') IS NOT NULL`
+    );
+    return rows;
+  }
+
+  if (ann.target_all) {
+    const { rows } = await query(
+      `SELECT email, first_name, last_name FROM employees
+       WHERE status = 'ACTIVE' AND email IS NOT NULL`
+    );
+    return rows;
+  }
+
+  const { rows } = await query(
+    `SELECT e.email, e.first_name, e.last_name
+     FROM announcement_recipients ar
+     JOIN employees e ON e.id = ar.employee_id
+     WHERE ar.announcement_id = $1 AND e.email IS NOT NULL`,
+    [ann.id]
+  );
+  return rows;
+}
+
+async function getAnnouncementAttachments(announcementId) {
+  const { rows } = await query(
+    `SELECT file_name AS filename, file_url AS path, mime_type AS "contentType"
+     FROM announcement_attachments
+     WHERE announcement_id = $1
+     ORDER BY created_at ASC`,
+    [announcementId]
+  );
+  return rows;
+}
+
 const startCronJobs = () => {
   // ── Job 1: Enviar anuncios programados ──────────────────────
   // Corre cada minuto — busca anuncios SCHEDULED cuya scheduled_at <= ahora
@@ -13,26 +67,17 @@ const startCronJobs = () => {
       );
 
       for (const ann of pending) {
-        let recipients = [];
-        if (ann.target_all) {
-          const { rows } = await query(
-            `SELECT email, first_name, last_name FROM employees
-             WHERE status = 'ACTIVE' AND email IS NOT NULL`
-          );
-          recipients = rows;
-        } else {
-          const { rows } = await query(
-            `SELECT e.email, e.first_name, e.last_name
-             FROM announcement_recipients ar
-             JOIN employees e ON e.id = ar.employee_id
-             WHERE ar.announcement_id = $1 AND e.email IS NOT NULL`,
-            [ann.id]
-          );
-          recipients = rows;
-        }
+        const recipients = await getAnnouncementRecipients(ann);
 
         if (ann.send_email && recipients.length) {
-          await sendAnnouncementEmail(ann, recipients);
+          const context = await getCondoEmailContext();
+          const attachments = await getAnnouncementAttachments(ann.id);
+          await sendAnnouncementEmail(ann, recipients, {
+            mode: ann.delivery_mode,
+            replyToEmail: context.admin_email,
+            senderName: context.name || 'HABBITA',
+            attachments,
+          });
         }
 
         await query(

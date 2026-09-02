@@ -20,7 +20,7 @@ import { DropdownModule } from 'primeng/dropdown';
 import { MenuModule } from 'primeng/menu';
 import { MessageService, ConfirmationService, MenuItem } from 'primeng/api';
 import { AliquotEmailJobStatus, CondominiumService } from '../../../shared/models/condominium.service';
-import { AliquotPayment, AliquotPaymentRecord, CondoConfig, CondoExpensePeriod, CondoFixedFeeSource, CondoPeriodExpenseItem, CondoPeriodType, OcrOwnerMatch, OcrScanResult, PaymentExtra, PaymentStatus } from '../../../shared/models/models';
+import { AliquotPayment, AliquotPaymentRecord, CondoConfig, CondoExpensePeriod, CondoFixedFeeSource, CondoPeriodExpenseItem, CondoPeriodType, OcrOwnerMatch, OcrScanResult, PaymentExtra, PaymentStatus, ResidentAppliedMoraPeriod } from '../../../shared/models/models';
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
 import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 import { AuthService } from '../../../core/services/auth.service';
@@ -36,7 +36,9 @@ const EXPENSE_CATEGORY_LABELS: Record<string, string> = {
 };
 type TagSeverity = 'success' | 'info' | 'secondary' | 'contrast' | 'warning' | 'danger' | undefined;
 type BulkReceiptStatus = 'queued' | 'scanning' | 'ready' | 'error' | 'confirming' | 'confirmed';
-type BulkReceiptSource = 'receipt' | 'movement-pdf' | 'movement-row';
+type BulkReceiptSource = 'receipt' | 'movement-pdf' | 'movement-row' | 'movement-excel' | 'movement-excel-row';
+type EmailAttachmentMode = 'WITH_BALANCE' | 'ALIQUOT_ONLY';
+type EmailOptionsTarget = 'bulk' | 'single';
 
 interface BulkReceipt {
   id?: string;
@@ -57,6 +59,14 @@ interface BulkReceipt {
   suggestedByAmount?: boolean;
   movementProofUrl?: string;
   movementProofPublicId?: string;
+  movementSourceType?: 'OCR' | 'BANK_MOVEMENT';
+  movementRowData?: Record<string, unknown>;
+  matchConfidence?: number;
+  matchReason?: string;
+  rowNumber?: number;
+  movementReference?: string;
+  duplicateMovementReference?: boolean;
+  duplicateMessage?: string;
 }
 
 interface AliquotPreviewRow {
@@ -67,6 +77,8 @@ interface AliquotPreviewRow {
   amount: number;
   source?: CondoFixedFeeSource;
 }
+
+type MoraPaymentProof = NonNullable<AliquotPayment['moraPaymentProofs']>[number];
 
 @Component({
   selector: 'app-condo-period-detail',
@@ -81,6 +93,7 @@ interface AliquotPreviewRow {
 })
 export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   @ViewChild('movementPdfInput') movementPdfInput?: ElementRef<HTMLInputElement>;
+  @ViewChild('movementExcelInput') movementExcelInput?: ElementRef<HTMLInputElement>;
 
   private route = inject(ActivatedRoute);
   private svc = inject(CondominiumService);
@@ -108,15 +121,28 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   expenseItems: CondoPeriodExpenseItem[] = [];
   loading = false; generating = false; sending = false; closing = false;
   saving = false; uploadingProof = false; deletingProof = false;
+  deletingPaymentRecordId = '';
+  deletingMoraPaymentRecordId = '';
   sendingPaymentId: string | null = null;
   emailJob: AliquotEmailJobStatus | null = null;
   showEmailJobSummary = false;
+  showEmailOptionsDialog = false;
+  emailOptionsTarget: EmailOptionsTarget = 'bulk';
+  emailOptionsPayment: AliquotPayment | null = null;
+  emailAttachmentMode: EmailAttachmentMode = 'WITH_BALANCE';
+  readonly emailAttachmentOptions = [
+    { label: 'Alícuota + balance general', value: 'WITH_BALANCE' },
+    { label: 'Solo alícuota', value: 'ALIQUOT_ONLY' },
+  ];
   private emailJobPollTimer: ReturnType<typeof setInterval> | null = null;
+  headerActionItems: MenuItem[] = [];
 
   showPaymentDialog = false;
   showProofDialog   = false;
   showExtraDialog   = false;
   showBulkUpload    = false;
+  showCandidateMatchesDialog = false;
+  bulkReceiptSearch = '';
   showProofPreview  = false;
   showPeriodDetails = false;
   showAliquotPreview = false;
@@ -124,6 +150,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   showMoraProofsDialog = false;
   showPaymentRecordsDialog = false;
   selectedPayment: AliquotPayment | null = null;
+  selectedCandidateReceipt: BulkReceipt | null = null;
   selectedMoraProofPayment: AliquotPayment | null = null;
   selectedPaymentRecordsPayment: AliquotPayment | null = null;
   selectedFile: File | null = null;
@@ -136,6 +163,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   showMovementLoading = false;
   bulkReceipts: BulkReceipt[] = [];
   movementPdfFile: File | null = null;
+  movementExcelFile: File | null = null;
   manualPeriods: CondoExpensePeriod[] = [];
   loadingManualPeriods = false;
   loadingAliquotPreview = false;
@@ -213,6 +241,10 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     return this.period?.status !== 'CLOSED' && this.selectedPayment?.status !== 'PAID';
   }
 
+  get canDeletePaymentRecords(): boolean {
+    return this.period?.status !== 'CLOSED' && this.can(this.periodDetailPermissions.delete);
+  }
+
   canManagePaymentExtras(payment: AliquotPayment): boolean {
     return this.period?.status !== 'CLOSED' && payment.status !== 'PAID';
   }
@@ -288,7 +320,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     return unitDisplay(value, this.config, short);
   }
 
-  get headerActionItems(): MenuItem[] {
+  refreshHeaderActionItems() {
     const actions: MenuItem[] = [
       {
         label: 'Ver detalles',
@@ -307,6 +339,13 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
           disabled: this.importingMovements,
           command: () => this.openMovementPdfPicker(),
         },
+        {
+          label: 'Importar movimientos Excel',
+          icon: this.importingMovements ? 'pi pi-spin pi-spinner' : 'pi pi-file-excel',
+          styleClass: 'period-action-excel',
+          disabled: this.importingMovements,
+          command: () => this.openMovementExcelPicker(),
+        },
       );
     }
 
@@ -317,7 +356,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
           icon: this.sending || this.isEmailJobActive ? 'pi pi-spin pi-spinner' : 'pi pi-send',
           styleClass: 'period-action-success',
           disabled: this.sending || this.isEmailJobActive,
-          command: () => this.sendEmails(),
+          command: () => this.openEmailOptions(),
         },
       );
     }
@@ -335,7 +374,13 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
       );
     }
 
-    return actions;
+    this.headerActionItems = actions;
+  }
+
+  openHeaderActionsMenu(event: Event, menu: { model?: MenuItem[]; toggle: (event: Event) => void }) {
+    this.refreshHeaderActionItems();
+    menu.model = this.headerActionItems;
+    menu.toggle(event);
   }
 
   get amountForCurrentPeriod(): number {
@@ -422,6 +467,48 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
       !this.sendingPaymentId;
   }
 
+  canQueueBulkPaymentEmail(payment: AliquotPayment): boolean {
+    return !!payment.owner?.email &&
+      ['PENDING', 'PARTIAL', 'OVERDUE'].includes(payment.status) &&
+      this.emailStatus(payment) !== 'SENT' &&
+      !this.isPaymentEmailBusy(payment);
+  }
+
+  get emailIncludeBalance(): boolean {
+    return this.emailAttachmentMode === 'WITH_BALANCE';
+  }
+
+  get emailOptionsHeader(): string {
+    return this.emailOptionsTarget === 'single' ? 'Enviar correo individual' : 'Enviar correos masivos';
+  }
+
+  get emailOptionsDetail(): string {
+    if (this.emailOptionsTarget === 'single' && this.emailOptionsPayment) {
+      return `${this.unitDisplay(this.emailOptionsPayment.owner?.apartmentNumber || '')} · ${this.emailOptionsPayment.owner?.fullName || 'Propietario'}`;
+    }
+    return `${this.period?.payments?.filter(payment => this.canQueueBulkPaymentEmail(payment)).length || 0} alícuota(s) pendiente(s) con correo registrado`;
+  }
+
+  openEmailOptions(payment?: AliquotPayment) {
+    if (!this.can(this.periodDetailPermissions.sendEmail)) return;
+    if (payment && !this.canSendPaymentEmail(payment)) return;
+    if (!payment && (!this.period || this.sending || this.isEmailJobActive)) return;
+
+    this.emailOptionsTarget = payment ? 'single' : 'bulk';
+    this.emailOptionsPayment = payment || null;
+    this.emailAttachmentMode = 'WITH_BALANCE';
+    this.showEmailOptionsDialog = true;
+  }
+
+  confirmEmailOptions() {
+    this.showEmailOptionsDialog = false;
+    if (this.emailOptionsTarget === 'single' && this.emailOptionsPayment) {
+      this.sendEmailToPayment(this.emailOptionsPayment);
+      return;
+    }
+    this.sendEmails();
+  }
+
   private refreshEmailJobStatus(periodId: string, updateRows = true) {
     this.svc.getAliquotEmailJob(periodId).subscribe({
       next: job => {
@@ -483,6 +570,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
         };
         this.expenseItems = expenseItems;
         this.loading      = false;
+        this.refreshHeaderActionItems();
         if (refreshJob) this.refreshEmailJobStatus(id, false);
       },
       error: () => this.loading = false,
@@ -585,7 +673,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     if (!this.can(this.periodDetailPermissions.sendEmail)) return;
     if (!this.period) return;
     this.sending = true;
-    this.svc.sendAliquotEmails(this.period.id).subscribe({
+    this.svc.sendAliquotEmails(this.period.id, { includeBalance: this.emailIncludeBalance }).subscribe({
       next: (r) => {
         this.emailJob = r;
         this.startEmailJobPolling(this.period!.id);
@@ -613,7 +701,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     if (!this.canSendPaymentEmail(payment)) return;
     const period = this.period!;
     this.sendingPaymentId = payment.id;
-    this.svc.sendAliquotEmail(period.id, payment.id).subscribe({
+    this.svc.sendAliquotEmail(period.id, payment.id, { includeBalance: this.emailIncludeBalance }).subscribe({
       next: r => {
         this.msg.add({
           severity: 'success',
@@ -677,7 +765,10 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     const input = event.target as HTMLInputElement;
     const files = Array.from(input.files || []);
     if (!files.length || !this.period) return;
-    this.bulkReceipts.push(...files.map(file => ({ file, source: 'receipt' as const, status: 'queued' as const })));
+    this.bulkReceipts = [
+      ...this.bulkReceipts,
+      ...files.map(file => ({ file, source: 'receipt' as const, status: 'queued' as const })),
+    ];
     input.value = '';
     void this.processBulkQueue();
   }
@@ -697,9 +788,29 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     this.importMovementPdf(file);
   }
 
+  onMovementExcelSelected(event: Event) {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || !this.period) return;
+    if (!/(\.xlsx|\.xls)$/i.test(file.name)) {
+      this.msg.add({ severity: 'warn', summary: 'Archivo inválido', detail: 'Selecciona un archivo Excel de movimientos.' });
+      return;
+    }
+
+    this.movementExcelFile = file;
+    this.importMovementExcel(file);
+  }
+
   openMovementPdfPicker() {
     if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     this.movementPdfInput?.nativeElement.click();
+  }
+
+  openMovementExcelPicker() {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
+    this.movementExcelInput?.nativeElement.click();
   }
 
   private importMovementPdf(file: File) {
@@ -741,8 +852,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
             movementProofPublicId: result.proofPublicId,
           };
         });
-        this.bulkReceipts = receipts;
-        this.showBulkUpload = true;
+        this.openBulkReceiptResults(this.sortBulkReceiptsByMatches(receipts));
         this.msg.add({
           severity: receipts.length ? 'success' : 'warn',
           summary: receipts.length ? 'Pagos cargados' : 'Sin ingresos',
@@ -753,18 +863,99 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
       },
       error: err => {
         const message = err.error?.message || 'Intenta nuevamente con el PDF de movimientos.';
-        this.bulkReceipts = [{
+        this.openBulkReceiptResults([{
           id: `movement-error-${Date.now()}`,
           file,
           source: 'movement-pdf',
           status: 'error',
           error: message,
           description: 'PDF de movimientos',
-        }];
-        this.showBulkUpload = true;
+        }]);
         this.msg.add({
           severity: 'error',
           summary: 'No se pudieron cargar los pagos',
+          detail: message,
+        });
+        this.importingMovements = false;
+        this.showMovementLoading = false;
+      },
+      complete: () => {
+        this.importingMovements = false;
+        this.showMovementLoading = false;
+      },
+    });
+  }
+
+  private importMovementExcel(file: File) {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
+    if (!this.period) return;
+    this.importingMovements = true;
+    this.showMovementLoading = true;
+    this.bulkReceipts = [];
+    this.svc.importMovementExcel(file, this.period.id).subscribe({
+      next: result => {
+        const receipts: BulkReceipt[] = result.transactions.map((transaction, index) => {
+          const scan: OcrScanResult = {
+            filename: result.filename,
+            extractedData: {
+              sender_name: transaction.description,
+              amount: transaction.amount,
+              date: transaction.paymentDate,
+              bank: 'Excel de movimientos',
+              confidence_score: transaction.matchConfidence ?? null,
+            },
+            matches: transaction.matches,
+            suggestedMatches: transaction.suggestedMatches,
+          };
+          return {
+            id: `${transaction.id}-${Date.now()}-${index}`,
+            file,
+            source: 'movement-excel-row',
+            status: 'ready',
+            scan,
+            match: transaction.matches.length === 1
+              ? transaction.matches[0]
+              : transaction.suggestedMatches?.length === 1
+                ? transaction.suggestedMatches[0]
+                : undefined,
+            amount: transaction.amount,
+            paymentDate: transaction.paymentDate,
+            description: transaction.description,
+            suggestedByAmount: transaction.matches.length === 0 && transaction.suggestedMatches?.length === 1,
+            movementProofUrl: result.proofUrl,
+            movementProofPublicId: result.proofPublicId,
+            movementSourceType: 'BANK_MOVEMENT',
+            movementRowData: transaction.rawColumns,
+            matchConfidence: transaction.matchConfidence,
+            matchReason: transaction.matchReason,
+            rowNumber: transaction.rowNumber,
+            movementReference: transaction.movementReference,
+            duplicateMovementReference: transaction.duplicateMovementReference,
+            duplicateMessage: transaction.duplicateMessage,
+          };
+        });
+        this.openBulkReceiptResults(this.sortBulkReceiptsByMatches(receipts));
+        this.msg.add({
+          severity: receipts.length ? 'success' : 'warn',
+          summary: receipts.length ? 'Movimientos cargados' : 'Sin ingresos',
+          detail: receipts.length
+            ? `${receipts.length} ingreso(s) encontrado(s). Revisa y confirma cada sugerencia.`
+            : 'No se encontraron ingresos con Tipo C para registrar.',
+        });
+      },
+      error: err => {
+        const message = err.error?.message || 'Intenta nuevamente con el Excel de movimientos.';
+        this.openBulkReceiptResults([{
+          id: `movement-excel-error-${Date.now()}`,
+          file,
+          source: 'movement-excel',
+          status: 'error',
+          error: message,
+          description: 'Excel de movimientos',
+        }]);
+        this.msg.add({
+          severity: 'error',
+          summary: 'No se pudieron cargar los movimientos',
           detail: message,
         });
         this.importingMovements = false;
@@ -783,19 +974,49 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     if (this.bulkProcessing || !periodId) return;
     this.bulkProcessing = true;
     try {
-      for (const receipt of this.bulkReceipts) {
+      for (const receipt of [...this.bulkReceipts]) {
         if (receipt.status !== 'queued') continue;
         receipt.status = 'scanning';
         try {
           await this.scanReceipt(receipt, periodId);
+          this.bulkReceipts = this.sortBulkReceiptsByMatches(this.bulkReceipts);
         } catch (err: any) {
           receipt.status = 'error';
           receipt.error = err.error?.message || 'No se pudo leer el comprobante.';
         }
       }
     } finally {
+      this.bulkReceipts = this.sortBulkReceiptsByMatches(this.bulkReceipts);
       this.bulkProcessing = false;
     }
+  }
+
+  private openBulkReceiptResults(receipts: BulkReceipt[]) {
+    this.bulkReceipts = receipts;
+    this.showMovementLoading = false;
+    this.showBulkUpload = false;
+    setTimeout(() => {
+      this.showBulkUpload = true;
+    });
+  }
+
+  private sortBulkReceiptsByMatches(receipts: BulkReceipt[]): BulkReceipt[] {
+    return receipts
+      .map((receipt, index) => ({ receipt, index }))
+      .sort((first, second) => {
+        const firstHasMatch = this.hasBulkReceiptMatch(first.receipt);
+        const secondHasMatch = this.hasBulkReceiptMatch(second.receipt);
+        if (firstHasMatch !== secondHasMatch) return firstHasMatch ? -1 : 1;
+        return first.index - second.index;
+      })
+      .map(item => item.receipt);
+  }
+
+  private hasBulkReceiptMatch(receipt: BulkReceipt): boolean {
+    return !!receipt.match ||
+      !!receipt.manualMatch ||
+      (receipt.scan?.matches?.length || 0) > 0 ||
+      (receipt.scan?.suggestedMatches?.length || 0) > 0;
   }
 
   private async scanReceipt(receipt: BulkReceipt, periodId: string) {
@@ -822,7 +1043,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   retryReceiptOcr(receipt: BulkReceipt) {
     if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     if (receipt.status === 'scanning' || receipt.status === 'confirming' || receipt.status === 'confirmed') return;
-    if (receipt.source === 'movement-pdf' || receipt.source === 'movement-row') {
+    if (receipt.source === 'movement-pdf' || receipt.source === 'movement-row' || receipt.source === 'movement-excel' || receipt.source === 'movement-excel-row') {
       this.retryMovementImport();
       return;
     }
@@ -839,6 +1060,14 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
 
   retryMovementImport() {
     if (!this.can(this.periodDetailPermissions.scanOcr)) return;
+    if (this.bulkReceipts.some(item => item.source === 'movement-excel' || item.source === 'movement-excel-row')) {
+      if (!this.movementExcelFile) {
+        this.msg.add({ severity: 'warn', summary: 'Excel no disponible', detail: 'Vuelve a seleccionar el Excel de movimientos.' });
+        return;
+      }
+      this.importMovementExcel(this.movementExcelFile);
+      return;
+    }
     if (!this.movementPdfFile) {
       this.msg.add({ severity: 'warn', summary: 'PDF no disponible', detail: 'Vuelve a seleccionar el PDF de movimientos.' });
       return;
@@ -853,6 +1082,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
       this.bulkReceipts = this.bulkReceipts.filter(item => item !== receipt);
       if (!this.bulkReceipts.some(item => item.movementProofUrl || item.movementProofPublicId)) {
         this.movementPdfFile = null;
+        this.movementExcelFile = null;
       }
     };
     if (receipt.status === 'confirmed') {
@@ -889,7 +1119,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
 
   canConfirmReceipt(receipt: BulkReceipt): boolean {
     const match = this.receiptMatch(receipt);
-    return !!match && match.paymentStatus !== 'PAID' && !!receipt.amount &&
+    return !receipt.duplicateMovementReference && !!match && match.paymentStatus !== 'PAID' && !!receipt.amount &&
       receipt.status === 'ready' && this.receiptPaymentAmountAllowed(receipt);
   }
 
@@ -904,12 +1134,14 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   receiptTitle(receipt: BulkReceipt): string {
     if (receipt.source === 'movement-pdf') return 'PDF de movimientos';
     if (receipt.source === 'movement-row') return `Movimiento: ${receipt.description || 'Ingreso detectado'}`;
+    if (receipt.source === 'movement-excel') return 'Excel de movimientos';
+    if (receipt.source === 'movement-excel-row') return `Fila ${receipt.rowNumber || 'Excel'}: ${receipt.description || 'Ingreso detectado'}`;
     return receipt.file.name;
   }
 
   receiptSubtitle(receipt: BulkReceipt): string {
     if (receipt.source === 'movement-pdf') return receipt.file.name;
-    if (receipt.source === 'movement-row') {
+    if (receipt.source === 'movement-row' || receipt.source === 'movement-excel-row') {
       const amount = Number(receipt.amount || 0).toFixed(2);
       return `${receipt.paymentDate || 'Sin fecha'} · $${amount}`;
     }
@@ -917,7 +1149,114 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   canPreviewReceipt(receipt: BulkReceipt): boolean {
+    if (receipt.source === 'movement-excel' || receipt.source === 'movement-excel-row') return false;
     return !!receipt.file || !!receipt.movementProofUrl;
+  }
+
+  get filteredBulkReceipts(): BulkReceipt[] {
+    const search = this.bulkReceiptSearch.trim().toLowerCase();
+    if (!search) return this.bulkReceipts;
+    return this.bulkReceipts.filter(receipt => this.bulkReceiptSearchText(receipt).includes(search));
+  }
+
+  private bulkReceiptSearchText(receipt: BulkReceipt): string {
+    const candidates = this.receiptCandidateMatches(receipt)
+      .map(match => `${match.owner.apartmentNumber} ${match.owner.fullName}`)
+      .join(' ');
+    return [
+      this.receiptTitle(receipt),
+      receipt.description,
+      receipt.paymentDate,
+      receipt.amount,
+      receipt.movementReference,
+      receipt.matchReason,
+      receipt.duplicateMessage,
+      candidates,
+    ].filter(value => value !== undefined && value !== null)
+      .join(' ')
+      .toLowerCase();
+  }
+
+  receiptCandidateMatches(receipt: BulkReceipt): OcrOwnerMatch[] {
+    const candidates = [
+      receipt.match,
+      receipt.manualMatch,
+      ...(receipt.scan?.matches || []),
+      ...(receipt.scan?.suggestedMatches || []),
+    ].filter(Boolean) as OcrOwnerMatch[];
+    const seen = new Set<string>();
+    return candidates.filter(match => {
+      if (seen.has(match.paymentId)) return false;
+      seen.add(match.paymentId);
+      return true;
+    });
+  }
+
+  get selectedReceiptCandidateMatches(): OcrOwnerMatch[] {
+    return this.selectedCandidateReceipt
+      ? this.receiptCandidateMatches(this.selectedCandidateReceipt)
+      : [];
+  }
+
+  openReceiptCandidateMatches(receipt: BulkReceipt) {
+    if (!this.receiptCandidateMatches(receipt).length) return;
+    this.selectedCandidateReceipt = receipt;
+    this.showCandidateMatchesDialog = true;
+  }
+
+  selectCandidateFromDialog(match: OcrOwnerMatch) {
+    if (!this.selectedCandidateReceipt) return;
+    this.selectReceiptCandidate(this.selectedCandidateReceipt, match);
+    this.showCandidateMatchesDialog = false;
+  }
+
+  selectReceiptCandidate(receipt: BulkReceipt, match: OcrOwnerMatch) {
+    if (!this.can(this.periodDetailPermissions.scanOcr)) return;
+    if (receipt.status !== 'ready' || receipt.duplicateMovementReference) return;
+    receipt.match = match;
+    receipt.manualMatch = undefined;
+    receipt.manualPaymentId = undefined;
+    receipt.showManualAssignment = false;
+    receipt.suggestedByAmount = (receipt.scan?.matches || []).every(item => item.paymentId !== match.paymentId);
+  }
+
+  isReceiptCandidateSelected(receipt: BulkReceipt, match: OcrOwnerMatch): boolean {
+    return this.receiptMatch(receipt)?.paymentId === match.paymentId;
+  }
+
+  candidateButtonLabel(match: OcrOwnerMatch): string {
+    const pending = Math.max(0, Number(match.totalDue || 0) - Number(match.amountPaid || 0));
+    return `${this.unitDisplay(match.owner.apartmentNumber)} · ${match.owner.fullName} · Pendiente $${pending.toFixed(2)}`;
+  }
+
+  candidateCountLabel(receipt: BulkReceipt): string {
+    const count = this.receiptCandidateMatches(receipt).length;
+    if (!count) return 'Sin coincidencias';
+    return count === 1 ? '1 coincidencia' : `${count} coincidencias`;
+  }
+
+  candidatePaymentPending(match: OcrOwnerMatch): number {
+    return Math.max(0, Number(match.totalDue || 0) - Number(match.amountPaid || 0));
+  }
+
+  receiptStatusSeverity(receipt: BulkReceipt): TagSeverity {
+    if (receipt.status === 'confirmed') return 'success';
+    if (receipt.status === 'error' || receipt.duplicateMovementReference) return 'danger';
+    if (receipt.status === 'scanning' || receipt.status === 'confirming') return 'info';
+    if (this.receiptMatch(receipt)) return 'success';
+    if (this.receiptCandidateMatches(receipt).length > 1) return 'warning';
+    return 'secondary';
+  }
+
+  receiptStatusText(receipt: BulkReceipt): string {
+    if (receipt.status === 'confirmed') return 'Registrado';
+    if (receipt.status === 'confirming') return 'Registrando';
+    if (receipt.status === 'scanning') return 'Leyendo';
+    if (receipt.status === 'error') return 'Error';
+    if (receipt.duplicateMovementReference) return 'Duplicado';
+    if (this.receiptMatch(receipt)) return 'Con destino';
+    if (this.receiptCandidateMatches(receipt).length > 1) return 'Varias coincidencias';
+    return 'Sin destino';
   }
 
   receiptReadDate(receipt: BulkReceipt): string {
@@ -1101,6 +1440,8 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
       ocrBank: receipt.scan?.extractedData.bank,
       movementProofUrl: receipt.movementProofUrl,
       movementProofPublicId: receipt.movementProofPublicId,
+      movementSourceType: receipt.movementSourceType,
+      movementRowData: receipt.movementRowData,
     }).subscribe({
       next: () => {
         receipt.status = 'confirmed';
@@ -1204,11 +1545,6 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   openMoraProofs(payment: AliquotPayment) {
-    const proofs = payment.moraPaymentProofs || [];
-    if (proofs.length === 1 && proofs[0].proofUrl) {
-      this.openProofPreviewUrl(proofs[0].proofUrl);
-      return;
-    }
     this.selectedMoraProofPayment = payment;
     this.showMoraProofsDialog = true;
   }
@@ -1218,9 +1554,159 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     this.showPaymentRecordsDialog = true;
   }
 
+  openPaymentRecordProof(record: AliquotPaymentRecord) {
+    if (!record.proofUrl) return;
+    if (record.sourceType === 'BANK_MOVEMENT') {
+      window.open(record.proofUrl, '_blank', 'noopener');
+      return;
+    }
+    this.openProofPreviewUrl(record.proofUrl);
+  }
+
+  confirmDeletePaymentRecord(record: AliquotPaymentRecord) {
+    if (!this.canDeletePaymentRecords || !this.selectedPaymentRecordsPayment) return;
+    this.confirm.confirm({
+      header: 'Eliminar registro de pago',
+      icon: 'pi pi-exclamation-triangle',
+      message: this.deletePaymentRecordMessage(record),
+      acceptLabel: 'Eliminar',
+      rejectLabel: 'Cancelar',
+      acceptButtonStyleClass: 'p-button-danger',
+      accept: () => this.deletePaymentRecord(record),
+    });
+  }
+
+  deletePaymentRecord(record: AliquotPaymentRecord) {
+    if (!this.canDeletePaymentRecords || !this.period || !this.selectedPaymentRecordsPayment) return;
+    this.deletingPaymentRecordId = record.id;
+    const paymentId = this.selectedPaymentRecordsPayment.id;
+    this.svc.deletePaymentRecord(record.id).subscribe({
+      next: () => {
+        this.msg.add({ severity: 'success', summary: 'Registro eliminado', detail: this.money(record.amount) });
+        const payment = this.selectedPaymentRecordsPayment;
+        if (payment?.id === paymentId) {
+          payment.paymentRecords = (payment.paymentRecords || []).filter(item => item.id !== record.id);
+          payment.amountPaid = Math.max(0, Number(payment.amountPaid || 0) - Number(record.amountForPeriod || 0));
+        }
+        this.deletingPaymentRecordId = '';
+        this.loadPeriod(this.period!.id, false);
+      },
+      error: err => {
+        this.msg.add({ severity: 'error', summary: 'No se eliminó el registro', detail: err.error?.message || 'Intenta nuevamente.' });
+        this.deletingPaymentRecordId = '';
+      },
+    });
+  }
+
   paymentRecordLabel(record: AliquotPaymentRecord): string {
-    return record.sourceType === 'OCR' ? 'OCR' :
+    return record.sourceType === 'BANK_MOVEMENT' ? 'Movimiento bancario' :
+      record.sourceType === 'OCR' ? 'OCR' :
       record.sourceType === 'PROOF' ? 'Comprobante' : 'Manual';
+  }
+
+  recordMoraPeriods(record: AliquotPaymentRecord): ResidentAppliedMoraPeriod[] {
+    return record.appliedMoraPeriods || [];
+  }
+
+  moraPeriodLabel(period: ResidentAppliedMoraPeriod): string {
+    if (period.debtMonth && period.debtYear) return this.formatSpanishPeriodDate(period.debtMonth, period.debtYear);
+    return 'Mora sin período asociado';
+  }
+
+  private deletePaymentRecordMessage(record: AliquotPaymentRecord): string {
+    const moraPeriods = this.recordMoraPeriods(record);
+    const appliedToPeriod = Number(record.amountForPeriod || 0);
+    const appliedToMora = Number(record.amountForMora || 0);
+    const base = `Se eliminará el pago registrado por ${this.money(record.amount)}.`;
+    const periodText = appliedToPeriod > 0.01
+      ? ` Incluye ${this.money(appliedToPeriod)} aplicado al período actual.`
+      : '';
+    const moraText = appliedToMora > 0.01
+      ? moraPeriods.length
+        ? ` También se eliminarán ${moraPeriods.length} aplicación(es) de mora: ${moraPeriods.map(p => `${this.moraPeriodLabel(p)} (${this.money(p.amount)})`).join(', ')}.`
+        : ` También se eliminará ${this.money(appliedToMora)} aplicado a mora.`
+      : '';
+    return `${base}${periodText}${moraText} Esta acción revertirá los saldos asociados. ¿Deseas continuar?`;
+  }
+
+  private money(value?: number | null): string {
+    return `$${Number(value || 0).toFixed(2)}`;
+  }
+
+  moraProofPeriodLabel(proof: MoraPaymentProof): string {
+    if (proof.debtMonth && proof.debtYear) return this.formatSpanishPeriodDate(proof.debtMonth, proof.debtYear);
+    if (this.selectedMoraProofPayment?.period) {
+      return this.formatSpanishPeriodDate(
+        this.selectedMoraProofPayment.period.month,
+        this.selectedMoraProofPayment.period.year
+      );
+    }
+    if (this.period) return this.formatSpanishPeriodDate(this.period.month, this.period.year);
+    return 'Mora sin período asociado';
+  }
+
+  formatSpanishDate(value?: string | Date | null): string {
+    if (!value) return '—';
+    if (value instanceof Date && !Number.isNaN(value.getTime())) {
+      return this.formatSpanishDateParts(value.getDate(), value.getMonth() + 1, value.getFullYear());
+    }
+    const dateText = String(value);
+    const iso = dateText.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return this.formatSpanishDateParts(Number(iso[3]), Number(iso[2]), Number(iso[1]));
+
+    const parsed = new Date(dateText);
+    if (Number.isNaN(parsed.getTime())) return '—';
+    return this.formatSpanishDateParts(parsed.getDate(), parsed.getMonth() + 1, parsed.getFullYear());
+  }
+
+  private formatSpanishPeriodDate(month: number, year: number): string {
+    return this.formatSpanishDateParts(1, month, year);
+  }
+
+  private formatSpanishDateParts(day: number, month: number, year: number): string {
+    const monthName = MONTHS[month - 1]?.toLowerCase() || '';
+    return `${String(day).padStart(2, '0')}-${monthName}-${year}`;
+  }
+
+  confirmDeleteMoraProof(proof: MoraPaymentProof) {
+    if (!this.canDeletePaymentRecords || !this.selectedMoraProofPayment) return;
+    const linkedPaymentText = proof.aliquotPaymentRecordId
+      ? ' Se eliminará el pago registrado que originó este abono y todas las moras aplicadas con ese mismo pago.'
+      : ' Si el comprobante cubrió varios períodos de mora, se eliminarán todos los abonos de ese mismo comprobante.';
+    this.confirm.confirm({
+      header: 'Eliminar abono a mora',
+      icon: 'pi pi-exclamation-triangle',
+      message: `Se eliminará el abono de ${this.money(proof.amount)} que saldó ${this.moraProofPeriodLabel(proof)}.${linkedPaymentText} ¿Deseas continuar?`,
+      acceptLabel: 'Eliminar',
+      rejectLabel: 'Cancelar',
+      acceptButtonStyleClass: 'p-button-danger',
+      accept: () => this.deleteMoraProof(proof),
+    });
+  }
+
+  deleteMoraProof(proof: MoraPaymentProof) {
+    if (!this.canDeletePaymentRecords || !this.period || !this.selectedMoraProofPayment) return;
+    this.deletingMoraPaymentRecordId = proof.id;
+    const request = proof.aliquotPaymentRecordId
+      ? this.svc.deletePaymentRecord(proof.aliquotPaymentRecordId)
+      : this.svc.deleteMoraPaymentRecord(proof.id);
+
+    request.subscribe({
+      next: () => {
+        this.msg.add({ severity: 'success', summary: 'Abono a mora eliminado', detail: this.money(proof.amount) });
+        const payment = this.selectedMoraProofPayment;
+        if (payment) {
+          payment.moraPaymentProofs = (payment.moraPaymentProofs || []).filter(item => item.id !== proof.id);
+          payment.amountPaid = Math.max(0, Number(payment.amountPaid || 0) - Number(proof.amount || 0));
+        }
+        this.deletingMoraPaymentRecordId = '';
+        this.loadPeriod(this.period!.id, false);
+      },
+      error: err => {
+        this.msg.add({ severity: 'error', summary: 'No se eliminó el abono', detail: err.error?.message || 'Intenta nuevamente.' });
+        this.deletingMoraPaymentRecordId = '';
+      },
+    });
   }
 
   pendingProofRecordId(payment: AliquotPayment | null): string | undefined {

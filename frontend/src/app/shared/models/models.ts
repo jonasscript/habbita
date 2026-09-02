@@ -119,6 +119,9 @@ export type CondoPeriodType = 'REGULAR' | 'EXTRAORDINARY';
 export interface CondoConfig {
   id: string;
   name: string;
+  legal_name?: string | null;
+  logo_url?: string | null;
+  logo_public_id?: string | null;
   admin_email?: string;
   module_label: string;
   unit_label: string;
@@ -143,7 +146,8 @@ export interface CondoConfig {
 export interface CondoOwner {
   id: string; fullName: string; apartmentNumber: string; email: string; phone?: string;
   participationPct: number; fixedFeeOverride?: number | null; fixedFeeNotes?: string | null;
-  moraAmount: number; userId?: string | null; portalEmail?: string | null; portalEnabled?: boolean; isActive: boolean; createdAt: string;
+  moraAmount: number; debtPeriodsTotal?: number; unassignedMoraAmount?: number;
+  userId?: string | null; portalEmail?: string | null; portalEnabled?: boolean; isActive: boolean; createdAt: string;
   overduePeriods?: number;
   debtPeriods?: CondoMoraPeriod[];
   moraPayments?: MoraPaymentRecord[];
@@ -167,6 +171,7 @@ export interface CondoMoraPeriod {
   month: number;
   year: number;
   closedAt?: string;
+  totalDue?: number;
   aliquotAmount: number;
   extrasTotal: number;
   amountPaid: number;
@@ -270,6 +275,10 @@ export interface PaymentExtra {
 
 export interface AliquotPaymentRecord {
   id: string;
+  paymentTransactionId?: string | null;
+  paymentId?: string;
+  ownerId?: string;
+  periodId?: string;
   amount: number;
   amountForPeriod: number;
   amountForMora: number;
@@ -277,8 +286,120 @@ export interface AliquotPaymentRecord {
   proofUrl?: string;
   proofPublicId?: string;
   notes?: string;
-  sourceType: 'MANUAL' | 'OCR' | 'PROOF';
+  sourceType: 'MANUAL' | 'OCR' | 'PROOF' | 'BANK_MOVEMENT';
+  sourceReference?: string | null;
+  sourceLabel?: string;
+  month?: number;
+  year?: number;
+  appliedMoraPeriods?: ResidentAppliedMoraPeriod[];
+  moraDetailAvailable?: boolean;
   createdAt: string;
+}
+
+export interface ResidentAppliedMoraPeriod {
+  id: string;
+  amount: number;
+  paymentDate: string;
+  debtPaymentId?: string | null;
+  debtMonth?: number | null;
+  debtYear?: number | null;
+  debtTotalAmount?: number | null;
+  debtCurrentPending?: number | null;
+}
+
+export type ResidentStatementMovementType = 'CHARGE' | 'PAYMENT' | 'MORA';
+
+export interface ResidentStatementHistoryRow {
+  movementType: ResidentStatementMovementType;
+  paymentId?: string | null;
+  recordId?: string | null;
+  movementDate: string;
+  month?: number | null;
+  year?: number | null;
+  status?: PaymentStatus | null;
+  chargedAmount: number;
+  paidAmount: number;
+  amountForPeriod: number;
+  amountForMora: number;
+  notes?: string | null;
+  proofUrl?: string | null;
+  createdAt: string;
+}
+
+export interface ResidentStatement {
+  owner: CondoOwner;
+  summary: {
+    totalCharged: number;
+    totalPaid: number;
+    totalAppliedToPeriod: number;
+    totalAppliedToMora: number;
+    pendingAmount: number;
+    currentMora: number;
+  };
+  debtPeriods: CondoMoraPeriod[];
+  isDebtFree: boolean;
+  canIssueNoDebtCertificate: boolean;
+  history: ResidentStatementHistoryRow[];
+  paymentRecords: AliquotPaymentRecord[];
+}
+
+export interface PaymentTransactionPeriodApplication {
+  id: string;
+  paymentRecordId?: string;
+  paymentId: string;
+  amount: number;
+  amountForPeriod: number;
+  amountForMora: number;
+  paymentDate: string;
+  month?: number | null;
+  year?: number | null;
+}
+
+export interface PaymentTransactionMoraApplication {
+  id: string;
+  amount: number;
+  paymentDate: string;
+  paymentType: 'ALIQUOT_EXCESS' | 'DIRECT';
+  debtPaymentId?: string | null;
+  debtMonth?: number | null;
+  debtYear?: number | null;
+  debtTotalAmount?: number | null;
+  debtCurrentPending?: number | null;
+}
+
+export interface AliquotPaymentTransaction {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  apartmentNumber: string;
+  amount: number;
+  amountForPeriod: number;
+  amountForMora: number;
+  unappliedAmount: number;
+  paymentDate: string;
+  paymentMethod?: string;
+  proofUrl?: string | null;
+  proofPublicId?: string | null;
+  notes?: string | null;
+  sourceType: 'MANUAL' | 'OCR' | 'PROOF' | 'BANK_MOVEMENT' | 'OWNER_REQUEST' | 'DIRECT_MORA' | 'IMPORT';
+  sourceReference?: string | null;
+  ownerPaymentRequestId?: string | null;
+  registeredBy?: string | null;
+  registeredByEmail?: string | null;
+  periodApplications: PaymentTransactionPeriodApplication[];
+  moraApplications: PaymentTransactionMoraApplication[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AliquotPaymentTransactionsResponse {
+  rows: AliquotPaymentTransaction[];
+  summary: {
+    totalAmount: number;
+    totalForPeriod: number;
+    totalForMora: number;
+    totalUnapplied: number;
+  };
 }
 
 export interface OwnerPaymentRequest {
@@ -318,6 +439,11 @@ export interface AliquotPayment {
     id: string;
     amount: number;
     paymentDate: string;
+    debtPaymentId?: string | null;
+    debtMonth?: number | null;
+    debtYear?: number | null;
+    aliquotPaymentRecordId?: string | null;
+    paymentTransactionId?: string | null;
     proofUrl?: string;
     notes?: string;
   }>;
@@ -375,9 +501,16 @@ export interface OcrScanResult {
 
 export interface MovementImportTransaction {
   id: string;
+  rowNumber?: number;
   paymentDate: string;
   amount: number;
   description: string;
+  movementReference?: string;
+  duplicateMovementReference?: boolean;
+  duplicateMessage?: string;
+  rawColumns?: Record<string, unknown>;
+  matchConfidence?: number;
+  matchReason?: string;
   matches: OcrOwnerMatch[];
   suggestedMatches?: OcrOwnerMatch[];
 }

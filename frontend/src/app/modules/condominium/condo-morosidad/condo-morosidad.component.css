@@ -1,10 +1,14 @@
-.page-header { margin-bottom: 1.5rem; } .page-header h2 { margin: 0; color: #1e3a5f; font-size: 1.5rem; }
+.page-header { margin-bottom: 1.5rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; } .page-header h2 { margin: 0; color: #1e3a5f; font-size: 1.5rem; }
+    .header-actions { display: flex; gap: .5rem; flex-wrap: wrap; justify-content: flex-end; }
     .mora-badge { background: #fee2e2; color: #b91c1c; padding: 3px 10px; border-radius: 10px; font-weight: 600; }
     .empty-state { text-align: center; padding: 3rem; color: #6b7280; display: flex; flex-direction: column; align-items: center; gap: .75rem; }
-    .total-row { display: flex; justify-content: flex-end; align-items: center; gap: 1rem; padding: 1rem; background: #fff7ed; border-radius: 8px; margin-top: 1rem; font-size: 1rem; }
+    .total-row { display: flex; justify-content: flex-end; align-items: center; gap: 1rem; padding: 1rem; background: #fff7ed; border-radius: 8px; margin-top: 1rem; font-size: 1rem; flex-wrap: wrap; }
+    .total-row small { color: #64748b; }
     .debt-periods-btn { white-space: nowrap; }
     .debt-dialog-owner { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; margin-bottom: 1rem; padding: .75rem 1rem; border-radius: 8px; background: #fff7ed; }
     .debt-dialog-owner > span:nth-child(2) { color: #64748b; flex: 1; }
+    .unassigned-mora-note { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-top: .75rem; padding: .65rem .8rem; border: 1px solid #fed7aa; border-radius: 8px; background: #fff7ed; color: #475569; font-size: .9rem; }
+    .unassigned-mora-note strong { color: #b91c1c; white-space: nowrap; }
     .pay-mora-btn { white-space: nowrap; }
     .mora-history-title { margin: 1.5rem 0 .65rem; font-size: 1rem; color: #1e3a5f; }
     .debt-proof-link { color: #2563eb; text-decoration: none; }
@@ -17,3 +21,21 @@
     .mora-file-picker { cursor: pointer; color: #2563eb; border: 1px dashed #60a5fa; }
     .mora-file-selected { background: #f1f5f9; }
     .mora-payment-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1.25rem; }
+    :host ::ng-deep .mora-filter-sidebar { width: 420px; max-width: 96vw; }
+    .filter-sidebar-title { display: inline-flex; align-items: center; gap: .5rem; color: #1e3a5f; }
+    .filter-panel { display: flex; flex-direction: column; gap: 1rem; padding-top: .5rem; }
+    .filter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+    .filter-field { display: flex; flex-direction: column; gap: .35rem; }
+    .filter-field span { color: #334155; font-size: .86rem; font-weight: 700; }
+    .filter-field select { width: 100%; min-height: 40px; border: 1px solid #d1d5db; border-radius: 6px; padding: .5rem .65rem; background: #fff; color: #111827; }
+    .filter-check { display: inline-flex; align-items: center; gap: .55rem; color: #334155; font-weight: 600; }
+    .filter-check input { width: 16px; height: 16px; }
+    .filter-summary { display: flex; align-items: baseline; gap: .4rem; padding: .8rem; border: 1px solid #e5e7eb; border-radius: 8px; background: #f8fafc; }
+    .filter-summary strong { color: #1e3a5f; font-size: 1.35rem; }
+    .filter-summary span { color: #64748b; }
+    .filter-actions { display: flex; justify-content: flex-end; gap: .5rem; padding-top: .5rem; }
+    @media (max-width: 640px) {
+      .header-actions, .filter-actions { width: 100%; justify-content: stretch; }
+      .header-actions button, .filter-actions button { flex: 1; }
+      .filter-grid { grid-template-columns: 1fr; }
+    }

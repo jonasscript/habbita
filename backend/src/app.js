@@ -16,6 +16,7 @@ const vacationRoutes     = require('./modules/vacations/vacation.routes');
 const shiftRoutes        = require('./modules/shifts/shift.routes');
 const announcementRoutes = require('./modules/announcements/announcement.routes');
 const condominiumRoutes  = require('./modules/condominium/condominium.routes');
+const ownerRoutes        = require('./modules/owner/owner.routes');
 const laborObligationsRoutes = require('./modules/labor-obligations/labor-obligations-global.routes');
 const obligationCatalogRoutes = require('./modules/labor-obligations/obligation-catalog.routes');
 const rbacRoutes         = require('./modules/security/rbac.routes');
@@ -56,6 +57,7 @@ const registerApiRoutes = (base) => {
   app.use(`${base}/shifts`,        shiftRoutes);
   app.use(`${base}/announcements`, announcementRoutes);
   app.use(`${base}/condominium`,   condominiumRoutes);
+  app.use(`${base}/owner`,         ownerRoutes);
   app.use(`${base}/labor-obligations`, laborObligationsRoutes);
   app.use(`${base}/obligation-catalog`, obligationCatalogRoutes);
   app.use(`${base}`,               rbacRoutes);
@@ -63,10 +65,11 @@ const registerApiRoutes = (base) => {
 
 registerApiRoutes('/api/v1');
 registerApiRoutes('/api');
-registerApiRoutes('/habbita-api/api/v1');
-registerApiRoutes('/habbita-api');
-// registerApiRoutes('/porton_del_rio_api/api/v1');
-// registerApiRoutes('/porton_del_rio_api');
+registerApiRoutes('/nubbik/api/v1');
+registerApiRoutes('/nubbik');
+
+registerApiRoutes('/porton_del_rio_api/api/v1');
+registerApiRoutes('/porton_del_rio_api');
 registerApiRoutes('');
 
 // ── Health check ──────────────────────────────────────────────
@@ -74,18 +77,18 @@ app.get([
   '/',
   '/health',
   '/api/v1',
-  '/habbita-api',
-  '/habbita-api/',
-  '/habbita-api/health',
-  '/habbita-api/api/v1',
-  '/habbita-api/api/v1/health',
-  // '/porton_del_rio_api',
-  // '/porton_del_rio_api/',
-  // '/porton_del_rio_api/health',
-  // '/porton_del_rio_api/api/v1',
-  // '/porton_del_rio_api/api/v1/health',
-// ], (_req, res) => res.json({ status: 'ok', name: 'PORTON DEL RIO API' }));
-], (_req, res) => res.json({ status: 'ok', name: 'PORTON DEL RIO API' }));
+  '/nubbik',
+  '/nubbik/',
+  '/nubbik/health',
+  '/nubbik/api/v1',
+  '/nubbik/api/v1/health',
+
+   '/porton_del_rio_api',
+  '/porton_del_rio_api/',
+  '/porton_del_rio_api/health',
+  '/porton_del_rio_api/api/v1',
+  '/porton_del_rio_api/api/v1/health',
+], (_req, res) => res.json({ status: 'ok', name: 'nubbik' }));
 
 // ── 404 ───────────────────────────────────────────────────────
 app.use((_req, res) => res.status(404).json({ success: false, message: 'Ruta no encontrada' }));

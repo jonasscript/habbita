@@ -5,20 +5,16 @@ const SYSTEM_ROLE_CODES = {
   ADMINISTRADOR: 'ADMINISTRADOR',
   SUPERVISOR: 'SUPERVISOR',
   EMPLEADO: 'EMPLEADO',
+  PROPIETARIO: 'PROPIETARIO',
 };
 
 const LEGACY_ROLE_MAP = {
   ADMIN: SYSTEM_ROLE_CODES.ADMIN,
   HR: SYSTEM_ROLE_CODES.ADMINISTRADOR,
+  ADMINISTRADOR: SYSTEM_ROLE_CODES.ADMINISTRADOR,
   SUPERVISOR: SYSTEM_ROLE_CODES.SUPERVISOR,
   EMPLEADO: SYSTEM_ROLE_CODES.EMPLEADO,
-};
-
-const LEGACY_ROLE_REVERSE_MAP = {
-  ADMIN: 'ADMIN',
-  ADMINISTRADOR: 'HR',
-  SUPERVISOR: 'SUPERVISOR',
-  EMPLEADO: 'EMPLEADO',
+  PROPIETARIO: SYSTEM_ROLE_CODES.PROPIETARIO,
 };
 
 const isSystemAdminCode = (code) => code === SYSTEM_ROLE_CODES.ADMIN;
@@ -64,45 +60,17 @@ async function getRoleByCode(code) {
   return rows[0] || null;
 }
 
-async function ensureUserRoleId(userId, legacyRole) {
-  const roleCode = LEGACY_ROLE_MAP[legacyRole] || SYSTEM_ROLE_CODES.EMPLEADO;
-  const role = await getRoleByCode(roleCode);
-  if (!role) return null;
-
-  await query(
-    `UPDATE users
-     SET role_id = $1,
-         role = COALESCE(role, $2)
-     WHERE id = $3 AND role_id IS NULL`,
-    [role.id, LEGACY_ROLE_REVERSE_MAP[role.code] || 'EMPLEADO', userId]
-  );
-  return role;
-}
-
 async function getUserWithRole(userId) {
   const { rows } = await query(
-    `SELECT u.id, u.email, u.is_active, u.role AS legacy_role,
+    `SELECT u.id, u.email, u.is_active,
             r.id AS role_id, r.code AS role_code, r.name AS role_name,
             r.description AS role_description, r.is_system AS role_is_system
      FROM users u
-     LEFT JOIN roles r ON r.id = u.role_id
+     JOIN roles r ON r.id = u.role_id
      WHERE u.id = $1`,
     [userId]
   );
-
-  const user = rows[0];
-  if (!user) return null;
-  if (!user.role_id) {
-    const role = await ensureUserRoleId(user.id, user.legacy_role);
-    if (role) {
-      user.role_id = role.id;
-      user.role_code = role.code;
-      user.role_name = role.name;
-      user.role_description = role.description;
-      user.role_is_system = role.is_system;
-    }
-  }
-  return user;
+  return rows[0] || null;
 }
 
 async function getPermissionsForRole(roleId, roleCode) {
@@ -192,7 +160,6 @@ async function getUserSecurityProfile(userId) {
 module.exports = {
   SYSTEM_ROLE_CODES,
   LEGACY_ROLE_MAP,
-  LEGACY_ROLE_REVERSE_MAP,
   buildMenuTree,
   getRoleByCode,
   getUserWithRole,

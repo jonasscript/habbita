@@ -6,7 +6,6 @@ const { success } = require('../../utils/response');
 const { newId } = require('../../utils/id');
 const { authenticate, authorizeAdmin } = require('../../middleware/auth.middleware');
 const {
-  LEGACY_ROLE_REVERSE_MAP,
   buildMenuTree,
   getMenuForRole,
 } = require('../../services/rbac.service');
@@ -182,13 +181,12 @@ router.post('/roles/assign', authorizeAdmin(), async (req, res) => {
   const data = z.object({ userId: uuidString, roleId: uuidString }).parse(req.body);
   const role = await getRoleOrFail(data.roleId);
   if (!role.is_active) throw new AppError('No se puede asignar un rol inactivo', 400);
-  const legacyRole = LEGACY_ROLE_REVERSE_MAP[role.code] || 'EMPLEADO';
   const { rows } = await query(
     `UPDATE users
-     SET role_id = $1, role = $2, updated_by = $3
-     WHERE id = $4
-     RETURNING id, email, role_id, role`,
-    [role.id, legacyRole, req.user.id, data.userId]
+     SET role_id = $1, updated_by = $2
+     WHERE id = $3
+     RETURNING id, email, role_id`,
+    [role.id, req.user.id, data.userId]
   );
   if (!rows[0]) throw new AppError('Usuario no encontrado', 404);
   success(res, rows[0], 200, 'Rol asignado');

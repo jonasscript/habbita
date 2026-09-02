@@ -18,9 +18,14 @@ cloudinary.config({
  */
 const uploadToCloudinary = (buffer, folder, mimetype, originalFilename = 'comprobante') => {
   const isPdf = mimetype === 'application/pdf';
+  const isHeic = ['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence'].includes(mimetype) ||
+    /\.(heic|heif)$/i.test(originalFilename || '');
   const isXml = mimetype === 'application/xml' || mimetype === 'text/xml' || /\.xml$/i.test(originalFilename || '');
+  const isImage = /^image\//i.test(mimetype) && !isHeic && mimetype !== 'image/svg+xml';
+  const extension = (String(originalFilename || '').match(/(\.[a-z0-9]+)$/i)?.[1] || '').toLowerCase();
+  const isRaw = isXml || (!isPdf && !isImage && !isHeic);
   const baseName = String(originalFilename)
-    .replace(/\.(pdf|xml)$/i, '')
+    .replace(/\.[a-z0-9]+$/i, '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-zA-Z0-9_-]+/g, '-')
@@ -32,7 +37,7 @@ const uploadToCloudinary = (buffer, folder, mimetype, originalFilename = 'compro
     // Cloudinary clasifica los PDFs como recursos de imagen. Esto genera una
     // URL PDF utilizable en el visor; `raw` preserva bytes, pero no admite
     // transformaciones ni la misma entrega orientada a visualización.
-    resource_type: isXml ? 'raw' : 'image',
+    resource_type: isRaw ? 'raw' : 'image',
     use_filename: false,
   };
 
@@ -41,9 +46,18 @@ const uploadToCloudinary = (buffer, folder, mimetype, originalFilename = 'compro
     options.format = 'pdf';
     options.filename_override = `${fileName}.pdf`;
   }
+  if (isHeic) {
+    options.public_id = fileName;
+    options.format = 'jpg';
+    options.filename_override = `${fileName}.jpg`;
+  }
   if (isXml) {
     options.public_id = `${fileName}.xml`;
     options.filename_override = `${fileName}.xml`;
+  }
+  if (isRaw && !isXml) {
+    options.public_id = `${fileName}${extension}`;
+    options.filename_override = `${fileName}${extension}`;
   }
 
   return new Promise((resolve, reject) => {

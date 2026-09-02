@@ -108,8 +108,8 @@
   [header]="editing ? 'Actualizar gasto administrativo' : 'Nuevo gasto administrativo'"
   [modal]="true"
   [draggable]="false"
-  [style]="{ width: 'min(760px, 94vw)' }"
-  [contentStyle]="{ overflow: 'visible' }"
+  [style]="{ width: 'min(760px, 94vw)', maxHeight: '92vh' }"
+  [contentStyle]="{ overflow: 'auto', maxHeight: 'calc(92vh - 10rem)' }"
   styleClass="admin-expense-dialog"
 >
   <div class="wizard-panel">
@@ -259,7 +259,8 @@
   header="Subir facturas SRI"
   [modal]="true"
   [draggable]="false"
-  [style]="{ width: 'min(980px, 96vw)' }"
+  [style]="{ width: 'min(980px, 96vw)', maxHeight: '92vh' }"
+  [contentStyle]="{ overflow: 'auto', maxHeight: 'calc(92vh - 10rem)' }"
   styleClass="admin-expense-dialog"
 >
   <div class="bulk-panel">

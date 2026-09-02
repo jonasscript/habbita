@@ -16,13 +16,14 @@
           </div>
           <div class="header-actions">
             <input #movementPdfInput type="file" accept="application/pdf,.pdf" hidden (change)="onMovementPdfSelected($event)" />
+            <input #movementExcelInput type="file" accept=".xlsx,.xls,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden (change)="onMovementExcelSelected($event)" />
             @if (period.status === 'DRAFT') {
               <button *appCan="periodDetailPermissions.generate" pButton icon="pi pi-refresh" label="Generar alícuotas" (click)="openAliquotPreview()" [loading]="loadingAliquotPreview || generating"></button>
             } @else if (canManagePeriodPayments) {
               <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-images" label="Cargar comprobantes" severity="info" (click)="openBulkUpload()"></button>
             }
             <button pButton icon="pi pi-ellipsis-v" label="Más acciones" severity="secondary" [outlined]="true"
-              (click)="headerActionsMenu.toggle($event)"></button>
+              (click)="openHeaderActionsMenu($event, headerActionsMenu)"></button>
             <p-menu #headerActionsMenu [model]="headerActionItems" [popup]="true" [appendTo]="'body'" styleClass="period-actions-menu" />
           </div>
         </div>
@@ -193,7 +194,7 @@
                   <button *appCan="periodDetailPermissions.downloadPdf" pButton icon="pi pi-file-pdf" [rounded]="true" [text]="true" severity="secondary"
                     (click)="downloadPdf(payment)" pTooltip="Descargar alícuota completa" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"></button>
                   <button *appCan="periodDetailPermissions.sendEmail" pButton [icon]="sendingPaymentId === payment.id || isPaymentEmailBusy(payment) ? 'pi pi-spin pi-spinner' : 'pi pi-send'" [rounded]="true" [text]="true" severity="success"
-                    (click)="sendEmailToPayment(payment)" [pTooltip]="emailActionTooltip(payment)" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"
+                    (click)="openEmailOptions(payment)" [pTooltip]="emailActionTooltip(payment)" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"
                     [disabled]="!canSendPaymentEmail(payment)"></button>
                 </td>
               }
@@ -225,7 +226,7 @@
       [closeOnEscape]="false" [style]="{ width: '360px', maxWidth: '90vw' }">
       <div class="flex flex-column align-items-center gap-3 text-center py-3">
         <i class="pi pi-spin pi-spinner text-4xl text-primary"></i>
-        <strong>Analizando los movimientos del PDF…</strong>
+        <strong>Analizando los movimientos bancarios…</strong>
         <span class="text-color-secondary text-sm">Estamos leyendo los ingresos y buscando coincidencias con los propietarios.</span>
       </div>
     </p-dialog>
@@ -256,6 +257,41 @@
           </div>
         </div>
       }
+    </p-dialog>
+
+    <p-dialog [(visible)]="showEmailOptionsDialog" [header]="emailOptionsHeader" [modal]="true"
+      [style]="{ width: '430px', maxWidth: '92vw' }" [draggable]="false">
+      <div class="flex flex-column gap-3">
+        <div class="flex align-items-start gap-3">
+          <i class="pi pi-envelope text-primary mt-1"></i>
+          <div class="flex flex-column gap-1">
+            <strong>{{ emailOptionsTarget === 'single' ? 'Correo de alícuota' : 'Lote de correos' }}</strong>
+            <span class="text-sm text-color-secondary">{{ emailOptionsDetail }}</span>
+          </div>
+        </div>
+
+        <div class="flex flex-column gap-2">
+          <label class="text-sm font-medium">Adjuntos del correo</label>
+          <p-dropdown
+            [(ngModel)]="emailAttachmentMode"
+            [options]="emailAttachmentOptions"
+            optionLabel="label"
+            optionValue="value"
+            appendTo="body"
+            styleClass="w-full"
+          />
+          <small class="text-color-secondary">
+            {{ emailIncludeBalance ? 'Se adjuntará la alícuota y el balance general del período anterior.' : 'Solo se adjuntará la alícuota del período que debe pagar.' }}
+          </small>
+        </div>
+      </div>
+      <ng-template pTemplate="footer">
+        <button pButton type="button" label="Cancelar" severity="secondary" [text]="true"
+          (click)="showEmailOptionsDialog = false"></button>
+        <button pButton type="button" icon="pi pi-send" label="Enviar"
+          [loading]="sending || !!sendingPaymentId"
+          (click)="confirmEmailOptions()"></button>
+      </ng-template>
     </p-dialog>
 
     <p-dialog [(visible)]="showAliquotPreview" header="Previsualización de alícuotas" [modal]="true"
@@ -661,23 +697,51 @@
               <th>Aplicado a mora</th>
               <th>Aplicado al período</th>
               <th>Comprobante</th>
+              @if (canDeletePaymentRecords) {
+                <th>Acción</th>
+              }
             </tr>
           </ng-template>
           <ng-template pTemplate="body" let-record>
             <tr>
-              <td>{{ record.paymentDate | date:'dd/MM/yy' }}</td>
+              <td>{{ formatSpanishDate(record.paymentDate) }}</td>
               <td>{{ paymentRecordLabel(record) }}</td>
               <td>{{ record.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
-              <td>{{ record.amountForMora | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+              <td>
+                <div class="mora-applied-cell">
+                  <strong>{{ record.amountForMora | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+                  @if (recordMoraPeriods(record).length > 0) {
+                    <div class="mora-applied-list">
+                      @for (moraPeriod of recordMoraPeriods(record); track moraPeriod.id) {
+                        <span>
+                          {{ moraPeriodLabel(moraPeriod) }}
+                          <b>{{ moraPeriod.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</b>
+                        </span>
+                      }
+                    </div>
+                  } @else if (record.amountForMora > 0) {
+                    <small class="text-color-secondary">Detalle de períodos no disponible</small>
+                  }
+                </div>
+              </td>
               <td>{{ record.amountForPeriod | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
               <td>
                 @if (record.proofUrl) {
                   <button pButton label="Ver" icon="pi pi-paperclip" [text]="true" size="small"
-                    (click)="openProofPreviewUrl(record.proofUrl)"></button>
+                    (click)="openPaymentRecordProof(record)"></button>
                 } @else {
                   <span class="text-color-secondary text-sm">Pendiente</span>
                 }
               </td>
+              @if (canDeletePaymentRecords) {
+                <td>
+                  <button pButton icon="pi pi-trash" [rounded]="true" [text]="true" size="small" severity="danger"
+                    [loading]="deletingPaymentRecordId === record.id"
+                    pTooltip="Eliminar registro de pago"
+                    (click)="confirmDeletePaymentRecord(record)">
+                  </button>
+                </td>
+              }
             </tr>
           </ng-template>
         </p-table>
@@ -685,7 +749,7 @@
     </p-dialog>
 
     <p-dialog [(visible)]="showMoraProofsDialog" header="Comprobantes de mora saldada" [modal]="true"
-      [style]="{ width: '720px', maxWidth: '96vw' }" [draggable]="false">
+      [style]="{ width: '860px', maxWidth: '96vw' }" [draggable]="false">
       @if (selectedMoraProofPayment) {
         <p class="mt-0">
           {{ unitLabelShort }} <strong>{{ selectedMoraProofPayment.owner?.apartmentNumber }}</strong> —
@@ -693,11 +757,21 @@
         </p>
         <p-table [value]="selectedMoraProofPayment.moraPaymentProofs || []" stripedRows styleClass="p-datatable-sm">
           <ng-template pTemplate="header">
-            <tr><th>Fecha</th><th>Abono aplicado</th><th>Notas</th><th>Comprobante</th></tr>
+            <tr>
+              <th>Fecha</th>
+              <th>Período saldado</th>
+              <th>Abono aplicado</th>
+              <th>Notas</th>
+              <th>Comprobante</th>
+              @if (canDeletePaymentRecords) {
+                <th>Acción</th>
+              }
+            </tr>
           </ng-template>
           <ng-template pTemplate="body" let-proof>
             <tr>
-              <td>{{ proof.paymentDate | date:'dd/MM/yy' }}</td>
+              <td>{{ formatSpanishDate(proof.paymentDate) }}</td>
+              <td><strong>{{ moraProofPeriodLabel(proof) }}</strong></td>
               <td>{{ proof.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
               <td>{{ proof.notes || '—' }}</td>
               <td>
@@ -708,6 +782,15 @@
                   <span class="text-color-secondary text-sm">Sin comprobante</span>
                 }
               </td>
+              @if (canDeletePaymentRecords) {
+                <td>
+                  <button pButton icon="pi pi-trash" [rounded]="true" [text]="true" size="small" severity="danger"
+                    [loading]="deletingMoraPaymentRecordId === proof.id"
+                    pTooltip="Eliminar abono a mora"
+                    (click)="confirmDeleteMoraProof(proof)">
+                  </button>
+                </td>
+              }
             </tr>
           </ng-template>
         </p-table>
@@ -716,7 +799,7 @@
 
     <!-- Carga masiva de comprobantes del período actual -->
     <p-dialog [(visible)]="showBulkUpload" header="Carga de comprobantes y movimientos" [modal]="true"
-      [style]="{ width: '900px', maxWidth: '96vw' }" [draggable]="false">
+      [style]="{ width: '1180px', maxWidth: '98vw' }" [draggable]="false">
       @if (period) {
         <div class="bulk-upload">
           <div class="bulk-intro">
@@ -737,224 +820,203 @@
           }
 
           @if (bulkReceipts.length === 0) {
-            <div class="bulk-empty"><i class="pi pi-images"></i><span>Selecciona uno o varios JPG, PNG, WEBP o PDF.</span></div>
+            <div class="bulk-empty"><i class="pi pi-images"></i><span>Agrega comprobantes o importa movimientos bancarios para revisarlos aquí.</span></div>
           } @else {
-            <div class="receipt-list">
-              @for (receipt of bulkReceipts; track receipt.id || receipt.file.name + receipt.file.lastModified) {
-                <article class="receipt-card" [class.receipt-card--error]="receipt.status === 'error'" [class.receipt-card--done]="receipt.status === 'confirmed'">
-                  <div class="receipt-card-header">
-                    <div class="receipt-file">
-                      <i class="pi" [class.pi-file]="receipt.status !== 'confirmed'" [class.pi-check-circle]="receipt.status === 'confirmed'"></i>
-                      <div>
-                        <strong>{{ receiptTitle(receipt) }}</strong>
-                        <small>{{ receiptSubtitle(receipt) }}</small>
-                      </div>
-                    </div>
-                    <div class="receipt-actions">
-                      @if (canPreviewReceipt(receipt)) {
-                        <button pButton icon="pi pi-eye" [rounded]="true" [text]="true" size="small"
-                          severity="info" (click)="openBulkReceiptPreview(receipt)"
-                          pTooltip="Previsualizar comprobante" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"></button>
-                      }
-                      @if (receipt.status !== 'scanning' && receipt.status !== 'confirming' && receipt.status !== 'confirmed') {
-                        <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-refresh" [rounded]="true" [text]="true" size="small"
-                          severity="secondary" (click)="retryReceiptOcr(receipt)"
-                          [pTooltip]="receipt.source === 'movement-pdf' || receipt.source === 'movement-row' ? 'Volver a importar movimientos' : 'Volver a ejecutar OCR'"
-                          tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"></button>
-                      }
-                      @if (receipt.status !== 'scanning' && receipt.status !== 'confirming') {
-                        <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-trash" [rounded]="true" [text]="true" size="small"
-                          severity="danger" (click)="removeBulkReceipt(receipt)"
-                          pTooltip="Quitar comprobante de la lista" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"></button>
-                      }
-                    </div>
-                  </div>
+            <div class="flex align-items-center gap-2 mb-3">
+              <span class="p-input-icon-left flex-1">
+                <i class="pi pi-search"></i>
+                <input pInputText [(ngModel)]="bulkReceiptSearch" class="w-full"
+                  placeholder="Buscar por propietario, departamento, concepto, referencia, fecha o monto" />
+              </span>
+              <p-tag [value]="filteredBulkReceipts.length + ' de ' + bulkReceipts.length" severity="info" />
+            </div>
 
-                  @if (receipt.status === 'queued' || receipt.status === 'scanning') {
-                    <div class="receipt-state"><i class="pi pi-spin pi-spinner"></i> Leyendo OCR…</div>
-                  } @else if (receipt.status === 'error') {
-                    <div class="receipt-state receipt-state--error"><i class="pi pi-times-circle"></i> {{ receipt.error }}
-                      <button *appCan="periodDetailPermissions.scanOcr" pButton label="Reintentar OCR" icon="pi pi-refresh" size="small" [text]="true" (click)="retryReceiptOcr(receipt)"></button>
-                      <button *appCan="periodDetailPermissions.scanOcr" pButton label="Asignar manualmente" size="small" [text]="true" (click)="openManualAssignment(receipt)"></button>
+            <p-table [value]="filteredBulkReceipts" responsiveLayout="scroll" styleClass="p-datatable-sm"
+              [paginator]="filteredBulkReceipts.length > 12" [rows]="12" [rowsPerPageOptions]="[12, 25, 50]">
+              <ng-template pTemplate="header">
+                <tr>
+                  <th style="width:110px">Estado</th>
+                  <th style="min-width:260px">Movimiento</th>
+                  <th style="width:190px">Lectura</th>
+                  <th style="min-width:340px">Coincidencias</th>
+                  <th style="width:180px">Acciones</th>
+                </tr>
+              </ng-template>
+              <ng-template pTemplate="body" let-receipt>
+                <tr [class.opacity-60]="receipt.status === 'confirmed'">
+                  <td>
+                    <p-tag [value]="receiptStatusText(receipt)" [severity]="receiptStatusSeverity(receipt)" />
+                    @if (ocrConfidence(receipt) !== null) {
+                      <small class="block mt-2 text-color-secondary">{{ ((ocrConfidence(receipt) ?? 0) * 100) | number:'1.0-0' }}% confianza</small>
+                    }
+                  </td>
+                  <td>
+                    <strong class="block">{{ receiptTitle(receipt) }}</strong>
+                    <span class="block text-sm text-color-secondary">{{ receipt.description || receipt.scan?.extractedData?.sender_name || 'Sin descripción' }}</span>
+                    <span class="block text-xs text-color-secondary mt-1">{{ receiptSubtitle(receipt) }}</span>
+                    @if (receipt.movementReference) {
+                      <span class="block text-xs mt-1"><i class="pi pi-hashtag"></i> {{ receipt.movementReference }}</span>
+                    }
+                    @if (receipt.matchReason) {
+                      <span class="block text-xs mt-1"><i class="pi pi-search"></i> {{ receipt.matchReason }}</span>
+                    }
+                    @if (receipt.duplicateMovementReference) {
+                      <div class="receipt-warning mt-2">
+                        <i class="pi pi-exclamation-triangle"></i>
+                        {{ receipt.duplicateMessage || 'Ya existe un pago registrado con esta referencia.' }}
+                      </div>
+                    }
+                    @if (receipt.status === 'error') {
+                      <div class="receipt-warning mt-2"><i class="pi pi-times-circle"></i> {{ receipt.error }}</div>
+                    }
+                  </td>
+                  <td>
+                    <div class="flex flex-column gap-2">
+                      <input pInputText type="number" [(ngModel)]="receipt.amount" min="0.01" step="0.01"
+                        class="text-right w-full" placeholder="Monto" />
+                      <input pInputText [(ngModel)]="receipt.paymentDate" class="w-full" placeholder="YYYY-MM-DD" />
+                      @if (!receipt.amount) {
+                        <small class="receipt-warning">Ingresa el valor.</small>
+                      } @else if (!isReceiptDateInPeriod(receipt)) {
+                        <small class="receipt-warning">Fecha fuera del período.</small>
+                      }
                     </div>
-                  } @else if (receipt.status === 'confirming') {
-                    <div class="receipt-state"><i class="pi pi-spin pi-cloud-upload"></i> Registrando pago con el PDF de movimientos…</div>
-                  } @else if (receipt.status === 'confirmed') {
-                    <div class="receipt-state receipt-state--success"><i class="pi pi-check-circle"></i> Pago registrado con el PDF de movimientos.</div>
-                  } @else {
-                    <div class="receipt-result">
-                      <div class="ocr-data">
-                        <span><i class="pi pi-user"></i> {{ receipt.description ? 'Descripción: ' : '' }}{{ receipt.scan?.extractedData?.sender_name || 'Remitente no detectado' }}</span>
-                        <span><i class="pi pi-building-columns"></i> {{ receipt.scan?.extractedData?.bank || 'Banco no detectado' }}</span>
-                        @if (ocrConfidence(receipt) !== null) {
-                          <span>Confianza: {{ ((ocrConfidence(receipt) ?? 0) * 100) | number:'1.0-0' }}%</span>
+                  </td>
+                  <td>
+                    @if (receiptCandidateMatches(receipt).length > 0) {
+                      <div class="flex align-items-start justify-content-between gap-2">
+                        <div class="min-w-0">
+                          <p-tag [value]="candidateCountLabel(receipt)"
+                            [severity]="receiptMatch(receipt) ? 'success' : 'warning'" />
+                          @if (receiptMatch(receipt)) {
+                            <strong class="block mt-2 text-sm">
+                              {{ unitDisplay(receiptMatch(receipt)?.owner?.apartmentNumber) }} · {{ receiptMatch(receipt)?.owner?.fullName }}
+                            </strong>
+                            <small class="block text-color-secondary">
+                              Pendiente: {{ pendingAmount(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }}
+                            </small>
+                          } @else {
+                            <small class="block mt-2 text-color-secondary">Revisa las opciones encontradas.</small>
+                          }
+                        </div>
+                        <button *appCan="periodDetailPermissions.scanOcr" pButton type="button" icon="pi pi-list"
+                          [rounded]="true" [text]="true" severity="info" (click)="openReceiptCandidateMatches(receipt)"
+                          [disabled]="receipt.status !== 'ready' || receipt.duplicateMovementReference"
+                          [pTooltip]="receiptMatch(receipt) ? 'Cambiar coincidencia' : 'Ver coincidencias'"
+                          [appendTo]="'body'">
+                        </button>
+                      </div>
+                    } @else {
+                      <span class="receipt-warning"><i class="pi pi-exclamation-triangle"></i> Sin coincidencias por patrón, nombre o monto.</span>
+                    }
+
+                    @if (receipt.showManualAssignment) {
+                      <div class="mt-3 p-2 border-round" style="background:#f8fafc;border:1px solid #e5e7eb">
+                        <div class="grid formgrid">
+                          <div class="field col-12 md:col-5 mb-2">
+                            <label class="text-xs">Período</label>
+                            <p-dropdown [(ngModel)]="receipt.manualPeriodId" [options]="manualPeriodOptions"
+                              optionLabel="label" optionValue="id" [filter]="true" filterBy="label,month,year"
+                              placeholder="Selecciona" styleClass="w-full" [appendTo]="'body'"
+                              (ngModelChange)="onManualPeriodSelected(receipt)" />
+                          </div>
+                          @if (receipt.manualPeriod) {
+                            <div class="field col-12 md:col-7 mb-2">
+                              <label class="text-xs">{{ unitLabel }}</label>
+                              <p-dropdown [(ngModel)]="receipt.manualPaymentId" [options]="manualPaymentOptions(receipt)"
+                                optionLabel="label" optionValue="id" optionDisabled="disabled" [filter]="true"
+                                filterBy="label,apartmentNumber,fullName" [placeholder]="'Buscar ' + unitLabel.toLowerCase()"
+                                styleClass="w-full" [appendTo]="'body'" (ngModelChange)="onManualPaymentSelected(receipt)" />
+                            </div>
+                          }
+                        </div>
+                      </div>
+                    }
+                  </td>
+                  <td>
+                    <div class="flex flex-column gap-2">
+                      <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-check" label="Confirmar"
+                        size="small" [disabled]="!canConfirmReceipt(receipt)" (click)="confirmReceipt(receipt)"></button>
+                      <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-pencil" label="Asignar"
+                        size="small" severity="secondary" [outlined]="true"
+                        [disabled]="receipt.status === 'scanning' || receipt.status === 'confirming' || receipt.status === 'confirmed'"
+                        (click)="openManualAssignment(receipt)"></button>
+                      <div class="flex gap-1">
+                        @if (canPreviewReceipt(receipt)) {
+                          <button pButton icon="pi pi-eye" [rounded]="true" [text]="true" size="small"
+                            severity="info" (click)="openBulkReceiptPreview(receipt)" pTooltip="Previsualizar" [appendTo]="'body'"></button>
+                        }
+                        @if (receipt.status !== 'scanning' && receipt.status !== 'confirming' && receipt.status !== 'confirmed') {
+                          <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-refresh" [rounded]="true" [text]="true" size="small"
+                            severity="secondary" (click)="retryReceiptOcr(receipt)" pTooltip="Reintentar" [appendTo]="'body'"></button>
+                        }
+                        @if (receipt.status !== 'scanning' && receipt.status !== 'confirming') {
+                          <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-trash" [rounded]="true" [text]="true" size="small"
+                            severity="danger" (click)="removeBulkReceipt(receipt)" pTooltip="Quitar" [appendTo]="'body'"></button>
                         }
                       </div>
-                      <div class="receipt-read-data">
-                        <span>
-                          <i class="pi pi-dollar"></i>
-                          Monto leído:
-                          <strong>{{ receipt.amount ? (receipt.amount | currency:'USD':'symbol-narrow':'1.2-2') : 'No detectado' }}</strong>
-                        </span>
-                        <span>
-                          <i class="pi pi-calendar"></i>
-                          Fecha leída:
-                          <strong>{{ receiptReadDate(receipt) || 'No detectada' }}</strong>
-                        </span>
-                      </div>
-
-                      @if (receipt.showManualAssignment) {
-                        <div class="receipt-match manual-assignment">
-                          <div class="manual-heading">
-                            <span class="manual-step">Asignación manual</span>
-                            <strong>Define el destino del comprobante</strong>
-                            <span>El archivo seguirá sin subir hasta que confirmes estos datos.</span>
-                          </div>
-                          <div class="manual-step-grid">
-                            <label class="manual-field">
-                              <span>1. Período</span>
-                              <p-dropdown
-                                [(ngModel)]="receipt.manualPeriodId"
-                                [options]="manualPeriodOptions"
-                                optionLabel="label"
-                                optionValue="id"
-                                [filter]="true"
-                                filterBy="label,month,year"
-                                placeholder="Selecciona el período"
-                                styleClass="w-full"
-                                [appendTo]="'body'"
-                                (ngModelChange)="onManualPeriodSelected(receipt)"
-                              />
-                            </label>
-                            @if (receipt.manualPeriod) {
-                              <label class="manual-field">
-                                <span>2. {{ unitLabel }}</span>
-                                <p-dropdown
-                                  [(ngModel)]="receipt.manualPaymentId"
-                                  [options]="manualPaymentOptions(receipt)"
-                                  optionLabel="label"
-                                  optionValue="id"
-                                  optionDisabled="disabled"
-                                  [filter]="true"
-                                  filterBy="label,apartmentNumber,fullName"
-                                  [placeholder]="'Buscar propietario o ' + unitLabel.toLowerCase()"
-                                  styleClass="w-full"
-                                  [appendTo]="'body'"
-                                  (ngModelChange)="onManualPaymentSelected(receipt)"
-                                />
-                              </label>
-                            }
-                          </div>
-                          @if (loadingManualPeriods) { <small class="text-color-secondary"><i class="pi pi-spin pi-spinner"></i> Cargando períodos…</small> }
-                          @if (receipt.manualMatch && receipt.manualPeriod) {
-                            <div class="receipt-destination">
-                              <span class="destination-label"><i class="pi pi-map-marker"></i> Se registrará en</span>
-                              <strong>{{ periodLabel(receipt.manualPeriod) }} · {{ unitDisplay(receipt.manualMatch.owner.apartmentNumber) }}</strong>
-                              <span>{{ receipt.manualMatch.owner.fullName }} · Saldo pendiente: {{ pendingAmount(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
-                            </div>
-                            @if (receiptHasMoraPriority(receipt)) {
-                              <div class="mora-application">
-                                <i class="pi pi-info-circle"></i>
-                                <div>
-                                  <strong>Este propietario tiene una mora de {{ receiptOwnerMoraAvailable(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }}.</strong>
-                                  <span>
-                                    {{ receiptTargetPeriodClosed(receipt)
-                                      ? 'El período está cerrado; este pago se registrará únicamente como abono a mora.'
-                                      : 'El pago se aplicará primero a la mora, desde el período más antiguo hasta el más reciente.' }}
-                                  </span>
-                                  @if (receiptEnteredPaymentAmount(receipt) > 0) {
-                                    <span>Se abonarán {{ receiptMoraToApply(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }} a mora; su saldo quedará en {{ receiptFinalMoraAfterPayment(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }}.</span>
-                                    @if (!receiptTargetPeriodClosed(receipt) && receiptAmountForCurrentPeriod(receipt) > 0) {
-                                      <span>El remanente de {{ receiptAmountForCurrentPeriod(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }} se registrará en el período seleccionado.</span>
-                                    } @else if (!receiptTargetPeriodClosed(receipt)) {
-                                      <span>Con este monto todavía no se abonará al período seleccionado.</span>
-                                    }
-                                    @if (!receiptPaymentAmountAllowed(receipt)) {
-                                      <small>
-                                        {{ receiptTargetPeriodClosed(receipt)
-                                          ? 'El monto supera la mora disponible. Reduce el valor para continuar.'
-                                          : 'El monto supera la suma de la mora y el saldo pendiente de este período. Reduce el valor para continuar.' }}
-                                      </small>
-                                    }
-                                  }
-                                </div>
-                              </div>
-                            }
-                            <div class="manual-confirm-grid">
-                              <label class="manual-field"><span>3. Valor del comprobante</span><input pInputText type="number" [(ngModel)]="receipt.amount" min="0.01" step="0.01" class="text-right" /></label>
-                              <label class="manual-field"><span>4. Fecha del comprobante</span><input pInputText [(ngModel)]="receipt.paymentDate" placeholder="YYYY-MM-DD" /></label>
-                              <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-check" label="Confirmar registro" [disabled]="!canConfirmReceipt(receipt)" (click)="confirmReceipt(receipt)"></button>
-                            </div>
-                            <!-- @if (!isReceiptDateInPeriod(receipt)) { <small class="receipt-warning">La fecha debe pertenecer al período seleccionado.</small> } -->
-                          }
-                        </div>
-                      } @else if (receipt.match) {
-                        <div class="receipt-match">
-                          <div class="receipt-destination">
-                            <span class="destination-label"><i class="pi pi-map-marker"></i> {{ receipt.suggestedByAmount ? 'Destino sugerido por valor' : 'Destino detectado' }}</span>
-                            <strong>{{ periodLabel(period) }} · {{ unitDisplay(receipt.match.owner.apartmentNumber) }}</strong>
-                            <span>{{ receipt.match.owner.fullName }} · Alícuota {{ receipt.match.aliquotAmount | currency:'USD':'symbol-narrow':'1.2-2' }} · Pendiente {{ pendingAmount(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
-                          </div>
-                          @if (receiptHasMoraPriority(receipt)) {
-                            <div class="mora-application">
-                              <i class="pi pi-info-circle"></i>
-                              <div>
-                                <strong>Este propietario tiene una mora de {{ receiptOwnerMoraAvailable(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }}.</strong>
-                                <span>
-                                  {{ receiptTargetPeriodClosed(receipt)
-                                    ? 'El período está cerrado; este pago se registrará únicamente como abono a mora.'
-                                    : 'El pago se aplicará primero a la mora, desde el período más antiguo hasta el más reciente.' }}
-                                </span>
-                                @if (receiptEnteredPaymentAmount(receipt) > 0) {
-                                  <span>Se abonarán {{ receiptMoraToApply(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }} a mora; su saldo quedará en {{ receiptFinalMoraAfterPayment(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }}.</span>
-                                  @if (!receiptTargetPeriodClosed(receipt) && receiptAmountForCurrentPeriod(receipt) > 0) {
-                                    <span>El remanente de {{ receiptAmountForCurrentPeriod(receipt) | currency:'USD':'symbol-narrow':'1.2-2' }} se registrará en el período actual.</span>
-                                  } @else if (!receiptTargetPeriodClosed(receipt)) {
-                                    <span>Con este monto todavía no se abonará al período actual.</span>
-                                  }
-                                  @if (!receiptPaymentAmountAllowed(receipt)) {
-                                    <small>
-                                      {{ receiptTargetPeriodClosed(receipt)
-                                        ? 'El monto supera la mora disponible. Reduce el valor para continuar.'
-                                        : 'El monto supera la suma de la mora y el saldo pendiente de este período. Reduce el valor para continuar.' }}
-                                    </small>
-                                  }
-                                }
-                              </div>
-                            </div>
-                          }
-                          @if (receipt.suggestedByAmount) {
-                            <span class="receipt-warning"><i class="pi pi-info-circle"></i> No se encontró coincidencia por nombre. Confirma que el valor del pago corresponde a esta {{ unitLabel.toLowerCase() }}.</span>
-                          }
-                          @if (receipt.match.paymentStatus === 'PAID') {
-                            <span class="receipt-warning"><i class="pi pi-info-circle"></i> Esta alícuota ya está pagada.</span>
-                          } @else {
-                            <div class="receipt-values">
-                              <input pInputText type="number" [(ngModel)]="receipt.amount" min="0.01" step="0.01" placeholder="Valor detectado" class="text-right" />
-                              <input pInputText [(ngModel)]="receipt.paymentDate" placeholder="YYYY-MM-DD" class="receipt-date" />
-                              @if (!receipt.amount) {
-                                <small class="receipt-warning">OCR no detectó el valor: ingrésalo para confirmar.</small>
-                              } @else if (!isReceiptDateInPeriod(receipt)) {
-                                <small class="receipt-warning">La fecha debe pertenecer a {{ monthName }} {{ period.year }}.</small>
-                              }
-                              <button *appCan="periodDetailPermissions.scanOcr" pButton icon="pi pi-check" [label]="'Confirmar ' + receipt.match.owner.apartmentNumber" [disabled]="!canConfirmReceipt(receipt)" (click)="confirmReceipt(receipt)"></button>
-                            </div>
-                          }
-                        </div>
-                      } @else if ((receipt.scan?.matches?.length || 0) > 1) {
-                        <div class="receipt-warning"><i class="pi pi-exclamation-triangle"></i> Hay más de un propietario con ese nombre; confirma el pago manualmente.</div>
-                      } @else {
-                        <div class="receipt-warning"><i class="pi pi-exclamation-triangle"></i> No se encontró un propietario que coincida con el remitente OCR.</div>
-                      }
-                      @if (!receipt.showManualAssignment) {
-                        <button *appCan="periodDetailPermissions.scanOcr" pButton label="Asignar manualmente" icon="pi pi-pencil" size="small" [text]="true" (click)="openManualAssignment(receipt)"></button>
-                      }
                     </div>
-                  }
-                </article>
-              }
-            </div>
+                  </td>
+                </tr>
+              </ng-template>
+              <ng-template pTemplate="emptymessage">
+                <tr>
+                  <td colspan="5" class="text-center p-4 text-color-secondary">No hay movimientos que coincidan con la búsqueda.</td>
+                </tr>
+              </ng-template>
+            </p-table>
           }
+        </div>
+      }
+    </p-dialog>
+
+    <p-dialog [(visible)]="showCandidateMatchesDialog" header="Coincidencias encontradas" [modal]="true"
+      [style]="{ width: '760px', maxWidth: '96vw' }" [draggable]="false" [appendTo]="'body'">
+      @if (selectedCandidateReceipt) {
+        <div class="flex flex-column gap-3">
+          <div>
+            <strong class="block">{{ receiptTitle(selectedCandidateReceipt) }}</strong>
+            <span class="block text-sm text-color-secondary">
+              {{ selectedCandidateReceipt.description || selectedCandidateReceipt.scan?.extractedData?.sender_name || 'Sin descripción' }}
+            </span>
+            @if (selectedCandidateReceipt.movementReference) {
+              <span class="block text-xs text-color-secondary mt-1">
+                Referencia: {{ selectedCandidateReceipt.movementReference }}
+              </span>
+            }
+          </div>
+
+          <p-table [value]="selectedReceiptCandidateMatches" responsiveLayout="scroll" styleClass="p-datatable-sm">
+            <ng-template pTemplate="header">
+              <tr>
+                <th>{{ unitLabel }}</th>
+                <th>Propietario</th>
+                <th style="width:130px">Pendiente</th>
+                <th style="width:110px">Estado</th>
+                <th style="width:120px">Acción</th>
+              </tr>
+            </ng-template>
+            <ng-template pTemplate="body" let-candidate>
+              <tr>
+                <td><strong>{{ unitDisplay(candidate.owner.apartmentNumber) }}</strong></td>
+                <td>{{ candidate.owner.fullName }}</td>
+                <td>{{ candidatePaymentPending(candidate) | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+                <td>
+                  <p-tag [value]="candidate.paymentStatus === 'PAID' ? 'Pagado' : 'Pendiente'"
+                    [severity]="candidate.paymentStatus === 'PAID' ? 'secondary' : 'warning'" />
+                </td>
+                <td>
+                  <button *appCan="periodDetailPermissions.scanOcr" pButton type="button" size="small"
+                    [icon]="isReceiptCandidateSelected(selectedCandidateReceipt, candidate) ? 'pi pi-check' : 'pi pi-arrow-right'"
+                    [label]="isReceiptCandidateSelected(selectedCandidateReceipt, candidate) ? 'Elegido' : 'Elegir'"
+                    [severity]="isReceiptCandidateSelected(selectedCandidateReceipt, candidate) ? 'success' : 'info'"
+                    [disabled]="selectedCandidateReceipt.status !== 'ready' || selectedCandidateReceipt.duplicateMovementReference || candidate.paymentStatus === 'PAID'"
+                    (click)="selectCandidateFromDialog(candidate)">
+                  </button>
+                </td>
+              </tr>
+            </ng-template>
+          </p-table>
         </div>
       }
     </p-dialog>

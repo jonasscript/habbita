@@ -1,0 +1,728 @@
+import { CommonModule } from '@angular/common';
+import { Component, inject, OnInit } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
+import { ButtonModule } from 'primeng/button';
+import { CalendarModule } from 'primeng/calendar';
+import { DialogModule } from 'primeng/dialog';
+import { DropdownModule } from 'primeng/dropdown';
+import { InputNumberModule } from 'primeng/inputnumber';
+import { InputTextModule } from 'primeng/inputtext';
+import { InputTextareaModule } from 'primeng/inputtextarea';
+import { TableModule } from 'primeng/table';
+import { TabViewModule } from 'primeng/tabview';
+import { TagModule } from 'primeng/tag';
+import { ToastModule } from 'primeng/toast';
+import { TooltipModule } from 'primeng/tooltip';
+import { MessageService } from 'primeng/api';
+import { forkJoin } from 'rxjs';
+import { AuthService } from '../../../core/services/auth.service';
+import { CondominiumService } from '../../../shared/models/condominium.service';
+import {
+  AliquotPaymentTransaction,
+  AliquotPaymentRecord,
+  CondoConfig,
+  CondoOwner,
+  PaymentTransactionMoraApplication,
+  ResidentStatement,
+  ResidentStatementHistoryRow,
+} from '../../../shared/models/models';
+import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
+import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
+
+const MONTHS = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+  'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+
+type TagSeverity = 'success' | 'info' | 'secondary' | 'contrast' | 'warning' | 'danger' | undefined;
+type ResidentPaymentTarget = 'MORA' | string;
+
+interface ResidentHistoryViewRow extends ResidentStatementHistoryRow {
+  amountImpact: number;
+  balanceAfter: number;
+}
+
+interface AliquotReportRow extends ResidentStatementHistoryRow {
+  paidAmount: number;
+  pendingAmount: number;
+}
+
+@Component({
+  selector: 'app-condo-resident-history',
+  standalone: true,
+  imports: [
+    CommonModule, FormsModule, ButtonModule, CalendarModule, DialogModule, DropdownModule,
+    InputNumberModule, InputTextModule, InputTextareaModule, TableModule, TabViewModule, TagModule, ToastModule, TooltipModule,
+    HasPermissionDirective,
+  ],
+  providers: [MessageService],
+  templateUrl: './condo-resident-history.component.html',
+  styleUrl: './condo-resident-history.component.css',
+})
+export class CondoResidentHistoryComponent implements OnInit {
+  private svc = inject(CondominiumService);
+  private auth = inject(AuthService);
+  private msg = inject(MessageService);
+  private sanitizer = inject(DomSanitizer);
+
+  readonly permissions = {
+    view: 'condo_reports.view',
+    downloadPdf: 'condo_reports.download_pdf',
+    registerPayment: 'condo_period_detail.register_payment',
+    uploadPaymentProof: 'condo_period_detail.upload',
+    registerMoraPayment: 'condo_morosidad.register_payment',
+    sendEmail: 'condo_payments.send_email',
+    sendPeriodEmail: 'condo_period_detail.send_email',
+  } as const;
+  readonly months = MONTHS;
+
+  config: CondoConfig | null = null;
+  owners: CondoOwner[] = [];
+  statement: ResidentStatement | null = null;
+  paymentTransactions: AliquotPaymentTransaction[] = [];
+  selectedOwnerId = '';
+  loadingOwners = false;
+  loadingStatement = false;
+  downloadingCertificate = false;
+  downloadingRecordId = '';
+  emailingRecordId = '';
+  savingResidentPayment = false;
+  downloadingTransactionReceiptId = '';
+  paymentsSearch = '';
+
+  historyDateFrom = '';
+  historyDateTo = '';
+  historyPeriod = '';
+  historyAmountMin: number | null = null;
+  historyAmountMax: number | null = null;
+  movementType: 'ALL' | 'CHARGE' | 'PAYMENT' | 'MORA' = 'ALL';
+  sortBy: 'date' | 'amount' | 'period' | 'type' = 'date';
+  sortDir: 'asc' | 'desc' = 'desc';
+
+  selectedMoraTransaction: AliquotPaymentTransaction | null = null;
+  showMoraDialog = false;
+  showProofDialog = false;
+  selectedProofUrl = '';
+  selectedProofSafeUrl: SafeResourceUrl | null = null;
+  selectedProofTitle = 'Comprobante';
+  showResidentPaymentDialog = false;
+  residentPaymentTarget: ResidentPaymentTarget = '';
+  residentPaymentAmount: number | null = null;
+  residentPaymentReference = '';
+  residentPaymentDate = this.todayIso();
+  residentPaymentNotes = '';
+  residentPaymentFile: File | null = null;
+
+  movementOptions = [
+    { label: 'Todos', value: 'ALL' },
+    { label: 'Cargos', value: 'CHARGE' },
+    { label: 'Pagos', value: 'PAYMENT' },
+    { label: 'Abonos mora', value: 'MORA' },
+  ];
+  sortOptions = [
+    { label: 'Fecha', value: 'date' },
+    { label: 'Monto', value: 'amount' },
+    { label: 'Período', value: 'period' },
+    { label: 'Tipo', value: 'type' },
+  ];
+  sortDirOptions = [
+    { label: 'Descendente', value: 'desc' },
+    { label: 'Ascendente', value: 'asc' },
+  ];
+
+  ngOnInit() {
+    this.loadOwners();
+  }
+
+  get unitLabel(): string {
+    return terminologyFromConfig(this.config).unitLabel;
+  }
+
+  get unitLabelShort(): string {
+    return terminologyFromConfig(this.config).unitLabelShort;
+  }
+
+  get ownerOptions() {
+    return this.owners.map(owner => ({
+      id: owner.id,
+      fullName: owner.fullName,
+      apartmentNumber: owner.apartmentNumber,
+      compactUnit: this.normalizeSearchValue(owner.apartmentNumber),
+      searchKey: this.ownerSearchKey(owner),
+      label: `${this.unitDisplay(owner.apartmentNumber)} - ${owner.fullName}`,
+    }));
+  }
+
+  get canSendPaymentRecordEmail(): boolean {
+    return this.auth.hasPermission(this.permissions.sendEmail) ||
+      this.auth.hasPermission(this.permissions.sendPeriodEmail);
+  }
+
+  get canRegisterResidentPeriodPayment(): boolean {
+    return this.auth.hasPermission(this.permissions.registerPayment);
+  }
+
+  get canRegisterResidentMoraPayment(): boolean {
+    return this.auth.hasPermission(this.permissions.registerMoraPayment);
+  }
+
+  get canShowResidentPaymentAction(): boolean {
+    if (!this.statement || this.statement.isDebtFree) return false;
+    const hasPeriods = (this.statement.debtPeriods || []).length > 0;
+    const hasMora = Number(this.statement.summary.currentMora || 0) > 0;
+    return (hasPeriods && this.canRegisterResidentPeriodPayment) ||
+      (hasMora && this.canRegisterResidentMoraPayment);
+  }
+
+  get residentPaymentTargets() {
+    const periodOptions = (this.statement?.debtPeriods || [])
+      .filter(period => this.canRegisterResidentPeriodPayment)
+      .map(period => ({
+        label: `${MONTHS[period.month]} ${period.year} - saldo ${this.money(period.pendingAmount)}`,
+        value: period.paymentId,
+      }));
+    const moraAmount = Number(this.statement?.summary.currentMora || 0);
+    const moraOptions = moraAmount > 0 && this.canRegisterResidentMoraPayment
+      ? [{ label: `Cartera vencida - ${this.money(moraAmount)}`, value: 'MORA' }]
+      : [];
+    return [...periodOptions, ...moraOptions];
+  }
+
+  get selectedDebtPeriod() {
+    return (this.statement?.debtPeriods || []).find(period => period.paymentId === this.residentPaymentTarget);
+  }
+
+  get selectedPaymentTargetLabel(): string {
+    const option = this.residentPaymentTargets.find(item => item.value === this.residentPaymentTarget);
+    return option?.label || 'Seleccione una deuda';
+  }
+
+  get residentPaymentMaxAmount(): number {
+    if (this.residentPaymentTarget === 'MORA') return Number(this.statement?.summary.currentMora || 0);
+    const periodPending = Number(this.selectedDebtPeriod?.pendingAmount || 0);
+    const mora = Number(this.statement?.summary.currentMora || 0);
+    return periodPending + mora;
+  }
+
+  get residentPaymentRequiresFile(): boolean {
+    return this.residentPaymentTarget === 'MORA';
+  }
+
+  get residentPaymentValid(): boolean {
+    const amount = Number(this.residentPaymentAmount || 0);
+    if (!this.residentPaymentTarget || amount <= 0 || !this.residentPaymentDate || !this.residentPaymentReference.trim()) return false;
+    if (this.residentPaymentMaxAmount > 0 && amount > this.residentPaymentMaxAmount + 0.01) return false;
+    if (this.residentPaymentRequiresFile && !this.residentPaymentFile) return false;
+    return true;
+  }
+
+  get filteredHistory(): ResidentHistoryViewRow[] {
+    if (!this.statement) return [];
+    const from = this.historyDateFrom || '';
+    const to = this.historyDateTo || '';
+    const periodFilter = this.normalizeText(this.historyPeriod);
+    const min = this.historyAmountMin;
+    const max = this.historyAmountMax;
+
+    const filtered = this.statement.history.filter(row => {
+      const rowDate = this.dateOnly(row.movementDate);
+      const amount = Math.abs(Number(row.chargedAmount || row.paidAmount || 0));
+      const periodLabel = this.normalizeText(this.historyPeriodLabel(row));
+      return (this.movementType === 'ALL' || row.movementType === this.movementType) &&
+        (!from || rowDate >= from) &&
+        (!to || rowDate <= to) &&
+        (!periodFilter || periodLabel.includes(periodFilter)) &&
+        (min === null || min === undefined || amount >= min) &&
+        (max === null || max === undefined || amount <= max);
+    });
+
+    const balances = new Map<ResidentStatementHistoryRow, number>();
+    let balance = 0;
+    [...filtered]
+      .sort((first, second) => this.dateOnly(first.movementDate).localeCompare(this.dateOnly(second.movementDate)) ||
+        String(first.createdAt || '').localeCompare(String(second.createdAt || '')))
+      .forEach(row => {
+        balance += this.historyImpact(row);
+        balances.set(row, Math.round(balance * 100) / 100);
+      });
+
+    return filtered
+      .map(row => ({
+        ...row,
+        amountImpact: this.historyImpact(row),
+        balanceAfter: balances.get(row) || 0,
+      }))
+      .sort((first, second) => this.compareHistoryRows(first, second));
+  }
+
+  get filteredPaymentTransactions(): AliquotPaymentTransaction[] {
+    const search = this.normalizeSearchValue(this.paymentsSearch);
+    if (!search) return this.paymentTransactions;
+
+    return this.paymentTransactions.filter(transaction => {
+      const amount = Number(transaction.amount || 0);
+      const rawDate = this.dateOnly(transaction.paymentDate);
+      const dateParts = rawDate.split('-');
+      const longDate = dateParts.length === 3 ? `${dateParts[2]}/${dateParts[1]}/${dateParts[0]}` : rawDate;
+      const shortDate = this.formatShortDate(transaction.paymentDate);
+      const searchable = [
+        amount.toFixed(2),
+        String(amount),
+        rawDate,
+        shortDate,
+        longDate,
+      ].join(' ');
+      return this.normalizeSearchValue(searchable).includes(search);
+    });
+  }
+
+  get aliquotReportRows(): AliquotReportRow[] {
+    if (!this.statement) return [];
+    return this.statement.history
+      .filter(row => row.movementType === 'CHARGE')
+      .map(row => {
+        const paidAmount = this.aliquotPaidAmount(row.paymentId);
+        return {
+          ...row,
+          paidAmount: Math.round(paidAmount * 100) / 100,
+          pendingAmount: Math.max(0, Math.round((Number(row.chargedAmount || 0) - paidAmount) * 100) / 100),
+        };
+      })
+      .sort((first, second) =>
+        Number(second.year || 0) - Number(first.year || 0) ||
+        Number(second.month || 0) - Number(first.month || 0)
+      );
+  }
+
+  unitDisplay(value?: string | number | null, short = true): string {
+    return unitDisplay(value, this.config, short);
+  }
+
+  loadOwners() {
+    this.loadingOwners = true;
+    this.svc.getConfig().subscribe({ next: cfg => this.config = cfg });
+    this.svc.getOwners(true).subscribe({
+      next: res => {
+        this.owners = [...res.owners].sort((first, second) =>
+          first.apartmentNumber.localeCompare(second.apartmentNumber, 'es', { numeric: true, sensitivity: 'base' }),
+        );
+        this.loadingOwners = false;
+      },
+      error: () => this.loadingOwners = false,
+    });
+  }
+
+  loadStatement() {
+    if (!this.selectedOwnerId) {
+      this.statement = null;
+      this.paymentTransactions = [];
+      this.paymentsSearch = '';
+      return;
+    }
+    this.loadingStatement = true;
+    this.statement = null;
+    this.paymentTransactions = [];
+    this.paymentsSearch = '';
+    forkJoin({
+      statement: this.svc.getResidentStatement(this.selectedOwnerId),
+      transactions: this.svc.getPaymentTransactions({ ownerId: this.selectedOwnerId }),
+    }).subscribe({
+      next: ({ statement, transactions }) => {
+        this.statement = statement;
+        this.paymentTransactions = transactions.rows;
+        this.loadingStatement = false;
+      },
+      error: err => {
+        this.msg.add({ severity: 'error', summary: 'No se cargó la ficha', detail: err.error?.message || 'Intenta nuevamente' });
+        this.paymentTransactions = [];
+        this.loadingStatement = false;
+      },
+    });
+  }
+
+  clearFilters() {
+    this.historyDateFrom = '';
+    this.historyDateTo = '';
+    this.historyPeriod = '';
+    this.historyAmountMin = null;
+    this.historyAmountMax = null;
+    this.movementType = 'ALL';
+    this.sortBy = 'date';
+    this.sortDir = 'desc';
+  }
+
+  openMoraPeriods(transaction: AliquotPaymentTransaction) {
+    this.selectedMoraTransaction = transaction;
+    this.showMoraDialog = true;
+  }
+
+  downloadCertificate() {
+    if (!this.selectedOwnerId) return;
+    this.downloadingCertificate = true;
+    this.svc.downloadDebtCertificate(this.selectedOwnerId).subscribe({
+      next: blob => {
+        this.downloadBlob(blob, `certificado-de-deuda-${this.statement?.owner.apartmentNumber || 'propietario'}.pdf`);
+        this.downloadingCertificate = false;
+      },
+      error: err => {
+        this.msg.add({ severity: 'error', summary: 'No se descargó el certificado', detail: err.error?.message || 'Intenta nuevamente' });
+        this.downloadingCertificate = false;
+      },
+    });
+  }
+
+  downloadPaymentRecord(record: AliquotPaymentRecord) {
+    this.downloadingRecordId = record.id;
+    this.svc.downloadPaymentRecordPdf(record.id).subscribe({
+      next: blob => {
+        this.downloadBlob(blob, `comprobante-pago-${record.paymentDate}.pdf`);
+        this.downloadingRecordId = '';
+      },
+      error: err => {
+        this.msg.add({ severity: 'error', summary: 'No se descargó el comprobante', detail: err.error?.message || 'Intenta nuevamente' });
+        this.downloadingRecordId = '';
+      },
+    });
+  }
+
+  downloadTransactionReceipt(transaction: AliquotPaymentTransaction) {
+    this.downloadingTransactionReceiptId = transaction.id;
+    this.svc.downloadPaymentTransactionPdf(transaction.id).subscribe({
+      next: blob => {
+        this.downloadBlob(blob, `comprobante-pago-${this.formatShortDate(transaction.paymentDate) || transaction.id}.pdf`);
+        this.downloadingTransactionReceiptId = '';
+      },
+      error: err => {
+        this.msg.add({ severity: 'error', summary: 'No se descargó el comprobante', detail: err.error?.message || 'Intenta nuevamente' });
+        this.downloadingTransactionReceiptId = '';
+      },
+    });
+  }
+
+  sendPaymentRecord(record: AliquotPaymentRecord) {
+    if (!this.canSendPaymentRecordEmail) return;
+    this.emailingRecordId = record.id;
+    this.svc.sendPaymentRecordEmail(record.id).subscribe({
+      next: res => {
+        this.msg.add({ severity: 'success', summary: 'Comprobante enviado', detail: res.ownerEmail });
+        this.emailingRecordId = '';
+      },
+      error: err => {
+        this.msg.add({ severity: 'error', summary: 'No se envió el comprobante', detail: err.error?.message || 'Verifica el correo del propietario' });
+        this.emailingRecordId = '';
+      },
+    });
+  }
+
+  openOriginalProof(record: AliquotPaymentRecord) {
+    if (!record.proofUrl) return;
+    this.openProofModal(record.proofUrl, `Comprobante ${this.paymentPeriodLabel(record)}`);
+  }
+
+  paymentPeriodLabel(record: AliquotPaymentRecord): string {
+    return record.month && record.year ? `${MONTHS[record.month]} ${record.year}` : '—';
+  }
+
+  historyPeriodLabel(row: ResidentStatementHistoryRow): string {
+    return row.month && row.year ? `${MONTHS[row.month]} ${row.year}` : '—';
+  }
+
+  transactionSourceLabel(transaction: AliquotPaymentTransaction): string {
+    const labels: Record<AliquotPaymentTransaction['sourceType'], string> = {
+      MANUAL: 'Manual',
+      OCR: 'OCR',
+      PROOF: 'Portal',
+      BANK_MOVEMENT: 'Movimiento bancario',
+      OWNER_REQUEST: 'Solicitud aprobada',
+      DIRECT_MORA: 'Abono directo a mora',
+      IMPORT: 'Importación',
+    };
+    return labels[transaction.sourceType] || transaction.sourceType;
+  }
+
+  transactionPeriodLabel(transaction: AliquotPaymentTransaction): string {
+    const applications = transaction.periodApplications || [];
+    const periodApplications = applications.filter(item => Number(item.amountForPeriod || 0) > 0);
+    if (!periodApplications.length && transaction.amountForMora > 0) return 'Varios meses';
+    if (!periodApplications.length) return '—';
+    if (periodApplications.length === 1) {
+      const app = periodApplications[0];
+      return app.month && app.year ? `${MONTHS[app.month]} ${app.year}` : 'Período';
+    }
+    return `${periodApplications.length} períodos`;
+  }
+
+  aliquotReportStatusLabel(row: AliquotReportRow): string {
+    return row.status === 'PAID' ? 'Pagado' : 'Mora';
+  }
+
+  aliquotReportStatusSeverity(row: AliquotReportRow): TagSeverity {
+    return row.status === 'PAID' ? 'success' : 'danger';
+  }
+
+  moraPeriodLabel(period: PaymentTransactionMoraApplication): string {
+    return period.debtMonth && period.debtYear ? `${MONTHS[period.debtMonth]} ${period.debtYear}` : 'Mora sin período';
+  }
+
+  openTransactionProof(transaction: AliquotPaymentTransaction) {
+    if (!transaction.proofUrl) return;
+    this.openProofModal(transaction.proofUrl, `Comprobante ${this.formatShortDate(transaction.paymentDate)}`);
+  }
+
+  openResidentPaymentDialog(target?: ResidentPaymentTarget) {
+    if (!this.canShowResidentPaymentAction) return;
+    const firstTarget = this.residentPaymentTargets[0];
+    this.residentPaymentTarget = target || firstTarget?.value || '';
+    this.residentPaymentAmount = this.defaultResidentPaymentAmount(this.residentPaymentTarget);
+    this.residentPaymentReference = '';
+    this.residentPaymentDate = this.todayIso();
+    this.residentPaymentNotes = '';
+    this.residentPaymentFile = null;
+    this.showResidentPaymentDialog = true;
+  }
+
+  onResidentPaymentTargetChange() {
+    this.residentPaymentAmount = this.defaultResidentPaymentAmount(this.residentPaymentTarget);
+    if (!this.residentPaymentRequiresFile) return;
+    this.residentPaymentFile = null;
+  }
+
+  onResidentPaymentFileSelect(event: Event) {
+    const input = event.target as HTMLInputElement;
+    this.residentPaymentFile = input.files?.[0] || null;
+    input.value = '';
+  }
+
+  clearResidentPaymentFile() {
+    this.residentPaymentFile = null;
+  }
+
+  registerResidentPayment() {
+    if (!this.statement || !this.residentPaymentValid) return;
+    this.savingResidentPayment = true;
+    const notes = this.residentPaymentNotes?.trim() || undefined;
+    const amount = Number(this.residentPaymentAmount || 0);
+    const sourceReference = this.residentPaymentReference.trim();
+
+    const request = this.residentPaymentTarget === 'MORA'
+      ? this.svc.registerMoraPayment(this.statement.owner.id, this.residentPaymentFile!, {
+          amount,
+          paymentDate: this.residentPaymentDate,
+          sourceReference,
+          notes,
+        })
+      : this.svc.registerPayment(this.residentPaymentTarget, {
+          amountPaid: amount,
+          paymentDate: this.residentPaymentDate,
+          paymentMonth: this.selectedDebtPeriod
+            ? `${this.selectedDebtPeriod.year}-${String(this.selectedDebtPeriod.month).padStart(2, '0')}`
+            : this.residentPaymentDate.slice(0, 7),
+          sourceReference,
+          notes,
+          file: this.residentPaymentFile,
+        });
+
+    request.subscribe({
+      next: () => {
+        this.msg.add({ severity: 'success', summary: 'Pago registrado', detail: this.selectedPaymentTargetLabel });
+        this.savingResidentPayment = false;
+        this.showResidentPaymentDialog = false;
+        this.residentPaymentFile = null;
+        this.loadStatement();
+      },
+      error: err => {
+        this.msg.add({ severity: 'error', summary: 'No se registró el pago', detail: err.error?.message || 'Intenta nuevamente' });
+        this.savingResidentPayment = false;
+      },
+    });
+  }
+
+  openSelectedProofInNewTab() {
+    if (!this.selectedProofUrl) return;
+    window.open(this.selectedProofUrl, '_blank', 'noopener');
+  }
+
+  closeProofDialog() {
+    this.showProofDialog = false;
+    this.selectedProofUrl = '';
+    this.selectedProofSafeUrl = null;
+  }
+
+  private openProofModal(url: string, title: string) {
+    this.selectedProofUrl = url;
+    this.selectedProofSafeUrl = this.sanitizer.bypassSecurityTrustResourceUrl(url);
+    this.selectedProofTitle = title;
+    this.showProofDialog = true;
+  }
+
+  private formatShortDate(value?: string | null): string {
+    if (!value) return '';
+    const [year, month, day] = String(value).slice(0, 10).split('-');
+    return day && month && year ? `${day}/${month}/${year.slice(2)}` : String(value);
+  }
+
+  historyLabel(row: ResidentStatementHistoryRow): string {
+    if (row.movementType === 'CHARGE') return 'Alícuota emitida';
+    if (row.movementType === 'MORA') return 'Abono directo a mora';
+    if (row.amountForMora > 0 && row.amountForPeriod > 0) return 'Pago mixto';
+    if (row.amountForMora > 0) return 'Pago a mora';
+    return 'Pago al período';
+  }
+
+  historySeverity(row: ResidentStatementHistoryRow): TagSeverity {
+    if (row.movementType === 'CHARGE') return 'secondary';
+    if (row.movementType === 'PAYMENT' || row.movementType === 'MORA') return 'success';
+    return 'info';
+  }
+
+  historyIcon(row: ResidentStatementHistoryRow): string {
+    if (row.movementType === 'CHARGE') return 'pi pi-arrow-up-right';
+    if (row.movementType === 'MORA') return 'pi pi-history';
+    return 'pi pi-arrow-down-left';
+  }
+
+  statusSeverity(status?: string | null): TagSeverity {
+    if (status === 'PAID') return 'success';
+    if (status === 'PARTIAL') return 'warning';
+    if (status === 'OVERDUE') return 'danger';
+    if (status === 'PENDING') return 'info';
+    return 'secondary';
+  }
+
+  statusLabel(status?: string | null): string {
+    if (status === 'PAID') return 'Pagado';
+    if (status === 'PARTIAL') return 'Parcial';
+    if (status === 'OVERDUE') return 'Vencido';
+    if (status === 'PENDING') return 'Pendiente';
+    return '—';
+  }
+
+  statusHint(row: ResidentStatementHistoryRow): string {
+    if (row.status === 'OVERDUE') return 'Cartera vencida';
+    if (row.status === 'PAID') return 'Cancelado';
+    if (row.status === 'PARTIAL') return 'Abono parcial';
+    if (row.status === 'PENDING') return 'Por cobrar';
+    if (row.movementType === 'MORA') return 'Aplicado a mora';
+    return 'Movimiento registrado';
+  }
+
+  private compareHistoryRows(first: ResidentHistoryViewRow, second: ResidentHistoryViewRow): number {
+    const factor = this.sortDir === 'asc' ? 1 : -1;
+    const a = this.historySortValue(first);
+    const b = this.historySortValue(second);
+    if (typeof a === 'number' && typeof b === 'number') return (a - b) * factor;
+    return String(a).localeCompare(String(b), 'es', { numeric: true, sensitivity: 'base' }) * factor;
+  }
+
+  private historySortValue(row: ResidentHistoryViewRow): string | number {
+    if (this.sortBy === 'amount') return Math.abs(row.amountImpact);
+    if (this.sortBy === 'period') return Number(row.year || 0) * 100 + Number(row.month || 0);
+    if (this.sortBy === 'type') return `${row.movementType}-${row.status || ''}`;
+    return `${this.dateOnly(row.movementDate)}-${row.createdAt || ''}`;
+  }
+
+  private historyImpact(row: ResidentStatementHistoryRow): number {
+    return Number(row.chargedAmount || 0) - Number(row.paidAmount || 0);
+  }
+
+  private aliquotPaidAmount(paymentId?: string | null): number {
+    if (!paymentId) return 0;
+
+    const transactionRecordIds = new Set(
+      this.paymentTransactions.flatMap(transaction =>
+        (transaction.periodApplications || [])
+          .map(application => application.paymentRecordId || application.id)
+          .filter((id): id is string => !!id)
+      )
+    );
+    const transactionAmount = this.paymentTransactions.reduce((sum, transaction) => {
+      const amountForPeriod = (transaction.periodApplications || [])
+        .filter(application => application.paymentId === paymentId)
+        .reduce((total, application) => total + Number(application.amountForPeriod || 0), 0);
+      const amountForMora = (transaction.moraApplications || [])
+        .filter(application => application.debtPaymentId === paymentId)
+        .reduce((total, application) => total + Number(application.amount || 0), 0);
+      return sum + amountForPeriod + amountForMora;
+    }, 0);
+
+    const legacyHistoryAmount = this.statement?.history
+      .filter(payment => payment.movementType === 'PAYMENT' && payment.paymentId === paymentId)
+      .filter(payment => !payment.recordId || !transactionRecordIds.has(payment.recordId))
+      .reduce((sum, payment) => sum + Number(payment.amountForPeriod || 0), 0) || 0;
+
+    return transactionAmount + legacyHistoryAmount;
+  }
+
+  private defaultResidentPaymentAmount(target: ResidentPaymentTarget): number | null {
+    if (!target) return null;
+    if (target === 'MORA') return Number(this.statement?.summary.currentMora || 0) || null;
+    const period = (this.statement?.debtPeriods || []).find(item => item.paymentId === target);
+    return period ? Number(period.pendingAmount || 0) : null;
+  }
+
+  private money(value?: number | null): string {
+    return `$${Number(value || 0).toFixed(2)}`;
+  }
+
+  private todayIso(): string {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  private dateOnly(value?: string | null): string {
+    return value ? String(value).slice(0, 10) : '';
+  }
+
+  private ownerSearchKey(owner: CondoOwner): string {
+    const unit = String(owner.apartmentNumber || '');
+    const display = this.unitDisplay(owner.apartmentNumber);
+    return [
+      owner.fullName,
+      unit,
+      display,
+      this.normalizeSearchValue(unit),
+      this.normalizeSearchValue(display),
+      this.unitCompactAliases(unit),
+      this.unitCompactAliases(display),
+      this.normalizeText(`${unit} ${owner.fullName}`),
+    ].join(' ');
+  }
+
+  private unitCompactAliases(value?: string | number | null): string {
+    const normalized = this.normalizeText(value).replace(/[^a-z0-9]+/g, ' ').trim();
+    const tokens = normalized.split(' ').filter(Boolean);
+    const aliases = new Set<string>();
+    for (let index = 0; index < tokens.length - 1; index++) {
+      if (/^[a-z]+$/.test(tokens[index]) && /^\d+$/.test(tokens[index + 1])) {
+        aliases.add(`${tokens[index].slice(-1)}${tokens[index + 1]}`);
+      }
+    }
+    const compact = this.normalizeSearchValue(value);
+    if (/^[a-z]+\d+$/.test(compact)) aliases.add(compact.replace(/^[a-z]+([a-z]\d+)$/, '$1'));
+    return [...aliases].join(' ');
+  }
+
+  private normalizeSearchValue(value?: string | number | null): string {
+    return String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '');
+  }
+
+  private normalizeText(value?: string | number | null): string {
+    return String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private downloadBlob(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+}

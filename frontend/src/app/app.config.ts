@@ -7,6 +7,7 @@ import { provideAnimations } from '@angular/platform-browser/animations';
 import { PrimeNGConfig } from 'primeng/api';
 import { routes } from './app.routes';
 import { authInterceptor } from './core/interceptors/auth.interceptor';
+import { AuthService } from './core/services/auth.service';
 
 registerLocaleData(localeEsEc);
 
@@ -31,6 +32,8 @@ const primeNgSpanishEc = (config: PrimeNGConfig) => () => {
   });
 };
 
+const restoreAuthSession = (auth: AuthService) => () => auth.restoreSession();
+
 export const appConfig: ApplicationConfig = {
   providers: [
     { provide: LOCALE_ID, useValue: 'es-EC' },
@@ -38,6 +41,12 @@ export const appConfig: ApplicationConfig = {
       provide: APP_INITIALIZER,
       useFactory: primeNgSpanishEc,
       deps: [PrimeNGConfig],
+      multi: true,
+    },
+    {
+      provide: APP_INITIALIZER,
+      useFactory: restoreAuthSession,
+      deps: [AuthService],
       multi: true,
     },
     provideRouter(routes, withViewTransitions(), withHashLocation()),

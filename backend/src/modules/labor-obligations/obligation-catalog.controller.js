@@ -3,6 +3,7 @@ const { query } = require('../../config/db');
 const AppError  = require('../../utils/AppError');
 const { success } = require('../../utils/response');
 const { newId }   = require('../../utils/id');
+const { sqlAssignment } = require('../../utils/sql-security');
 
 const catalogSchema = z.object({
   name:          z.string().min(1).max(100),
@@ -96,22 +97,27 @@ const updateObligation = async (req, res) => {
   const fields = [];
   const vals   = [];
   let idx = 1;
+  const allowedUpdateColumns = [
+    'name', 'description', 'calc_type', 'default_value', 'payer', 'recipient',
+    'is_active', 'display_order', 'payment_mode', 'payment_month', 'payment_day',
+    'updated_by',
+  ];
 
-  if (data.name          !== undefined) { fields.push(`name = $${idx++}`);          vals.push(data.name); }
-  if (data.description   !== undefined) { fields.push(`description = $${idx++}`);   vals.push(data.description); }
-  if (data.calc_type     !== undefined && !cat.is_system) { fields.push(`calc_type = $${idx++}`); vals.push(data.calc_type); }
-  if (data.default_value !== undefined) { fields.push(`default_value = $${idx++}`); vals.push(data.default_value); }
-  if (data.payer         !== undefined && !cat.is_system) { fields.push(`payer = $${idx++}`);     vals.push(data.payer); }
-  if (data.recipient     !== undefined && !cat.is_system) { fields.push(`recipient = $${idx++}`); vals.push(data.recipient); }
-  if (data.is_active     !== undefined) { fields.push(`is_active = $${idx++}`);     vals.push(data.is_active); }
-  if (data.display_order !== undefined) { fields.push(`display_order = $${idx++}`); vals.push(data.display_order); }
-  if (data.payment_mode  !== undefined && !cat.is_system) { fields.push(`payment_mode = $${idx++}`);  vals.push(data.payment_mode); }
-  if (data.payment_month !== undefined) { fields.push(`payment_month = $${idx++}`); vals.push(data.payment_month); }
-  if (data.payment_day   !== undefined) { fields.push(`payment_day = $${idx++}`);   vals.push(data.payment_day); }
+  if (data.name          !== undefined) { fields.push(sqlAssignment('name', idx++, allowedUpdateColumns));          vals.push(data.name); }
+  if (data.description   !== undefined) { fields.push(sqlAssignment('description', idx++, allowedUpdateColumns));   vals.push(data.description); }
+  if (data.calc_type     !== undefined && !cat.is_system) { fields.push(sqlAssignment('calc_type', idx++, allowedUpdateColumns)); vals.push(data.calc_type); }
+  if (data.default_value !== undefined) { fields.push(sqlAssignment('default_value', idx++, allowedUpdateColumns)); vals.push(data.default_value); }
+  if (data.payer         !== undefined && !cat.is_system) { fields.push(sqlAssignment('payer', idx++, allowedUpdateColumns));     vals.push(data.payer); }
+  if (data.recipient     !== undefined && !cat.is_system) { fields.push(sqlAssignment('recipient', idx++, allowedUpdateColumns)); vals.push(data.recipient); }
+  if (data.is_active     !== undefined) { fields.push(sqlAssignment('is_active', idx++, allowedUpdateColumns));     vals.push(data.is_active); }
+  if (data.display_order !== undefined) { fields.push(sqlAssignment('display_order', idx++, allowedUpdateColumns)); vals.push(data.display_order); }
+  if (data.payment_mode  !== undefined && !cat.is_system) { fields.push(sqlAssignment('payment_mode', idx++, allowedUpdateColumns));  vals.push(data.payment_mode); }
+  if (data.payment_month !== undefined) { fields.push(sqlAssignment('payment_month', idx++, allowedUpdateColumns)); vals.push(data.payment_month); }
+  if (data.payment_day   !== undefined) { fields.push(sqlAssignment('payment_day', idx++, allowedUpdateColumns));   vals.push(data.payment_day); }
 
   if (fields.length === 0) throw new AppError('Nada que actualizar', 400);
 
-  fields.push(`updated_by = $${idx++}`);
+  fields.push(sqlAssignment('updated_by', idx++, allowedUpdateColumns));
   vals.push(req.user.id);
 
   vals.push(id);

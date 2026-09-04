@@ -4,7 +4,19 @@ const { query, getClient } = require('../../config/db');
 const AppError = require('../../utils/AppError');
 const { success } = require('../../utils/response');
 const { newId } = require('../../utils/id');
-const { authenticate, authorizeAdmin } = require('../../middleware/auth.middleware');
+const { sqlFragment, sqlIdentifier } = require('../../utils/sql-security');
+const { authenticate, authorizeAdmin, authorizePermission } = require('../../middleware/auth.middleware');
+const {
+  createOrUpdateApiRateLimitBlock,
+  getApiRateLimitSettings,
+  resetApiRateLimitSettings,
+  updateApiRateLimitSettings,
+} = require('../../services/api-rate-limit.service');
+const {
+  getLoginSecuritySettings,
+  resetLoginSecuritySettings,
+  updateLoginSecuritySettings,
+} = require('../../services/auth-attempts.service');
 const {
   buildMenuTree,
   getMenuForRole,
@@ -56,6 +68,59 @@ const menuSchema = z.object({
 const idsSchema = z.object({
   ids: z.array(uuidString).default([]),
 });
+const emptyToUndefined = value => value === '' ? undefined : value;
+const loginSecuritySettingsSchema = z.object({
+  maxFailedAttempts: z.coerce.number().int().min(1).max(20),
+  windowMinutes: z.coerce.number().int().min(1).max(1440),
+  lockoutMinutes: z.coerce.number().int().min(1).max(1440),
+  retentionDays: z.coerce.number().int().min(1).max(365),
+});
+const loginAttemptsFilterSchema = z.object({
+  scope: z.preprocess(emptyToUndefined, z.enum(['admin', 'owner']).optional()),
+  email: z.preprocess(emptyToUndefined, z.string().trim().max(255).optional()),
+  ip: z.preprocess(emptyToUndefined, z.string().trim().max(80).optional()),
+  success: z.enum(['all', 'true', 'false']).optional().default('all'),
+  dateFrom: z.preprocess(emptyToUndefined, z.string().trim().max(30).optional()),
+  dateTo: z.preprocess(emptyToUndefined, z.string().trim().max(30).optional()),
+  limit: z.coerce.number().int().min(1).max(500).optional().default(100),
+  offset: z.coerce.number().int().min(0).optional().default(0),
+});
+const loginLockoutsFilterSchema = z.object({
+  scope: z.preprocess(emptyToUndefined, z.enum(['admin', 'owner']).optional()),
+  email: z.preprocess(emptyToUndefined, z.string().trim().max(255).optional()),
+  ip: z.preprocess(emptyToUndefined, z.string().trim().max(80).optional()),
+  activeOnly: z.enum(['true', 'false']).optional().default('true'),
+});
+const apiRateLimitSettingsSchema = z.object({
+  enabled: z.boolean(),
+  windowMinutes: z.coerce.number().int().min(1).max(1440),
+  generalMax: z.coerce.number().int().min(1).max(100000),
+  authMax: z.coerce.number().int().min(1).max(100000),
+  sensitiveMax: z.coerce.number().int().min(1).max(100000),
+  uploadMax: z.coerce.number().int().min(1).max(100000),
+  blockMinutes: z.coerce.number().int().min(1).max(1440),
+  retentionDays: z.coerce.number().int().min(1).max(365),
+});
+const apiRateLimitFilterSchema = z.object({
+  rule: z.preprocess(emptyToUndefined, z.enum(['general', 'auth', 'sensitive', 'upload', 'manual']).optional()),
+  ip: z.preprocess(emptyToUndefined, z.string().trim().max(80).optional()),
+  path: z.preprocess(emptyToUndefined, z.string().trim().max(255).optional()),
+  dateFrom: z.preprocess(emptyToUndefined, z.string().trim().max(30).optional()),
+  dateTo: z.preprocess(emptyToUndefined, z.string().trim().max(30).optional()),
+  limit: z.coerce.number().int().min(1).max(500).optional().default(100),
+  offset: z.coerce.number().int().min(0).optional().default(0),
+});
+const apiRateLimitBlocksFilterSchema = z.object({
+  rule: z.preprocess(emptyToUndefined, z.enum(['general', 'auth', 'sensitive', 'upload', 'manual']).optional()),
+  ip: z.preprocess(emptyToUndefined, z.string().trim().max(80).optional()),
+  activeOnly: z.enum(['true', 'false']).optional().default('true'),
+});
+const apiRateLimitManualBlockSchema = z.object({
+  ipAddress: z.string().trim().min(3).max(80),
+  rule: z.enum(['general', 'auth', 'sensitive', 'upload', 'manual']).default('manual'),
+  blockMinutes: z.coerce.number().int().min(1).max(1440),
+  reason: z.string().trim().min(3).max(80).default('MANUAL_BLOCK'),
+});
 
 function roleSelect() {
   return `SELECT r.*,
@@ -82,13 +147,47 @@ async function getRoleOrFail(roleId) {
 }
 
 async function replaceRoleLinks(client, table, roleId, column, ids) {
-  await client.query(`DELETE FROM ${table} WHERE role_id = $1`, [roleId]);
+  const safeTable = sqlIdentifier(table, ['role_permissions', 'role_menu_options']);
+  const safeColumn = sqlIdentifier(column, ['permission_id', 'menu_option_id']);
+  await client.query(`DELETE FROM ${safeTable} WHERE role_id = $1`, [roleId]);
   for (const id of ids) {
     await client.query(
-      `INSERT INTO ${table} (role_id, ${column}) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      `INSERT INTO ${safeTable} (role_id, ${safeColumn}) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
       [roleId, id]
     );
   }
+}
+
+function addFilter(filters, clauses, params, sql, value) {
+  if (value === undefined || value === null || value === '') return;
+  params.push(value);
+  clauses.push(sqlFragment(sql).replace('?', `$${params.length}`));
+}
+
+function loginAttemptSelectSql() {
+  return `SELECT id, scope, email_normalized AS "emailNormalized",
+                 host(ip_address) AS "ipAddress", user_agent AS "userAgent",
+                 success, reason, request_id AS "requestId", created_at AS "createdAt"
+          FROM login_attempts`;
+}
+
+function apiRateLimitEventSelectSql() {
+  return `SELECT id, host(ip_address) AS "ipAddress", rule, method, path,
+                 request_count AS "requestCount", limit_value AS "limitValue",
+                 window_seconds AS "windowSeconds", retry_after_seconds AS "retryAfterSeconds",
+                 user_agent AS "userAgent", request_id AS "requestId",
+                 reason, created_at AS "createdAt"
+          FROM api_rate_limit_events`;
+}
+
+function apiRateLimitBlockSelectSql() {
+  return `SELECT id, host(ip_address) AS "ipAddress", rule,
+                 blocked_until AS "blockedUntil",
+                 GREATEST(0, CEIL(EXTRACT(EPOCH FROM (blocked_until - NOW()))))::int AS "retryAfterSeconds",
+                 reason, request_count AS "requestCount", limit_value AS "limitValue",
+                 path, method, user_agent AS "userAgent", request_id AS "requestId",
+                 created_at AS "createdAt", updated_at AS "updatedAt"
+          FROM api_rate_limit_blocks`;
 }
 
 // ── Menú del usuario autenticado ──────────────────────────────
@@ -459,6 +558,198 @@ router.delete('/menu-options/:id', authorizeAdmin(), async (req, res) => {
   );
   if (!rows[0]) throw new AppError('Opción de menú no encontrada', 404);
   success(res, rows[0], 200, 'Opción de menú desactivada');
+});
+
+// ── Intentos de login ────────────────────────────────────────
+router.get('/login-security/settings', authorizePermission('login_attempts.view'), async (_req, res) => {
+  success(res, await getLoginSecuritySettings());
+});
+
+router.put('/login-security/settings', authorizePermission('login_attempts.update'), async (req, res) => {
+  const data = loginSecuritySettingsSchema.parse(req.body);
+  success(res, await updateLoginSecuritySettings(data, req.user.id), 200, 'Configuración actualizada');
+});
+
+router.post('/login-security/settings/reset', authorizePermission('login_attempts.update'), async (req, res) => {
+  success(res, await resetLoginSecuritySettings(req.user.id), 200, 'Configuración restablecida');
+});
+
+router.get('/login-security/attempts', authorizePermission('login_attempts.view'), async (req, res) => {
+  const filters = loginAttemptsFilterSchema.parse(req.query);
+  const clauses = [];
+  const params = [];
+
+  addFilter(filters, clauses, params, 'scope = ?', filters.scope);
+  addFilter(filters, clauses, params, 'email_normalized ILIKE ?', filters.email ? `%${filters.email.toLowerCase()}%` : '');
+  addFilter(filters, clauses, params, 'host(ip_address) ILIKE ?', filters.ip ? `%${filters.ip}%` : '');
+  if (filters.success !== 'all') addFilter(filters, clauses, params, 'success = ?', filters.success === 'true');
+  addFilter(filters, clauses, params, 'created_at >= ?::timestamptz', filters.dateFrom);
+  addFilter(filters, clauses, params, 'created_at <= ?::timestamptz', filters.dateTo);
+
+  const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const countRes = await query(`SELECT COUNT(*)::int AS total FROM login_attempts ${whereSql}`, params);
+  params.push(filters.limit, filters.offset);
+  const rowsRes = await query(
+    `${loginAttemptSelectSql()}
+     ${whereSql}
+     ORDER BY created_at DESC
+     LIMIT $${params.length - 1} OFFSET $${params.length}`,
+    params
+  );
+  success(res, { attempts: rowsRes.rows, total: countRes.rows[0]?.total || 0 });
+});
+
+router.get('/login-security/attempts/:id', authorizePermission('login_attempts.view'), async (req, res) => {
+  const { rows } = await query(
+    `${loginAttemptSelectSql()} WHERE id = $1`,
+    [req.params.id]
+  );
+  if (!rows[0]) throw new AppError('Intento de login no encontrado', 404);
+  success(res, rows[0]);
+});
+
+router.delete('/login-security/attempts/:id', authorizePermission('login_attempts.delete'), async (req, res) => {
+  const { rows } = await query(
+    'DELETE FROM login_attempts WHERE id = $1 RETURNING id',
+    [req.params.id]
+  );
+  if (!rows[0]) throw new AppError('Intento de login no encontrado', 404);
+  success(res, rows[0], 200, 'Intento eliminado');
+});
+
+router.get('/login-security/lockouts', authorizePermission('login_attempts.view'), async (req, res) => {
+  const filters = loginLockoutsFilterSchema.parse(req.query);
+  const clauses = [];
+  const params = [];
+
+  addFilter(filters, clauses, params, 'scope = ?', filters.scope);
+  addFilter(filters, clauses, params, 'email_normalized ILIKE ?', filters.email ? `%${filters.email.toLowerCase()}%` : '');
+  addFilter(filters, clauses, params, 'host(ip_address) ILIKE ?', filters.ip ? `%${filters.ip}%` : '');
+  if (filters.activeOnly === 'true') clauses.push('locked_until > NOW()');
+
+  const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const { rows } = await query(
+    `SELECT id, scope, email_normalized AS "emailNormalized",
+            host(ip_address) AS "ipAddress", locked_until AS "lockedUntil",
+            GREATEST(0, CEIL(EXTRACT(EPOCH FROM (locked_until - NOW()))))::int AS "retryAfterSeconds",
+            reason, created_at AS "createdAt", updated_at AS "updatedAt"
+     FROM login_lockouts
+     ${whereSql}
+     ORDER BY locked_until DESC`,
+    params
+  );
+  success(res, rows);
+});
+
+router.delete('/login-security/lockouts/:id', authorizePermission('login_attempts.update'), async (req, res) => {
+  const { rows } = await query(
+    'DELETE FROM login_lockouts WHERE id = $1 RETURNING id, scope, email_normalized AS "emailNormalized", host(ip_address) AS "ipAddress"',
+    [req.params.id]
+  );
+  if (!rows[0]) throw new AppError('Bloqueo no encontrado', 404);
+  success(res, rows[0], 200, 'Bloqueo restablecido');
+});
+
+// ── Rate limit de APIs ───────────────────────────────────────
+router.get('/api-rate-limits/settings', authorizePermission('api_rate_limits.view'), async (_req, res) => {
+  success(res, await getApiRateLimitSettings(null, true));
+});
+
+router.put('/api-rate-limits/settings', authorizePermission('api_rate_limits.update'), async (req, res) => {
+  const data = apiRateLimitSettingsSchema.parse(req.body);
+  success(res, await updateApiRateLimitSettings(data, req.user.id), 200, 'Configuración actualizada');
+});
+
+router.post('/api-rate-limits/settings/reset', authorizePermission('api_rate_limits.update'), async (req, res) => {
+  success(res, await resetApiRateLimitSettings(req.user.id), 200, 'Configuración restablecida');
+});
+
+router.get('/api-rate-limits/events', authorizePermission('api_rate_limits.view'), async (req, res) => {
+  const filters = apiRateLimitFilterSchema.parse(req.query);
+  const clauses = [];
+  const params = [];
+
+  addFilter(filters, clauses, params, 'rule = ?', filters.rule);
+  addFilter(filters, clauses, params, 'host(ip_address) ILIKE ?', filters.ip ? `%${filters.ip}%` : '');
+  addFilter(filters, clauses, params, 'path ILIKE ?', filters.path ? `%${filters.path}%` : '');
+  addFilter(filters, clauses, params, 'created_at >= ?::timestamptz', filters.dateFrom);
+  addFilter(filters, clauses, params, 'created_at <= ?::timestamptz', filters.dateTo);
+
+  const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const countRes = await query(`SELECT COUNT(*)::int AS total FROM api_rate_limit_events ${whereSql}`, params);
+  params.push(filters.limit, filters.offset);
+  const rowsRes = await query(
+    `${apiRateLimitEventSelectSql()}
+     ${whereSql}
+     ORDER BY created_at DESC
+     LIMIT $${params.length - 1} OFFSET $${params.length}`,
+    params
+  );
+  success(res, { events: rowsRes.rows, total: countRes.rows[0]?.total || 0 });
+});
+
+router.get('/api-rate-limits/events/:id', authorizePermission('api_rate_limits.view'), async (req, res) => {
+  const { rows } = await query(
+    `${apiRateLimitEventSelectSql()} WHERE id = $1`,
+    [req.params.id]
+  );
+  if (!rows[0]) throw new AppError('Evento de rate limit no encontrado', 404);
+  success(res, rows[0]);
+});
+
+router.delete('/api-rate-limits/events/:id', authorizePermission('api_rate_limits.delete'), async (req, res) => {
+  const { rows } = await query(
+    'DELETE FROM api_rate_limit_events WHERE id = $1 RETURNING id',
+    [req.params.id]
+  );
+  if (!rows[0]) throw new AppError('Evento de rate limit no encontrado', 404);
+  success(res, rows[0], 200, 'Evento eliminado');
+});
+
+router.get('/api-rate-limits/blocks', authorizePermission('api_rate_limits.view'), async (req, res) => {
+  const filters = apiRateLimitBlocksFilterSchema.parse(req.query);
+  const clauses = [];
+  const params = [];
+
+  addFilter(filters, clauses, params, 'rule = ?', filters.rule);
+  addFilter(filters, clauses, params, 'host(ip_address) ILIKE ?', filters.ip ? `%${filters.ip}%` : '');
+  if (filters.activeOnly === 'true') clauses.push('blocked_until > NOW()');
+
+  const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const { rows } = await query(
+    `${apiRateLimitBlockSelectSql()}
+     ${whereSql}
+     ORDER BY blocked_until DESC`,
+    params
+  );
+  success(res, rows);
+});
+
+router.post('/api-rate-limits/blocks', authorizePermission('api_rate_limits.create'), async (req, res) => {
+  const data = apiRateLimitManualBlockSchema.parse(req.body);
+  const block = await createOrUpdateApiRateLimitBlock({
+    ipAddress: data.ipAddress,
+    rule: data.rule,
+    blockMinutes: data.blockMinutes,
+    reason: data.reason,
+    requestCount: null,
+    limitValue: null,
+    path: 'manual',
+    method: 'MANUAL',
+    userAgent: req.get?.('user-agent') || null,
+    requestId: req.get?.('x-request-id') || null,
+  });
+  if (!block) throw new AppError('No se pudo crear el bloqueo', 500);
+  success(res, block, 201, 'IP bloqueada');
+});
+
+router.delete('/api-rate-limits/blocks/:id', authorizePermission('api_rate_limits.update'), async (req, res) => {
+  const { rows } = await query(
+    'DELETE FROM api_rate_limit_blocks WHERE id = $1 RETURNING id, host(ip_address) AS "ipAddress", rule',
+    [req.params.id]
+  );
+  if (!rows[0]) throw new AppError('Bloqueo no encontrado', 404);
+  success(res, rows[0], 200, 'Bloqueo restablecido');
 });
 
 module.exports = router;

@@ -1,0 +1,185 @@
+<p-toast />
+
+<section class="page">
+  <header class="header">
+    <div>
+      <h1>Rate limit APIs</h1>
+      <p>Bloqueos de IP, eventos 429 y configuración de límites.</p>
+    </div>
+    <div class="header-actions">
+      <button pButton icon="pi pi-refresh" label="Actualizar" severity="secondary" [outlined]="true" (click)="loadAll()"></button>
+      <button *appCan="'api_rate_limits.create'" pButton icon="pi pi-ban" label="Bloquear IP" severity="danger" [outlined]="true" (click)="openBlockDialog()"></button>
+      <button *appCan="'api_rate_limits.update'" pButton icon="pi pi-cog" label="Configurar" (click)="openSettings()"></button>
+    </div>
+  </header>
+
+  @if (settings) {
+    <div class="summary-grid">
+      <div><span>Estado</span><strong>{{ settings.enabled ? 'Activo' : 'Inactivo' }}</strong></div>
+      <div><span>Ventana</span><strong>{{ settings.windowMinutes }} min</strong></div>
+      <div><span>General</span><strong>{{ settings.generalMax }}</strong></div>
+      <div><span>Uploads/OCR</span><strong>{{ settings.uploadMax }}</strong></div>
+    </div>
+  }
+
+  <div class="filters">
+    <p-dropdown [(ngModel)]="filters.rule" [options]="ruleOptions" optionLabel="label" optionValue="value" placeholder="Regla"></p-dropdown>
+    <input pInputText [(ngModel)]="filters.ip" placeholder="IP" />
+    <input pInputText [(ngModel)]="filters.path" placeholder="Ruta" />
+    <input pInputText [(ngModel)]="filters.dateFrom" type="datetime-local" />
+    <input pInputText [(ngModel)]="filters.dateTo" type="datetime-local" />
+    <button pButton icon="pi pi-search" label="Filtrar" (click)="applyFilters()"></button>
+    <button pButton icon="pi pi-filter-slash" severity="secondary" [outlined]="true" (click)="clearFilters()"></button>
+  </div>
+
+  <section class="section-block">
+    <div class="section-head">
+      <h2>Bloqueos activos</h2>
+      <span>{{ blocks.length }} activo(s)</span>
+    </div>
+    <p-table [value]="blocks" [loading]="loadingBlocks" responsiveLayout="scroll" styleClass="p-datatable-sm">
+      <ng-template pTemplate="header">
+        <tr>
+          <th>IP</th>
+          <th>Regla</th>
+          <th>Espera</th>
+          <th>Bloqueado hasta</th>
+          <th>Motivo</th>
+          <th>Última ruta</th>
+          <th style="width:7rem"></th>
+        </tr>
+      </ng-template>
+      <ng-template pTemplate="body" let-block>
+        <tr>
+          <td><code>{{ block.ipAddress }}</code></td>
+          <td><p-tag [value]="ruleLabel(block.rule)" [severity]="ruleSeverity(block.rule)" /></td>
+          <td>{{ retryMinutes(block.retryAfterSeconds) }} min</td>
+          <td>{{ block.blockedUntil | date:'dd/MM/yy HH:mm' }}</td>
+          <td>{{ block.reason || '—' }}</td>
+          <td class="path">{{ block.path || '—' }}</td>
+          <td class="actions">
+            <button *appCan="'api_rate_limits.update'" pButton icon="pi pi-unlock" text rounded severity="success"
+              pTooltip="Desbloquear" (click)="resetBlock(block)"></button>
+          </td>
+        </tr>
+      </ng-template>
+      <ng-template pTemplate="emptymessage">
+        <tr><td colspan="7" class="empty">Sin bloqueos activos.</td></tr>
+      </ng-template>
+    </p-table>
+  </section>
+
+  <section class="section-block">
+    <div class="section-head">
+      <h2>Eventos 429</h2>
+      <div class="pager">
+        <button pButton icon="pi pi-angle-left" [text]="true" [disabled]="offset === 0" (click)="prevPage()"></button>
+        <span>{{ rangeLabel }}</span>
+        <button pButton icon="pi pi-angle-right" [text]="true" [disabled]="offset + pageSize >= totalEvents" (click)="nextPage()"></button>
+      </div>
+    </div>
+    <p-table [value]="events" [loading]="loadingEvents" responsiveLayout="scroll" styleClass="p-datatable-sm">
+      <ng-template pTemplate="header">
+        <tr>
+          <th>Fecha</th>
+          <th>IP</th>
+          <th>Regla</th>
+          <th>Método</th>
+          <th>Conteo</th>
+          <th>Ruta</th>
+          <th style="width:7rem"></th>
+        </tr>
+      </ng-template>
+      <ng-template pTemplate="body" let-event>
+        <tr>
+          <td>{{ event.createdAt | date:'dd/MM/yy HH:mm:ss' }}</td>
+          <td><code>{{ event.ipAddress }}</code></td>
+          <td><p-tag [value]="ruleLabel(event.rule)" [severity]="ruleSeverity(event.rule)" /></td>
+          <td>{{ event.method || '—' }}</td>
+          <td>{{ event.requestCount || '—' }} / {{ event.limitValue || '—' }}</td>
+          <td class="path">{{ event.path || '—' }}</td>
+          <td class="actions">
+            <button pButton icon="pi pi-eye" text rounded pTooltip="Detalle" (click)="openEvent(event)"></button>
+            <button *appCan="'api_rate_limits.delete'" pButton icon="pi pi-trash" text rounded severity="danger"
+              pTooltip="Eliminar" (click)="deleteEvent(event)"></button>
+          </td>
+        </tr>
+      </ng-template>
+      <ng-template pTemplate="emptymessage">
+        <tr><td colspan="7" class="empty">Sin eventos con los filtros aplicados.</td></tr>
+      </ng-template>
+    </p-table>
+  </section>
+</section>
+
+<p-dialog [(visible)]="showEventDialog" header="Detalle del evento" [modal]="true" [style]="{ width: '620px', maxWidth: '94vw' }">
+  @if (selectedEvent) {
+    <div class="detail-grid">
+      <span>Fecha</span><strong>{{ selectedEvent.createdAt | date:'dd/MM/yyyy HH:mm:ss' }}</strong>
+      <span>IP</span><strong>{{ selectedEvent.ipAddress }}</strong>
+      <span>Regla</span><strong>{{ ruleLabel(selectedEvent.rule) }}</strong>
+      <span>Método</span><strong>{{ selectedEvent.method || '—' }}</strong>
+      <span>Ruta</span><strong class="break">{{ selectedEvent.path || '—' }}</strong>
+      <span>Conteo</span><strong>{{ selectedEvent.requestCount || '—' }} / {{ selectedEvent.limitValue || '—' }}</strong>
+      <span>Ventana</span><strong>{{ selectedEvent.windowSeconds || '—' }} seg</strong>
+      <span>Retry after</span><strong>{{ selectedEvent.retryAfterSeconds || '—' }} seg</strong>
+      <span>Motivo</span><strong>{{ selectedEvent.reason || '—' }}</strong>
+      <span>Request ID</span><strong>{{ selectedEvent.requestId || '—' }}</strong>
+      <span>User agent</span><strong class="break">{{ selectedEvent.userAgent || '—' }}</strong>
+    </div>
+  }
+</p-dialog>
+
+<p-dialog [(visible)]="showBlockDialog" header="Bloquear IP" [modal]="true" [style]="{ width: '440px', maxWidth: '94vw' }">
+  <div class="form-grid">
+    <label>IP</label>
+    <input pInputText [(ngModel)]="blockForm.ipAddress" placeholder="127.0.0.1 o ::1" />
+
+    <label>Regla</label>
+    <p-dropdown [(ngModel)]="blockForm.rule" [options]="blockRuleOptions" optionLabel="label" optionValue="value"></p-dropdown>
+
+    <label>Tiempo de bloqueo (min)</label>
+    <p-inputNumber [(ngModel)]="blockForm.blockMinutes" [min]="1" [max]="1440" [showButtons]="true"></p-inputNumber>
+
+    <label>Motivo</label>
+    <input pInputText [(ngModel)]="blockForm.reason" maxlength="80" />
+  </div>
+  <ng-template pTemplate="footer">
+    <button pButton label="Cancelar" text (click)="showBlockDialog=false"></button>
+    <button *appCan="'api_rate_limits.create'" pButton label="Bloquear" icon="pi pi-ban" severity="danger"
+      [loading]="savingBlock" (click)="createBlock()"></button>
+  </ng-template>
+</p-dialog>
+
+<p-dialog [(visible)]="showSettingsDialog" header="Configurar rate limit" [modal]="true" [style]="{ width: '520px', maxWidth: '94vw' }">
+  <div class="form-grid">
+    <label class="check"><p-checkbox [(ngModel)]="settingsForm.enabled" [binary]="true" /> Rate limit activo</label>
+
+    <label>Ventana de conteo (min)</label>
+    <p-inputNumber [(ngModel)]="settingsForm.windowMinutes" [min]="1" [max]="1440" [showButtons]="true"></p-inputNumber>
+
+    <label>Límite general</label>
+    <p-inputNumber [(ngModel)]="settingsForm.generalMax" [min]="1" [max]="100000" [showButtons]="true"></p-inputNumber>
+
+    <label>Límite auth</label>
+    <p-inputNumber [(ngModel)]="settingsForm.authMax" [min]="1" [max]="100000" [showButtons]="true"></p-inputNumber>
+
+    <label>Límite endpoints sensibles</label>
+    <p-inputNumber [(ngModel)]="settingsForm.sensitiveMax" [min]="1" [max]="100000" [showButtons]="true"></p-inputNumber>
+
+    <label>Límite uploads/OCR</label>
+    <p-inputNumber [(ngModel)]="settingsForm.uploadMax" [min]="1" [max]="100000" [showButtons]="true"></p-inputNumber>
+
+    <label>Tiempo de bloqueo (min)</label>
+    <p-inputNumber [(ngModel)]="settingsForm.blockMinutes" [min]="1" [max]="1440" [showButtons]="true"></p-inputNumber>
+
+    <label>Retención de auditoría (días)</label>
+    <p-inputNumber [(ngModel)]="settingsForm.retentionDays" [min]="1" [max]="365" [showButtons]="true"></p-inputNumber>
+  </div>
+  <ng-template pTemplate="footer">
+    <button pButton label="Cancelar" text (click)="showSettingsDialog=false"></button>
+    <button *appCan="'api_rate_limits.update'" pButton label="Restablecer" icon="pi pi-undo" severity="secondary" [outlined]="true"
+      [loading]="savingSettings" (click)="resetSettings()"></button>
+    <button *appCan="'api_rate_limits.update'" pButton label="Guardar" icon="pi pi-save" [loading]="savingSettings" (click)="saveSettings()"></button>
+  </ng-template>
+</p-dialog>

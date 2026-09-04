@@ -7,7 +7,8 @@ const { query, getClient } = require('../../config/db');
 const AppError   = require('../../utils/AppError');
 const { success } = require('../../utils/response');
 const { authenticate, authorizePermission, authorizeAnyPermission } = require('../../middleware/auth.middleware');
-const { uploadSingle, uploadSingleWithXml } = require('../../services/upload.service');
+const { validateParsedInput } = require('../../middleware/input-validation.middleware');
+const { isSafeUploadFilename, uploadSingle, uploadSingleWithXml } = require('../../services/upload.service');
 const { uploadToCloudinary, deleteFromCloudinary } = require('../../services/cloudinary.service');
 const { sendAliquotEmail, sendPaymentRecordEmail } = require('../../services/email.service');
 const { hasPermission } = require('../../services/rbac.service');
@@ -27,6 +28,9 @@ const uploadExcel = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
   fileFilter: (_req, file, cb) => {
+    if (!isSafeUploadFilename(file.originalname)) {
+      return cb(new AppError('Nombre de archivo inválido', 400), false);
+    }
     const ok = /spreadsheetml|excel|openxmlformats|xls/.test(file.mimetype) ||
                /\.(xlsx|xls)$/i.test(file.originalname);
     cb(ok ? null : new AppError('Solo se aceptan archivos .xlsx o .xls', 400), ok);
@@ -37,6 +41,9 @@ const uploadAprovicBootstrapExcels = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024, files: 2 },
   fileFilter: (_req, file, cb) => {
+    if (!isSafeUploadFilename(file.originalname)) {
+      return cb(new AppError('Nombre de archivo inválido', 400), false);
+    }
     const ok = /spreadsheetml|excel|openxmlformats|xls/.test(file.mimetype) ||
                /\.(xlsx|xls)$/i.test(file.originalname);
     cb(ok ? null : new AppError('Solo se aceptan archivos .xlsx o .xls', 400), ok);
@@ -1726,6 +1733,7 @@ router.get('/admin-expenses', authorizePermission('condo_admin_expenses.view'), 
   }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const limitValue = Math.min(Math.max(parseInt(limit || '100', 10) || 100, 1), 300);
+  params.push(limitValue);
 
   const { rows } = await query(
     `SELECT ${ADMIN_EXPENSE_COLS}
@@ -1733,7 +1741,7 @@ router.get('/admin-expenses', authorizePermission('condo_admin_expenses.view'), 
      LEFT JOIN users u ON u.id = ae.registered_by
      ${where}
      ORDER BY ae.expense_date DESC, ae.created_at DESC
-     LIMIT ${limitValue}`,
+     LIMIT $${params.length}`,
     params
   );
   const total = rows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
@@ -2748,7 +2756,7 @@ router.post('/owners', authorizePermission('condo_owners.create'), async (req, r
 router.post('/owners/import', authorizePermission('condo_owners.import'), (req, res, next) => {
   uploadExcel(req, res, (err) => {
     if (err) return next(err);
-    next();
+    validateParsedInput(req, res, next);
   });
 }, async (req, res) => {
   if (!req.file) throw new AppError('Archivo requerido', 400);
@@ -2832,7 +2840,7 @@ router.post('/owners/import', authorizePermission('condo_owners.import'), (req, 
 router.post('/imports/aprovic-bootstrap', authorizeAnyPermission('condo_periods.create', 'condo_owners.import'), (req, res, next) => {
   uploadAprovicBootstrapExcels(req, res, (err) => {
     if (err) return next(err);
-    next();
+    validateParsedInput(req, res, next);
   });
 }, async (req, res) => {
   const files = Array.isArray(req.files) ? req.files : [];
@@ -3433,7 +3441,7 @@ router.post('/movements/scan', authorizeAnyPermission('condo_period_detail.scan_
 router.post('/movements/import-excel', authorizeAnyPermission('condo_period_detail.scan_ocr', 'condo_payments.scan_ocr'), (req, res, next) => {
   uploadExcel(req, res, (err) => {
     if (err) return next(err);
-    next();
+    validateParsedInput(req, res, next);
   });
 }, async (req, res) => {
   if (!req.file) throw new AppError('Archivo requerido', 400);

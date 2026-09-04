@@ -6,11 +6,23 @@ const config   = require('../../config/config');
 const AppError = require('../../utils/AppError');
 const { success } = require('../../utils/response');
 const { getUserSecurityProfile } = require('../../services/rbac.service');
+const {
+  assertLoginAllowed,
+  normalizeLoginEmail,
+  recordLoginFailure,
+  recordLoginSuccess,
+} = require('../../services/auth-attempts.service');
+const {
+  clearRefreshCookie,
+  getRefreshCookie,
+  setRefreshCookie,
+} = require('../../utils/session-cookies');
 
 const loginSchema = z.object({
   email:    z.string().email(),
   password: z.string().min(6),
 });
+const DUMMY_PASSWORD_HASH = '$2a$12$J9AfqQbeOL9nlhMOjAQ4YubjzY4MlXhahTWAH3vAuZTaHAmHQCrAu';
 
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(6),
@@ -33,19 +45,25 @@ const issueSession = async (userId) => {
 
 // POST /auth/login
 const login = async (req, res) => {
-  const { email, password } = loginSchema.parse(req.body);
+  const { email: rawEmail, password } = loginSchema.parse(req.body);
+  const email = normalizeLoginEmail(rawEmail);
+  await assertLoginAllowed('admin', email, req);
 
   const { rows } = await query(
-    'SELECT id, email, password, is_active FROM users WHERE email = $1',
+    'SELECT id, email, password, is_active FROM users WHERE LOWER(email) = LOWER($1)',
     [email]
   );
   const user = rows[0];
-  if (!user || !user.is_active) throw new AppError('Credenciales inválidas', 401);
+  const valid = await bcrypt.compare(password, user?.password || DUMMY_PASSWORD_HASH);
+  if (!user || !user.is_active || !valid) {
+    await recordLoginFailure('admin', email, req, 'INVALID_CREDENTIALS');
+    throw new AppError('Credenciales inválidas', 401);
+  }
 
-  const valid = await bcrypt.compare(password, user.password);
-  if (!valid) throw new AppError('Credenciales inválidas', 401);
-
-  success(res, await issueSession(user.id));
+  await recordLoginSuccess('admin', email, req);
+  const session = await issueSession(user.id);
+  setRefreshCookie(req, res, 'admin', session.refreshToken);
+  success(res, { token: session.token, user: session.user });
 };
 
 // GET /auth/me
@@ -63,11 +81,10 @@ const me = async (req, res) => {
 };
 
 // POST /auth/refresh
-// Valida el refreshToken y emite un nuevo access token + refresh token
+// Valida el refreshToken de la cookie y emite un nuevo access token + refresh token
 const refresh = async (req, res) => {
-  const { refreshToken } = z.object({
-    refreshToken: z.string(),
-  }).parse(req.body);
+  const refreshToken = getRefreshCookie(req, 'admin');
+  if (!refreshToken) throw new AppError('Refresh token requerido', 401);
 
   let payload;
   try {
@@ -85,17 +102,16 @@ const refresh = async (req, res) => {
   const user = rows[0];
   if (!user || !user.is_active) throw new AppError('Usuario inactivo', 401);
 
-  const profile = await getUserSecurityProfile(user.id);
-  if (!profile) throw new AppError('Usuario inactivo', 401);
+  const session = await issueSession(user.id);
+  setRefreshCookie(req, res, 'admin', session.refreshToken);
 
-  const newToken = jwt.sign({ sub: user.id, role: profile.role.code }, config.jwtSecret, {
-    expiresIn: config.jwtExpiresIn,
-  });
-  const newRefreshToken = jwt.sign({ sub: user.id, type: 'refresh' }, config.jwtSecret, {
-    expiresIn: '30d',
-  });
+  success(res, { token: session.token, user: session.user });
+};
 
-  success(res, { token: newToken, refreshToken: newRefreshToken, user: profile });
+// POST /auth/logout
+const logout = async (req, res) => {
+  clearRefreshCookie(req, res, 'admin');
+  success(res, null, 200, 'Sesión cerrada');
 };
 
 // PATCH /auth/change-password
@@ -119,5 +135,6 @@ module.exports = {
   login,
   me,
   refresh,
+  logout,
   changePassword,
 };

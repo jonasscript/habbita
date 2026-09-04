@@ -69,6 +69,135 @@ DO $$ BEGIN
     BEFORE UPDATE ON users FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
+CREATE TABLE IF NOT EXISTS login_attempts (
+  id               VARCHAR(36)  NOT NULL PRIMARY KEY,
+  scope            VARCHAR(20)  NOT NULL CHECK (scope IN ('admin', 'owner')),
+  email_normalized VARCHAR(255) NOT NULL,
+  ip_address       INET         NOT NULL,
+  user_agent       TEXT,
+  success          BOOLEAN      NOT NULL DEFAULT FALSE,
+  reason           VARCHAR(60),
+  request_id       VARCHAR(80),
+  created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_login_attempts_lookup
+  ON login_attempts(scope, email_normalized, ip_address, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_login_attempts_created_at
+  ON login_attempts(created_at);
+
+CREATE TABLE IF NOT EXISTS login_lockouts (
+  id               VARCHAR(36)  NOT NULL PRIMARY KEY,
+  scope            VARCHAR(20)  NOT NULL CHECK (scope IN ('admin', 'owner')),
+  email_normalized VARCHAR(255) NOT NULL,
+  ip_address       INET         NOT NULL,
+  locked_until     TIMESTAMPTZ  NOT NULL,
+  reason           VARCHAR(60),
+  created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  updated_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  UNIQUE (scope, email_normalized, ip_address)
+);
+
+CREATE INDEX IF NOT EXISTS idx_login_lockouts_active
+  ON login_lockouts(scope, email_normalized, ip_address, locked_until);
+
+DO $$ BEGIN
+  CREATE TRIGGER trg_login_lockouts_updated_at
+    BEFORE UPDATE ON login_lockouts FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+CREATE TABLE IF NOT EXISTS login_security_settings (
+  id                  VARCHAR(36) NOT NULL PRIMARY KEY DEFAULT 'default',
+  max_failed_attempts INT         NOT NULL DEFAULT 5 CHECK (max_failed_attempts BETWEEN 1 AND 20),
+  window_minutes      INT         NOT NULL DEFAULT 15 CHECK (window_minutes BETWEEN 1 AND 1440),
+  lockout_minutes     INT         NOT NULL DEFAULT 15 CHECK (lockout_minutes BETWEEN 1 AND 1440),
+  retention_days      INT         NOT NULL DEFAULT 30 CHECK (retention_days BETWEEN 1 AND 365),
+  updated_by          VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO login_security_settings (id)
+VALUES ('default')
+ON CONFLICT (id) DO NOTHING;
+
+DO $$ BEGIN
+  CREATE TRIGGER trg_login_security_settings_updated_at
+    BEFORE UPDATE ON login_security_settings FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+CREATE TABLE IF NOT EXISTS api_rate_limit_settings (
+  id                VARCHAR(36) NOT NULL PRIMARY KEY DEFAULT 'default',
+  enabled           BOOLEAN     NOT NULL DEFAULT TRUE,
+  window_minutes    INT         NOT NULL DEFAULT 15 CHECK (window_minutes BETWEEN 1 AND 1440),
+  general_max       INT         NOT NULL DEFAULT 300 CHECK (general_max BETWEEN 1 AND 100000),
+  auth_max          INT         NOT NULL DEFAULT 60 CHECK (auth_max BETWEEN 1 AND 100000),
+  sensitive_max     INT         NOT NULL DEFAULT 60 CHECK (sensitive_max BETWEEN 1 AND 100000),
+  upload_max        INT         NOT NULL DEFAULT 20 CHECK (upload_max BETWEEN 1 AND 100000),
+  block_minutes     INT         NOT NULL DEFAULT 15 CHECK (block_minutes BETWEEN 1 AND 1440),
+  retention_days    INT         NOT NULL DEFAULT 30 CHECK (retention_days BETWEEN 1 AND 365),
+  updated_by        VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO api_rate_limit_settings (id)
+VALUES ('default')
+ON CONFLICT (id) DO NOTHING;
+
+DO $$ BEGIN
+  CREATE TRIGGER trg_api_rate_limit_settings_updated_at
+    BEFORE UPDATE ON api_rate_limit_settings FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+CREATE TABLE IF NOT EXISTS api_rate_limit_events (
+  id                  VARCHAR(36) NOT NULL PRIMARY KEY,
+  ip_address          INET        NOT NULL,
+  rule                VARCHAR(20) NOT NULL CHECK (rule IN ('general', 'auth', 'sensitive', 'upload', 'manual')),
+  method              VARCHAR(10),
+  path                VARCHAR(500),
+  request_count       INT,
+  limit_value         INT,
+  window_seconds      INT,
+  retry_after_seconds INT,
+  user_agent          TEXT,
+  request_id          VARCHAR(80),
+  reason              VARCHAR(80),
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_rate_limit_events_lookup
+  ON api_rate_limit_events(ip_address, rule, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_api_rate_limit_events_created_at
+  ON api_rate_limit_events(created_at);
+
+CREATE TABLE IF NOT EXISTS api_rate_limit_blocks (
+  id            VARCHAR(36) NOT NULL PRIMARY KEY,
+  ip_address    INET        NOT NULL,
+  rule          VARCHAR(20) NOT NULL CHECK (rule IN ('general', 'auth', 'sensitive', 'upload', 'manual')),
+  blocked_until TIMESTAMPTZ NOT NULL,
+  reason        VARCHAR(80),
+  request_count INT,
+  limit_value   INT,
+  path          VARCHAR(500),
+  method        VARCHAR(10),
+  user_agent    TEXT,
+  request_id    VARCHAR(80),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (ip_address, rule)
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_rate_limit_blocks_active
+  ON api_rate_limit_blocks(ip_address, rule, blocked_until);
+
+DO $$ BEGIN
+  CREATE TRIGGER trg_api_rate_limit_blocks_updated_at
+    BEFORE UPDATE ON api_rate_limit_blocks FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
 -- ============================================================
 -- DEPARTAMENTOS
 -- ============================================================
@@ -1804,7 +1933,9 @@ FROM (VALUES
   ('permissions', 'Permisos', 'Gestión de permisos'),
   ('menu_options', 'Opciones de menú', 'Gestión del catálogo de menú'),
   ('role_permissions', 'Permisos por rol', 'Asignación de permisos a roles'),
-  ('role_menu_options', 'Menú por rol', 'Asignación de menú a roles')
+  ('role_menu_options', 'Menú por rol', 'Asignación de menú a roles'),
+  ('login_attempts', 'Intentos de login', 'Auditoria, bloqueos y configuracion de intentos de inicio de sesion'),
+  ('api_rate_limits', 'Rate limit de APIs', 'Auditoria, bloqueos de IP y configuracion de limites de APIs')
 ) AS seed(code, name, description)
 ON CONFLICT (code) DO UPDATE SET
   name = EXCLUDED.name,
@@ -1894,7 +2025,9 @@ FROM (VALUES
   ('security_permissions', 'Permisos', '/security/permissions', 'pi-key', 'security', 102, TRUE),
   ('security_role_permissions', 'Permisos por rol', '/security/role-permissions', 'pi-user-edit', 'security', 103, TRUE),
   ('security_menu_options', 'Opciones de menú', '/security/menu-options', 'pi-list', 'security', 104, TRUE),
-  ('security_role_menu_options', 'Menú por rol', '/security/role-menu-options', 'pi-sitemap', 'security', 105, TRUE)
+  ('security_role_menu_options', 'Menú por rol', '/security/role-menu-options', 'pi-sitemap', 'security', 105, TRUE),
+  ('security_login_attempts', 'Intentos de login', '/security/login-attempts', 'pi-shield', 'security', 106, TRUE),
+  ('security_api_rate_limits', 'Rate limit APIs', '/security/api-rate-limits', 'pi-ban', 'security', 107, TRUE)
 ) AS seed(name, label, path, icon, parent_name, sort_order, is_navigation)
 ON CONFLICT (name) DO UPDATE SET
   label = EXCLUDED.label,

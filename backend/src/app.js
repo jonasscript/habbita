@@ -3,9 +3,15 @@ require('express-async-errors');
 
 const express = require('express');
 const cors    = require('cors');
+const cookieParser = require('cookie-parser');
 const helmet  = require('helmet');
 const morgan  = require('morgan');
 const config  = require('./config/config');
+const {
+  validateParsedInput,
+  validateRequestEnvelope,
+} = require('./middleware/input-validation.middleware');
+const { createApiRateLimiter } = require('./middleware/rate-limit.middleware');
 
 const authRoutes         = require('./modules/auth/auth.routes');
 const userRoutes         = require('./modules/users/user.routes');
@@ -25,22 +31,34 @@ const { errorMiddleware } = require('./middleware/error.middleware');
 
 const app = express();
 
+if (config.trustProxy) {
+  app.set('trust proxy', config.trustProxy === 'true' ? 1 : config.trustProxy);
+}
+app.set('query parser', 'simple');
+
+const corsOptions = {
+  origin(origin, callback) {
+    if (!origin || config.frontendOrigins.includes(origin)) {
+      callback(null, true);
+      return;
+    }
+    callback(new Error('Origen no permitido por CORS'));
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+};
+
 // ── Seguridad y parseo ────────────────────────────────────────
 app.use(helmet({ referrerPolicy: false }));
-app.use(cors({
-  origin: true,
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-}));
-app.options('*', cors({
-  origin: true,
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-}));
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
+app.use(cookieParser());
+app.use(validateRequestEnvelope);
+app.use(createApiRateLimiter(config));
+app.use(express.json({ limit: config.requestBodyLimit }));
+app.use(express.urlencoded({ extended: false, limit: config.requestBodyLimit }));
+app.use(validateParsedInput);
 
 if (config.nodeEnv !== 'test') {
   app.use(morgan('dev'));
@@ -70,6 +88,10 @@ registerApiRoutes('/nubbik');
 
 registerApiRoutes('/porton_del_rio_api/api/v1');
 registerApiRoutes('/porton_del_rio_api');
+
+
+registerApiRoutes('/nubbik-vicrieel-api-prod/api/v1');
+registerApiRoutes('/nubbik-vicrieel-api-prod');
 registerApiRoutes('');
 
 // ── Health check ──────────────────────────────────────────────
@@ -82,6 +104,15 @@ app.get([
   '/nubbik/health',
   '/nubbik/api/v1',
   '/nubbik/api/v1/health',
+  
+  
+  
+  '/nubbik-vicrieel-api-prod',
+  '/nubbik-vicrieel-api-prod/',
+  '/nubbik-vicrieel-api-prod/health',
+  '/nubbik-vicrieel-api-prod/api/v1',
+  '/nubbik-vicrieel-api-prod/api/v1/health',
+
 
    '/porton_del_rio_api',
   '/porton_del_rio_api/',

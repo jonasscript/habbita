@@ -5,6 +5,7 @@ const { query }   = require('../../config/db');
 const AppError    = require('../../utils/AppError');
 const { success, paginated } = require('../../utils/response');
 const { newId }   = require('../../utils/id');
+const { sqlAssignment } = require('../../utils/sql-security');
 const { authenticate, authorizePermission } = require('../../middleware/auth.middleware');
 const { LEGACY_ROLE_MAP, getRoleByCode } = require('../../services/rbac.service');
 
@@ -150,12 +151,12 @@ router.put('/:id', authorizePermission('users.update'), async (req, res) => {
 
   if (data.roleId !== undefined || data.roleCode !== undefined) {
     const resolvedRole = await resolveRole(data);
-    fields.push(`role_id = $${idx}`);
+    fields.push(sqlAssignment('role_id', idx, ['role_id', 'is_active', 'updated_by']));
     params.push(resolvedRole.id);
     idx++;
   }
-  if (data.isActive !== undefined) { fields.push(`is_active = $${idx}`); params.push(data.isActive); idx++; }
-  fields.push(`updated_by = $${idx}`);
+  if (data.isActive !== undefined) { fields.push(sqlAssignment('is_active', idx, ['role_id', 'is_active', 'updated_by'])); params.push(data.isActive); idx++; }
+  fields.push(sqlAssignment('updated_by', idx, ['role_id', 'is_active', 'updated_by']));
   params.push(req.user.id);
   idx++;
 

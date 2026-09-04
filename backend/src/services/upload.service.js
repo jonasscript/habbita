@@ -1,5 +1,6 @@
 const multer = require('multer');
 const AppError = require('../utils/AppError');
+const { validateParsedInput } = require('../middleware/input-validation.middleware');
 
 const ALLOWED_MIMETYPES = [
   'image/jpeg',
@@ -42,12 +43,22 @@ const ANNOUNCEMENT_FILE_EXTENSIONS = /\.(jpe?g|png|webp|gif|bmp|tiff?|avif|ico|s
 
 const storage = multer.memoryStorage();
 
+const isSafeFilename = (name) => {
+  const value = String(name || '');
+  return value.length > 0 &&
+    value.length <= 180 &&
+    !/[<>:"/\\|?*\x00-\x1F\x7F-\x9F]/.test(value) &&
+    !value.includes('..');
+};
 const hasAllowedExtension = (file) => ALLOWED_FILE_EXTENSIONS.test(file.originalname || '');
 const hasAnnouncementExtension = (file) => ANNOUNCEMENT_FILE_EXTENSIONS.test(file.originalname || '');
 const hasXmlExtension = (file) => /\.xml$/i.test(file.originalname || '');
 
 const buildUploader = ({ allowedMimetypes, label, allowExtension, allowXmlExtension = false, fileSize = 5 * 1024 * 1024 }) => {
   const fileFilter = (_req, file, cb) => {
+    if (!isSafeFilename(file.originalname)) {
+      return cb(new AppError('Nombre de archivo inválido', 400));
+    }
     const isAllowed = allowedMimetypes.includes(file.mimetype) ||
       (file.mimetype === 'application/octet-stream' && allowExtension(file)) ||
       (allowXmlExtension && hasXmlExtension(file));
@@ -66,7 +77,7 @@ const buildUploader = ({ allowedMimetypes, label, allowExtension, allowXmlExtens
         return next(new AppError(`Error de carga: ${err.message}`, 400));
       }
       if (err) return next(err);
-      next();
+      validateParsedInput(req, res, next);
   };
 
   return {
@@ -101,4 +112,9 @@ const uploadSingle = paymentUploader.single('file');
 const uploadSingleWithXml = paymentXmlUploader.single('file');
 const uploadAnnouncementFiles = announcementUploader.array('attachments', 8);
 
-module.exports = { uploadSingle, uploadSingleWithXml, uploadAnnouncementFiles };
+module.exports = {
+  isSafeUploadFilename: isSafeFilename,
+  uploadSingle,
+  uploadSingleWithXml,
+  uploadAnnouncementFiles,
+};

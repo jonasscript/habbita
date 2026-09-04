@@ -1,8 +1,9 @@
 import { Injectable, inject } from '@angular/core';
-import { HttpClient, HttpHeaders } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse, HttpHeaders } from '@angular/common/http';
 import { Router } from '@angular/router';
-import { BehaviorSubject, Observable, map, tap } from 'rxjs';
+import { BehaviorSubject, Observable, catchError, map, switchMap, tap, throwError } from 'rxjs';
 import { environment } from '../../../environments/environment';
+import { AuthService } from '../../core/services/auth.service';
 
 export interface OwnerProfile {
   ownerId: string;
@@ -49,7 +50,9 @@ export interface OwnerDashboard {
 export class OwnerPortalService {
   private http = inject(HttpClient);
   private router = inject(Router);
+  private auth = inject(AuthService);
   private readonly API = `${environment.apiUrl}/owner`;
+  private ownerAccessToken: string | null = null;
   private ownerSubject = new BehaviorSubject<OwnerProfile | null>(this.loadOwner());
   private dashboardSubject = new BehaviorSubject<OwnerDashboard | null>(null);
   owner$ = this.ownerSubject.asObservable();
@@ -60,22 +63,60 @@ export class OwnerPortalService {
     return stored ? JSON.parse(stored) : null;
   }
 
-  get token(): string | null { return localStorage.getItem('owner_portal_token'); }
-  get accessToken(): string | null { return this.token || localStorage.getItem('rrhh_token'); }
-  get refreshToken(): string | null { return localStorage.getItem('owner_portal_refresh'); }
+  get token(): string | null { return this.ownerAccessToken; }
+  get accessToken(): string | null { return this.ownerAccessToken || this.auth.token; }
   get owner(): OwnerProfile | null { return this.ownerSubject.value; }
   get isLoggedIn(): boolean { return !!this.accessToken; }
 
   private authHeaders(): HttpHeaders {
-    return new HttpHeaders({ Authorization: `Bearer ${this.accessToken}` });
+    const accessToken = this.accessToken || '';
+    return new HttpHeaders(accessToken ? { Authorization: `Bearer ${accessToken}` } : {});
+  }
+
+  private withSession<T>(request: () => Observable<T>): Observable<T> {
+    const run = () => request();
+    const refresh = this.accessToken
+      ? run()
+      : this.refreshAccessToken().pipe(switchMap(run));
+
+    return refresh.pipe(
+      catchError((err: HttpErrorResponse) => {
+        if (err.status !== 401) return throwError(() => err);
+        const refreshRequest = this.ownerAccessToken
+          ? this.refreshAccessToken()
+          : this.auth.refreshAccessToken();
+        return refreshRequest.pipe(
+          switchMap(run),
+          catchError((refreshErr) => {
+            this.clearOwnerSession();
+            return throwError(() => refreshErr);
+          }),
+        );
+      }),
+    );
   }
 
   login(email: string, password: string): Observable<OwnerProfile> {
-    return this.http.post<any>(`${this.API}/auth/login`, { email, password }).pipe(
+    return this.http.post<any>(`${this.API}/auth/login`, { email, password }, { withCredentials: true }).pipe(
       map(res => res.data),
       tap(data => {
-        localStorage.setItem('owner_portal_token', data.token);
-        localStorage.setItem('owner_portal_refresh', data.refreshToken);
+        this.ownerAccessToken = data.token;
+        localStorage.removeItem('owner_portal_token');
+        localStorage.removeItem('owner_portal_refresh');
+        localStorage.setItem('owner_portal_user', JSON.stringify(data.owner));
+        this.ownerSubject.next(data.owner);
+      }),
+      map(data => data.owner),
+    );
+  }
+
+  refreshAccessToken(): Observable<OwnerProfile> {
+    return this.http.post<any>(`${this.API}/auth/refresh`, {}, { withCredentials: true }).pipe(
+      map(res => res.data),
+      tap(data => {
+        this.ownerAccessToken = data.token;
+        localStorage.removeItem('owner_portal_token');
+        localStorage.removeItem('owner_portal_refresh');
         localStorage.setItem('owner_portal_user', JSON.stringify(data.owner));
         this.ownerSubject.next(data.owner);
       }),
@@ -89,7 +130,7 @@ export class OwnerPortalService {
 
   dashboard(ownerId?: string): Observable<OwnerDashboard> {
     const url = ownerId ? `${this.API}/dashboard?ownerId=${encodeURIComponent(ownerId)}` : `${this.API}/dashboard`;
-    return this.http.get<any>(url, { headers: this.authHeaders() }).pipe(map(res => res.data));
+    return this.withSession(() => this.http.get<any>(url, { headers: this.authHeaders() }).pipe(map(res => res.data)));
   }
 
   loadDashboard(ownerId?: string): Observable<OwnerDashboard> {
@@ -108,7 +149,7 @@ export class OwnerPortalService {
     formData.append('paymentDate', payload.paymentDate);
     if (payload.notes) formData.append('notes', payload.notes);
     const query = payload.ownerId ? `?ownerId=${encodeURIComponent(payload.ownerId)}` : '';
-    return this.http.post<any>(`${this.API}/payments/${paymentId}/proof${query}`, formData, { headers: this.authHeaders() })
+    return this.withSession(() => this.http.post<any>(`${this.API}/payments/${paymentId}/proof${query}`, formData, { headers: this.authHeaders() }))
       .pipe(
         map(res => res.data),
         tap(dashboard => this.setDashboard(dashboard)),
@@ -116,25 +157,32 @@ export class OwnerPortalService {
   }
 
   changePassword(currentPassword: string, newPassword: string): Observable<void> {
-    return this.http.patch<any>(`${this.API}/auth/change-password`, { currentPassword, newPassword }, { headers: this.authHeaders() })
+    return this.withSession(() => this.http.patch<any>(`${this.API}/auth/change-password`, { currentPassword, newPassword }, { headers: this.authHeaders() }))
       .pipe(map(() => undefined));
   }
 
   logout(): void {
-    if (this.token) {
-      localStorage.removeItem('owner_portal_token');
-      localStorage.removeItem('owner_portal_refresh');
-      localStorage.removeItem('owner_portal_user');
-      this.ownerSubject.next(null);
-      this.dashboardSubject.next(null);
-      this.router.navigate(['/portal/login']);
+    if (this.ownerAccessToken || this.router.url.startsWith('/portal')) {
+      this.http.post(`${this.API}/auth/logout`, {}, { withCredentials: true }).subscribe({
+        next: () => this.finishOwnerLogout(),
+        error: () => this.finishOwnerLogout(),
+      });
       return;
     }
-    localStorage.removeItem('rrhh_token');
-    localStorage.removeItem('rrhh_refresh');
-    localStorage.removeItem('rrhh_user');
+    this.auth.logout();
+  }
+
+  private finishOwnerLogout(): void {
+    this.clearOwnerSession();
+    this.router.navigate(['/portal/login']);
+  }
+
+  private clearOwnerSession(): void {
+    this.ownerAccessToken = null;
+    localStorage.removeItem('owner_portal_token');
+    localStorage.removeItem('owner_portal_refresh');
+    localStorage.removeItem('owner_portal_user');
     this.ownerSubject.next(null);
     this.dashboardSubject.next(null);
-    this.router.navigate(['/auth/login']);
   }
 }

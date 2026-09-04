@@ -131,6 +131,28 @@ const logError = (err, req, requestId, statusCode) => {
 };
 
 const buildErrorResponse = (err) => {
+  if (err.type === 'entity.too.large') {
+    return {
+      statusCode: 413,
+      body: {
+        success: false,
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'La solicitud excede el tamaño permitido.',
+      },
+    };
+  }
+
+  if (err.type === 'encoding.unsupported' || err.status === 415) {
+    return {
+      statusCode: 415,
+      body: {
+        success: false,
+        code: 'UNSUPPORTED_MEDIA_TYPE',
+        message: 'Tipo de contenido no soportado.',
+      },
+    };
+  }
+
   if (err.name === 'ZodError') {
     const errors = sanitizeZodErrors(err);
     return {
@@ -207,6 +229,11 @@ const errorMiddleware = (err, req, res, _next) => {
   logError(err, req, requestId, statusCode);
 
   res.setHeader('X-Request-Id', requestId);
+  if (err.headers && typeof err.headers === 'object') {
+    for (const [name, value] of Object.entries(err.headers)) {
+      if (value !== undefined && value !== null) res.setHeader(name, String(value));
+    }
+  }
   return res.status(statusCode).json({ ...body, requestId });
 };
 

@@ -9,7 +9,19 @@ const { success } = require('../../utils/response');
 const { uploadSingle } = require('../../services/upload.service');
 const { uploadToCloudinary, deleteFromCloudinary } = require('../../services/cloudinary.service');
 const { sendOwnerTemporaryPasswordEmail } = require('../../services/email.service');
+const {
+  assertLoginAllowed,
+  normalizeLoginEmail,
+  recordLoginFailure,
+  recordLoginSuccess,
+} = require('../../services/auth-attempts.service');
 const { newId } = require('../../utils/id');
+const {
+  clearRefreshCookie,
+  getRefreshCookie,
+  setRefreshCookie,
+  validateSessionOrigin,
+} = require('../../utils/session-cookies');
 
 const router = Router();
 const OWNER_ROLE_CODE = 'PROPIETARIO';
@@ -18,6 +30,7 @@ const loginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(6),
 });
+const DUMMY_PASSWORD_HASH = '$2a$12$J9AfqQbeOL9nlhMOjAQ4YubjzY4MlXhahTWAH3vAuZTaHAmHQCrAu';
 
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(6),
@@ -361,8 +374,11 @@ async function buildDashboard(owner, owners = []) {
   };
 }
 
-router.post('/auth/login', async (req, res) => {
-  const { email, password } = loginSchema.parse(req.body);
+router.post('/auth/login', validateSessionOrigin, async (req, res) => {
+  const { email: rawEmail, password } = loginSchema.parse(req.body);
+  const email = normalizeLoginEmail(rawEmail);
+  await assertLoginAllowed('owner', email, req);
+
   const { rows } = await query(
     `SELECT u.id, u.password
      FROM users u
@@ -377,14 +393,21 @@ router.post('/auth/login', async (req, res) => {
     [email, OWNER_ROLE_CODE]
   );
   const user = rows[0];
-  if (!user || !(await bcrypt.compare(password, user.password))) {
+  const valid = await bcrypt.compare(password, user?.password || DUMMY_PASSWORD_HASH);
+  if (!user || !valid) {
+    await recordLoginFailure('owner', email, req, 'INVALID_CREDENTIALS');
     throw new AppError('Credenciales inválidas', 401);
   }
-  success(res, await issueOwnerSession({ userId: user.id }));
+  await recordLoginSuccess('owner', email, req);
+  const session = await issueOwnerSession({ userId: user.id });
+  setRefreshCookie(req, res, 'owner', session.refreshToken);
+  success(res, { token: session.token, owner: session.owner, owners: session.owners });
 });
 
-router.post('/auth/refresh', async (req, res) => {
-  const { refreshToken } = z.object({ refreshToken: z.string() }).parse(req.body);
+router.post('/auth/refresh', validateSessionOrigin, async (req, res) => {
+  const refreshToken = getRefreshCookie(req, 'owner');
+  if (!refreshToken) throw new AppError('Refresh token requerido', 401);
+
   let payload;
   try {
     payload = jwt.verify(refreshToken, config.jwtSecret);
@@ -394,7 +417,14 @@ router.post('/auth/refresh', async (req, res) => {
   if (payload.type !== 'owner-refresh') throw new AppError('Token incorrecto', 401);
   const owners = await loadOwnerAccountsByUserId(payload.sub);
   if (!owners.length) throw new AppError('Propietario no encontrado o inactivo', 401);
-  success(res, await issueOwnerSession({ userId: payload.sub }));
+  const session = await issueOwnerSession({ userId: payload.sub });
+  setRefreshCookie(req, res, 'owner', session.refreshToken);
+  success(res, { token: session.token, owner: session.owner, owners: session.owners });
+});
+
+router.post('/auth/logout', validateSessionOrigin, async (req, res) => {
+  clearRefreshCookie(req, res, 'owner');
+  success(res, null, 200, 'Sesión cerrada');
 });
 
 router.post('/auth/forgot-password', async (req, res) => {

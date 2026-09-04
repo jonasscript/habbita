@@ -4,6 +4,7 @@ const { query, getClient } = require('../../config/db');
 const AppError   = require('../../utils/AppError');
 const { success, paginated } = require('../../utils/response');
 const { newId }  = require('../../utils/id');
+const { sqlAssignment } = require('../../utils/sql-security');
 
 const employeeSchema = z.object({
   firstName:     z.string().min(2),
@@ -157,10 +158,11 @@ const update = async (req, res) => {
     bankName: 'bank_name', bankAccount: 'bank_account',
     status: 'status',
   };
+  const allowedUpdateColumns = Object.values(map).concat('updated_by');
 
   for (const [key, col] of Object.entries(map)) {
     if (data[key] !== undefined) {
-      fields.push(`${col} = $${idx}`);
+      fields.push(sqlAssignment(col, idx, allowedUpdateColumns));
       params.push(data[key]);
       idx++;
     }
@@ -168,7 +170,7 @@ const update = async (req, res) => {
 
   if (!fields.length) throw new AppError('Sin campos para actualizar', 400);
 
-  fields.push(`updated_by = $${idx}`);
+  fields.push(sqlAssignment('updated_by', idx, allowedUpdateColumns));
   params.push(req.user.id);
   idx++;
 

@@ -6,7 +6,8 @@ import { AuthService } from '../services/auth.service';
 export const authInterceptor: HttpInterceptorFn = (req: HttpRequest<unknown>, next: HttpHandlerFn) => {
   const authService = inject(AuthService);
   const token = authService.token;
-  const isAuthRequest = req.url.includes('/auth/login') || req.url.includes('/auth/refresh');
+  const isAuthRequest = /\/auth\/(login|refresh|logout)/.test(req.url);
+  const isOwnerRequest = req.url.includes('/owner/');
   const hasAuthorization = req.headers.has('Authorization');
 
   const authReq = token && !isAuthRequest && !hasAuthorization
@@ -16,11 +17,10 @@ export const authInterceptor: HttpInterceptorFn = (req: HttpRequest<unknown>, ne
   return next(authReq).pipe(
     catchError((error: HttpErrorResponse) => {
       if (error.status === 401 && isAuthRequest) {
-        if (req.url.includes('/auth/refresh')) authService.logout();
         return throwError(() => error);
       }
 
-      if (error.status === 401 && authService.refreshToken) {
+      if (error.status === 401 && !isOwnerRequest) {
         return authService.refreshAccessToken().pipe(
           switchMap(() => {
             const newToken = authService.token;

@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import { Observable } from 'rxjs';
+import { Observable, of, shareReplay, tap } from 'rxjs';
 import { ApiService } from '../../core/services/api.service';
 import {
   AliquotPayment, AliquotPaymentTransactionsResponse, BalanceReport, CondoAdminExpense, CondoAdminExpenseListResponse, CondoAdminExpenseSummary,
@@ -27,16 +27,77 @@ export interface AliquotEmailOptions {
   includeBalance?: boolean;
 }
 
+export interface AprovicPendingImportResult {
+  file: string;
+  completeFile?: string | null;
+  pendingFile?: string | null;
+  dryRun: boolean;
+  completePeriods?: number;
+  pendingPeriods?: number;
+  pendingDebtRows?: number;
+  periods: number;
+  periodsUpserted?: number;
+  periodsClosed?: number;
+  activeOwners: number;
+  pendingOwners: number;
+  ownersWithoutPending: number;
+  obligationRows: number;
+  fixedFeeSnapshots: number;
+  paymentsToUpsert: number;
+  paymentsUpserted?: number;
+  paymentRecordsToInsert: number;
+  paymentRecordsInserted?: number;
+  paidPayments: number;
+  overduePayments: number;
+  partialPayments: number;
+  totalPortfolioDebt: number;
+  unappliedDebtTotal: number;
+  ownersMoraRecalculated?: number;
+}
+
+export interface AprovicPeriodsImportResult {
+  file: string;
+  dryRun: boolean;
+  periods: number;
+  periodsUpserted?: number;
+  regularPeriods: number;
+  extraordinaryPeriods: number;
+  latestRegularAmount: number;
+  firstPeriod?: string | null;
+  lastPeriod?: string | null;
+  activeOwners?: number;
+  fixedFeeSnapshots?: number;
+  paymentsGenerated?: number;
+  periodsApproved?: number;
+}
+
 @Injectable({ providedIn: 'root' })
 export class CondominiumService extends ApiService {
+  private configRequest$?: Observable<CondoConfig>;
 
   // Config
-  getConfig(): Observable<CondoConfig> { return this.get('/condominium/config'); }
-  saveConfig(data: Partial<CondoConfig>): Observable<CondoConfig> { return this.put('/condominium/config', data); }
+  getConfig(): Observable<CondoConfig> {
+    if (!this.configRequest$) {
+      this.configRequest$ = this.get<CondoConfig>('/condominium/config')
+        .pipe(shareReplay({ bufferSize: 1, refCount: false }));
+    }
+    return this.configRequest$;
+  }
+
+  saveConfig(data: Partial<CondoConfig>): Observable<CondoConfig> {
+    return this.put<CondoConfig>('/condominium/config', data)
+      .pipe(tap(config => this.cacheConfig(config)));
+  }
+
   uploadConfigLogo(file: File): Observable<CondoConfig> {
     const formData = new FormData();
     formData.append('file', file);
-    return this.postFormData('/condominium/config/logo', formData);
+    return this.postFormData<CondoConfig>('/condominium/config/logo', formData)
+      .pipe(tap(config => this.cacheConfig(config)));
+  }
+
+  private cacheConfig(config: CondoConfig) {
+    this.configRequest$ = of(config).pipe(shareReplay({ bufferSize: 1, refCount: false }));
   }
 
   // Expense Items
@@ -174,6 +235,16 @@ export class CondominiumService extends ApiService {
   closePeriod(id: string): Observable<CondoExpensePeriod> { return this.post(`/condominium/periods/${id}/close`, {}); }
   reopenPeriod(id: string): Observable<CondoExpensePeriod> { return this.post(`/condominium/periods/${id}/reopen`, {}); }
   deletePeriod(id: string): Observable<void> { return this.delete(`/condominium/periods/${id}`); }
+  importAprovicPeriods(file: File): Observable<AprovicPeriodsImportResult> {
+    const formData = new FormData();
+    formData.append('file', file);
+    return this.postFormData('/condominium/periods/import-aprovic-periods', formData);
+  }
+  importAprovicPendingPeriods(pendingFile: File): Observable<AprovicPendingImportResult> {
+    const formData = new FormData();
+    formData.append('pendingFile', pendingFile);
+    return this.postFormData('/condominium/periods/import-aprovic-pending', formData);
+  }
 
   // Payments
   getPayments(filters?: { ownerId?: string; periodId?: string; status?: string }): Observable<AliquotPayment[]> {

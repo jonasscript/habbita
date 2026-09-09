@@ -678,6 +678,7 @@ CREATE TABLE IF NOT EXISTS condo_config (
   logo_url          TEXT,
   logo_public_id    TEXT,
   admin_email       VARCHAR(255),
+  operation_start_date DATE,
   module_label      VARCHAR(80)   NOT NULL DEFAULT 'Condominio',
   unit_label        VARCHAR(80)   NOT NULL DEFAULT 'Departamento',
   unit_label_short  VARCHAR(30)   NOT NULL DEFAULT 'Depto.',
@@ -708,6 +709,7 @@ DO $$ BEGIN
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS legal_name VARCHAR(255);
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS logo_url TEXT;
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS logo_public_id TEXT;
+  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS operation_start_date DATE;
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS module_label VARCHAR(80) NOT NULL DEFAULT 'Condominio';
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS unit_label VARCHAR(80) NOT NULL DEFAULT 'Departamento';
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS unit_label_short VARCHAR(30) NOT NULL DEFAULT 'Depto.';
@@ -729,6 +731,7 @@ EXCEPTION WHEN OTHERS THEN NULL; END $$;
 CREATE TABLE IF NOT EXISTS condo_owners (
   id                VARCHAR(36)   NOT NULL PRIMARY KEY,
   name              VARCHAR(200)  NOT NULL,
+  document_number   VARCHAR(20),
   email             VARCHAR(255),
   phone             VARCHAR(30),
   unit_number       VARCHAR(20)   NOT NULL UNIQUE,
@@ -745,10 +748,17 @@ CREATE TABLE IF NOT EXISTS condo_owners (
 );
 
 DO $$ BEGIN
+  ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS document_number VARCHAR(20);
   ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS fixed_fee_override NUMERIC(10,2);
   ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS fixed_fee_notes TEXT;
   ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS user_id VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL;
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
+
+CREATE INDEX IF NOT EXISTS idx_condo_owners_document_number
+  ON condo_owners(document_number);
+CREATE INDEX IF NOT EXISTS idx_condo_owners_active_unit_number
+  ON condo_owners(unit_number)
+  WHERE is_active = TRUE;
 
 DO $$ BEGIN
   CREATE TRIGGER trg_condo_owners_updated_at
@@ -807,6 +817,8 @@ CREATE TABLE IF NOT EXISTS condo_expense_periods (
                        CHECK (billing_mode IN ('EXPENSE_PERCENTAGE','FIXED_FEE')),
   default_fixed_fee  NUMERIC(10,2) NOT NULL DEFAULT 0,
   status             period_status NOT NULL DEFAULT 'DRAFT',
+  data_origin        VARCHAR(20)   NOT NULL DEFAULT 'NUBBIK'
+                       CHECK (data_origin IN ('LEGACY','NUBBIK')),
   notes             TEXT,
   generated_at      TIMESTAMPTZ,
   closed_at         TIMESTAMPTZ,
@@ -824,6 +836,8 @@ DO $$ BEGIN
   ALTER TABLE condo_expense_periods ADD COLUMN IF NOT EXISTS billing_mode VARCHAR(30) NOT NULL DEFAULT 'EXPENSE_PERCENTAGE'
     CHECK (billing_mode IN ('EXPENSE_PERCENTAGE','FIXED_FEE'));
   ALTER TABLE condo_expense_periods ADD COLUMN IF NOT EXISTS default_fixed_fee NUMERIC(10,2) NOT NULL DEFAULT 0;
+  ALTER TABLE condo_expense_periods ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK'
+    CHECK (data_origin IN ('LEGACY','NUBBIK'));
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 DO $$ BEGIN
@@ -835,6 +849,14 @@ DO $$ BEGIN
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 DO $$ BEGIN
+  CREATE INDEX IF NOT EXISTS idx_condo_expense_periods_data_origin ON condo_expense_periods(data_origin);
+  CREATE INDEX IF NOT EXISTS idx_condo_expense_periods_list_order
+    ON condo_expense_periods(year DESC, month DESC, period_type ASC);
+  CREATE INDEX IF NOT EXISTS idx_condo_expense_periods_aprovic_import
+    ON condo_expense_periods(year ASC, month ASC, period_type ASC, period_concept ASC)
+    WHERE billing_mode = 'FIXED_FEE'
+      AND default_fixed_fee > 0
+      AND notes LIKE 'Importación APROVIC%';
   CREATE TRIGGER trg_condo_expense_periods_updated_at
     BEFORE UPDATE ON condo_expense_periods FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
@@ -860,6 +882,8 @@ CREATE TABLE IF NOT EXISTS condo_period_fixed_fees (
 
 DO $$ BEGIN
   CREATE INDEX IF NOT EXISTS idx_condo_period_fixed_fees_period ON condo_period_fixed_fees(period_id);
+  CREATE INDEX IF NOT EXISTS idx_condo_period_fixed_fees_period_amount
+    ON condo_period_fixed_fees(period_id, amount);
   CREATE INDEX IF NOT EXISTS idx_condo_period_fixed_fees_owner ON condo_period_fixed_fees(owner_id);
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
@@ -885,6 +909,8 @@ CREATE TABLE IF NOT EXISTS aliquot_payments (
   proof_public_id   TEXT,
   proof_uploaded_at TIMESTAMPTZ,
   notes             TEXT,
+  data_origin       VARCHAR(20)    NOT NULL DEFAULT 'NUBBIK'
+                       CHECK (data_origin IN ('LEGACY','NUBBIK')),
   email_send_status VARCHAR(20)    NOT NULL DEFAULT 'NOT_SENT',
   email_dispatch_id VARCHAR(36),
   email_batch_id    VARCHAR(36),
@@ -925,7 +951,9 @@ DO $$ BEGIN
     ADD COLUMN IF NOT EXISTS email_attempt_count INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS email_last_error TEXT,
     ADD COLUMN IF NOT EXISTS email_sent_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
-    ADD COLUMN IF NOT EXISTS email_last_recipient VARCHAR(255);
+    ADD COLUMN IF NOT EXISTS email_last_recipient VARCHAR(255),
+    ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK'
+      CHECK (data_origin IN ('LEGACY','NUBBIK'));
 EXCEPTION WHEN OTHERS THEN NULL;
 END $$;
 
@@ -933,8 +961,15 @@ DO $$ BEGIN
   CREATE INDEX IF NOT EXISTS idx_aliquot_payments_period ON aliquot_payments(period_id);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payments_owner  ON aliquot_payments(owner_id);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payments_status ON aliquot_payments(status);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payments_period_status ON aliquot_payments(period_id, status);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payments_period_status_paid
+    ON aliquot_payments(period_id, status, paid_amount);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payments_owner_status ON aliquot_payments(owner_id, status);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payments_email_status ON aliquot_payments(email_send_status);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payments_email_batch ON aliquot_payments(email_batch_id);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payments_data_origin ON aliquot_payments(data_origin);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payments_period_owner_paid_status
+    ON aliquot_payments(period_id, owner_id, paid_amount, status);
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 DO $$ BEGIN
@@ -1004,6 +1039,8 @@ CREATE TABLE IF NOT EXISTS aliquot_payment_transactions (
   source_type        VARCHAR(20)   NOT NULL DEFAULT 'MANUAL'
                        CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT','OWNER_REQUEST','DIRECT_MORA','IMPORT')),
   source_reference   VARCHAR(120),
+  data_origin        VARCHAR(20)   NOT NULL DEFAULT 'NUBBIK'
+                       CHECK (data_origin IN ('LEGACY','NUBBIK')),
   owner_payment_request_id VARCHAR(36),
   registered_by      VARCHAR(36),
   created_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
@@ -1019,6 +1056,11 @@ DO $$ BEGIN
     ON aliquot_payment_transactions(proof_public_id);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_request
     ON aliquot_payment_transactions(owner_payment_request_id);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_data_origin
+    ON aliquot_payment_transactions(data_origin);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_import_id
+    ON aliquot_payment_transactions(id)
+    WHERE source_type = 'IMPORT';
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 DO $$ BEGIN
@@ -1045,6 +1087,8 @@ CREATE TABLE IF NOT EXISTS aliquot_payment_records (
   source_type        VARCHAR(20)   NOT NULL DEFAULT 'MANUAL'
                        CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT')),
   source_reference   VARCHAR(120),
+  data_origin        VARCHAR(20)   NOT NULL DEFAULT 'NUBBIK'
+                       CHECK (data_origin IN ('LEGACY','NUBBIK')),
   registered_by      VARCHAR(36),
   created_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
   updated_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
@@ -1053,6 +1097,8 @@ CREATE TABLE IF NOT EXISTS aliquot_payment_records (
 
 DO $$ BEGIN
   ALTER TABLE aliquot_payment_records ADD COLUMN IF NOT EXISTS transaction_id VARCHAR(36);
+  ALTER TABLE aliquot_payment_records ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK'
+    CHECK (data_origin IN ('LEGACY','NUBBIK'));
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_payment
     ON aliquot_payment_records(payment_id, payment_date DESC, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_transaction
@@ -1061,11 +1107,18 @@ DO $$ BEGIN
     ON aliquot_payment_records(owner_id, payment_date DESC);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_period
     ON aliquot_payment_records(period_id);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_period_owner
+    ON aliquot_payment_records(period_id, owner_id);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_proof
     ON aliquot_payment_records(proof_public_id);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_bank_reference
     ON aliquot_payment_records(period_id, source_reference)
     WHERE source_type = 'BANK_MOVEMENT' AND source_reference IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_data_origin
+    ON aliquot_payment_records(data_origin);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_aprovic_import
+    ON aliquot_payment_records(period_id, owner_id, transaction_id)
+    WHERE notes LIKE 'Importación APROVIC pendientes%';
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS condo_bank_movement_patterns (
@@ -1121,6 +1174,8 @@ CREATE TABLE IF NOT EXISTS mora_payment_records (
   proof_url          TEXT,
   proof_public_id    TEXT,
   notes              TEXT,
+  data_origin        VARCHAR(20)   NOT NULL DEFAULT 'NUBBIK'
+                       CHECK (data_origin IN ('LEGACY','NUBBIK')),
   registered_by      VARCHAR(36),
   created_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
   updated_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
@@ -1131,6 +1186,8 @@ DO $$ BEGIN
   ALTER TABLE mora_payment_records ADD COLUMN IF NOT EXISTS transaction_id VARCHAR(36);
   ALTER TABLE mora_payment_records ADD COLUMN IF NOT EXISTS debt_payment_id VARCHAR(36);
   ALTER TABLE mora_payment_records ADD COLUMN IF NOT EXISTS aliquot_payment_record_id VARCHAR(36);
+  ALTER TABLE mora_payment_records ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK'
+    CHECK (data_origin IN ('LEGACY','NUBBIK'));
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 DO $$ BEGIN
@@ -1139,6 +1196,7 @@ DO $$ BEGIN
   CREATE INDEX IF NOT EXISTS idx_mora_payment_records_aliquot ON mora_payment_records(aliquot_payment_id);
   CREATE INDEX IF NOT EXISTS idx_mora_payment_records_debt ON mora_payment_records(debt_payment_id);
   CREATE INDEX IF NOT EXISTS idx_mora_payment_records_payment_record ON mora_payment_records(aliquot_payment_record_id);
+  CREATE INDEX IF NOT EXISTS idx_mora_payment_records_data_origin ON mora_payment_records(data_origin);
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 -- ============================================================

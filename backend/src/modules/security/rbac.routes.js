@@ -9,6 +9,7 @@ const { authenticate, authorizeAdmin, authorizePermission } = require('../../mid
 const {
   createOrUpdateApiRateLimitBlock,
   getApiRateLimitSettings,
+  invalidateApiRateLimitBlockCache,
   resetApiRateLimitSettings,
   updateApiRateLimitSettings,
 } = require('../../services/api-rate-limit.service');
@@ -20,6 +21,7 @@ const {
 const {
   buildMenuTree,
   getMenuForRole,
+  invalidateRbacCache,
 } = require('../../services/rbac.service');
 
 const router = Router();
@@ -215,6 +217,7 @@ router.post('/roles', authorizeAdmin(), async (req, res) => {
      RETURNING *`,
     [newId(), data.code, data.name, data.description || null, data.isActive ?? true]
   );
+  invalidateRbacCache();
   success(res, rows[0], 201, 'Rol creado');
 });
 
@@ -235,6 +238,7 @@ router.put('/roles/:roleId', authorizeAdmin(), async (req, res) => {
      RETURNING *`,
     [data.code || null, data.name || null, data.description ?? null, data.isActive ?? null, req.params.roleId]
   );
+  invalidateRbacCache();
   success(res, rows[0], 200, 'Rol actualizado');
 });
 
@@ -249,6 +253,7 @@ router.delete('/roles/:roleId', authorizeAdmin(), async (req, res) => {
     'UPDATE roles SET is_active = FALSE WHERE id = $1 RETURNING *',
     [role.id]
   );
+  invalidateRbacCache();
   success(res, rows[0], 200, 'Rol desactivado');
 });
 
@@ -288,6 +293,7 @@ router.post('/roles/assign', authorizeAdmin(), async (req, res) => {
     [role.id, req.user.id, data.userId]
   );
   if (!rows[0]) throw new AppError('Usuario no encontrado', 404);
+  invalidateRbacCache(data.userId);
   success(res, rows[0], 200, 'Rol asignado');
 });
 
@@ -323,6 +329,7 @@ router.put('/roles/:roleId/permissions', authorizeAdmin(), async (req, res) => {
   } finally {
     client.release();
   }
+  invalidateRbacCache();
   success(res, ids, 200, 'Permisos del rol actualizados');
 });
 
@@ -363,6 +370,7 @@ router.post('/permission-components', authorizeAdmin(), async (req, res) => {
      RETURNING *`,
     [newId(), data.code, data.name, data.description || null, data.isActive ?? true]
   );
+  invalidateRbacCache();
   success(res, rows[0], 201, 'Componente creado');
 });
 
@@ -376,6 +384,7 @@ router.put('/permission-components/:id', authorizeAdmin(), async (req, res) => {
     [data.code || null, data.name || null, data.description ?? null, data.isActive ?? null, req.params.id]
   );
   if (!rows[0]) throw new AppError('Componente no encontrado', 404);
+  invalidateRbacCache();
   success(res, rows[0], 200, 'Componente actualizado');
 });
 
@@ -385,6 +394,7 @@ router.delete('/permission-components/:id', authorizeAdmin(), async (req, res) =
     [req.params.id]
   );
   if (!rows[0]) throw new AppError('Componente no encontrado', 404);
+  invalidateRbacCache();
   success(res, rows[0], 200, 'Componente desactivado');
 });
 
@@ -401,6 +411,7 @@ router.post('/permission-actions', authorizeAdmin(), async (req, res) => {
      RETURNING *`,
     [newId(), data.code, data.name, data.description || null, data.isActive ?? true]
   );
+  invalidateRbacCache();
   success(res, rows[0], 201, 'Acción creada');
 });
 
@@ -414,6 +425,7 @@ router.put('/permission-actions/:id', authorizeAdmin(), async (req, res) => {
     [data.code || null, data.name || null, data.description ?? null, data.isActive ?? null, req.params.id]
   );
   if (!rows[0]) throw new AppError('Acción no encontrada', 404);
+  invalidateRbacCache();
   success(res, rows[0], 200, 'Acción actualizada');
 });
 
@@ -423,6 +435,7 @@ router.delete('/permission-actions/:id', authorizeAdmin(), async (req, res) => {
     [req.params.id]
   );
   if (!rows[0]) throw new AppError('Acción no encontrada', 404);
+  invalidateRbacCache();
   success(res, rows[0], 200, 'Acción desactivada');
 });
 
@@ -461,6 +474,7 @@ router.post('/permissions', authorizeAdmin(), async (req, res) => {
      RETURNING *`,
     [newId(), key, data.name, data.description || null, data.componentId, data.actionId, data.isActive ?? true]
   );
+  invalidateRbacCache();
   success(res, rows[0], 201, 'Permiso creado');
 });
 
@@ -485,6 +499,7 @@ router.put('/permissions/:id', authorizeAdmin(), async (req, res) => {
     ]
   );
   if (!rows[0]) throw new AppError('Permiso no encontrado', 404);
+  invalidateRbacCache();
   success(res, rows[0], 200, 'Permiso actualizado');
 });
 
@@ -494,6 +509,7 @@ router.delete('/permissions/:id', authorizeAdmin(), async (req, res) => {
     [req.params.id]
   );
   if (!rows[0]) throw new AppError('Permiso no encontrado', 404);
+  invalidateRbacCache();
   success(res, rows[0], 200, 'Permiso desactivado');
 });
 
@@ -749,6 +765,7 @@ router.delete('/api-rate-limits/blocks/:id', authorizePermission('api_rate_limit
     [req.params.id]
   );
   if (!rows[0]) throw new AppError('Bloqueo no encontrado', 404);
+  invalidateApiRateLimitBlockCache(rows[0].ipAddress, rows[0].rule);
   success(res, rows[0], 200, 'Bloqueo restablecido');
 });
 

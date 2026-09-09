@@ -248,7 +248,7 @@ async function getOwnerMoraDebts(ownerId, ownerMoraAmount = 0) {
      FROM aliquot_payments ap
      JOIN condo_expense_periods cep ON cep.id = ap.period_id
      WHERE ap.owner_id = $1
-       AND ap.status = 'OVERDUE'
+       AND ap.status IN ('OVERDUE', 'PARTIAL')
        AND GREATEST(0, ap.aliquot_amount + COALESCE((SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id), 0) - ap.paid_amount) > 0.01
      ORDER BY cep.year ASC, cep.month ASC`,
     [ownerId]
@@ -289,7 +289,7 @@ async function applyMoraPayment(client, {
             (ap.aliquot_amount + COALESCE((SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id), 0))::float AS period_due
      FROM aliquot_payments ap
      JOIN condo_expense_periods cep ON cep.id = ap.period_id
-     WHERE ap.owner_id = $1 AND ap.status = 'OVERDUE'
+     WHERE ap.owner_id = $1 AND ap.status IN ('OVERDUE', 'PARTIAL')
      ORDER BY cep.year ASC, cep.month ASC
      FOR UPDATE OF ap`,
     [ownerId]
@@ -302,7 +302,7 @@ async function applyMoraPayment(client, {
     if (pending <= 0.01 || remaining <= 0.01) continue;
     const applied = Math.min(remaining, pending);
     const newPaid = Number(debt.paid_amount || 0) + applied;
-    const debtStatus = newPaid >= Number(debt.period_due || 0) - 0.01 ? 'PAID' : 'OVERDUE';
+    const debtStatus = newPaid >= Number(debt.period_due || 0) - 0.01 ? 'PAID' : 'PARTIAL';
     await client.query(
       'UPDATE aliquot_payments SET paid_amount = $1, status = $2, payment_date = $3, updated_by = $4 WHERE id = $5',
       [newPaid, debtStatus, paymentDate, registeredBy, debt.id]

@@ -7,7 +7,7 @@ const { success, paginated } = require('../../utils/response');
 const { newId }   = require('../../utils/id');
 const { sqlAssignment } = require('../../utils/sql-security');
 const { authenticate, authorizePermission } = require('../../middleware/auth.middleware');
-const { LEGACY_ROLE_MAP, getRoleByCode } = require('../../services/rbac.service');
+const { LEGACY_ROLE_MAP, getRoleByCode, invalidateRbacCache } = require('../../services/rbac.service');
 
 const router = Router();
 
@@ -168,6 +168,7 @@ router.put('/:id', authorizePermission('users.update'), async (req, res) => {
      RETURNING id, email, role_id, is_active, updated_at`,
     params
   );
+  invalidateRbacCache(req.params.id);
   success(res, rows[0], 200, 'Usuario actualizado');
 });
 
@@ -180,6 +181,7 @@ router.delete('/:id', authorizePermission('users.delete'), async (req, res) => {
     [req.user.id, req.params.id]
   );
   if (!rows[0]) throw new AppError('Usuario no encontrado', 404);
+  invalidateRbacCache(req.params.id);
   success(res, rows[0], 200, 'Usuario desactivado');
 });
 

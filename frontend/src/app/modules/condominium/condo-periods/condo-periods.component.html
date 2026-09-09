@@ -4,7 +4,17 @@
 <div class="page">
   <div class="page-header">
     <h2>Períodos de Alícuotas</h2>
-    <button *appCan="periodPermissions.create" pButton icon="pi pi-plus" label="Nuevo período" (click)="openNewPeriod()"></button>
+    <div class="header-actions">
+      <input #aprovicPeriodsInput type="file" accept=".xlsx,.xls" hidden (change)="onAprovicPeriodsFile($event)" />
+      <input #aprovicPendingInput type="file" accept=".xlsx,.xls" hidden (change)="onAprovicPendingFile($event)" />
+      <button *appCan="periodPermissions.create" pButton icon="pi pi-file-excel" label="1. Cargar períodos"
+        severity="secondary" [outlined]="true" [loading]="importingAprovicPeriods"
+        (click)="aprovicPeriodsInput.click()"></button>
+      <button *appCan="periodPermissions.create" pButton icon="pi pi-upload" label="2. Mora y pagos"
+        severity="secondary" [outlined]="true" [loading]="importingAprovic"
+        (click)="aprovicPendingInput.click()"></button>
+      <button *appCan="periodPermissions.create" pButton icon="pi pi-plus" label="Nuevo período" (click)="openNewPeriod()"></button>
+    </div>
   </div>
 
   <p-table [value]="periods" [loading]="loading" stripedRows styleClass="p-datatable-sm p-datatable-gridlines">
@@ -28,6 +38,10 @@
             <strong>{{ monthName(p.month) }} {{ p.year }}</strong>
             @if (isExtraordinary(p)) {
               <p-tag [value]="periodConcept(p) || 'Extraordinaria'" severity="warning" />
+            }
+            @if (isLegacy(p)) {
+              <p-tag value="Histórico heredado" severity="secondary"
+                [pTooltip]="legacyNotice(p)" tooltipPosition="top" [appendTo]="'body'" />
             }
           </div>
         </td>
@@ -69,6 +83,51 @@
     </ng-template>
   </p-table>
 </div>
+
+<p-dialog
+  [(visible)]="showAprovicImportResult"
+  header="Resultado de importación APROVIC"
+  [modal]="true"
+  [style]="{ width: '680px', maxWidth: '96vw' }"
+  [draggable]="false"
+>
+  @if (aprovicImportResult) {
+    <div class="import-result">
+      <div class="import-result-row">
+        <span>Archivo pendientes</span>
+        <strong>{{ aprovicImportResult.pendingFile || aprovicImportResult.file }}</strong>
+      </div>
+      @if (aprovicImportResult.completeFile) {
+        <div class="import-result-row">
+          <span>Archivo completo</span>
+          <strong>{{ aprovicImportResult.completeFile }}</strong>
+        </div>
+      }
+      <div class="import-result-grid">
+        <div><span>Períodos completos</span><strong>{{ aprovicImportResult.completePeriods ?? aprovicImportResult.periods }}</strong></div>
+        <div><span>Registros de deuda</span><strong>{{ aprovicImportResult.pendingDebtRows ?? aprovicImportResult.pendingOwners }}</strong></div>
+        <div><span>Períodos cerrados</span><strong>{{ aprovicImportResult.periodsClosed ?? aprovicImportResult.periodsUpserted ?? aprovicImportResult.periods }}</strong></div>
+        <div><span>Propietarios activos</span><strong>{{ aprovicImportResult.activeOwners }}</strong></div>
+        <div><span>Con mora</span><strong>{{ aprovicImportResult.pendingOwners }}</strong></div>
+        <div><span>Sin mora</span><strong>{{ aprovicImportResult.ownersWithoutPending }}</strong></div>
+        <div><span>Cuotas procesadas</span><strong>{{ aprovicImportResult.paymentsUpserted ?? aprovicImportResult.paymentsToUpsert }}</strong></div>
+        <div><span>Comprobantes históricos</span><strong>{{ aprovicImportResult.paymentRecordsInserted ?? aprovicImportResult.paymentRecordsToInsert }}</strong></div>
+        <div><span>Pagadas</span><strong>{{ aprovicImportResult.paidPayments }}</strong></div>
+        <div><span>En mora</span><strong>{{ aprovicImportResult.overduePayments }}</strong></div>
+      </div>
+      <div class="import-result-row">
+        <span>Total cartera Excel</span>
+        <strong>{{ aprovicImportResult.totalPortfolioDebt | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+      </div>
+      @if (aprovicImportResult.unappliedDebtTotal > 0) {
+        <div class="import-warning">
+          <i class="pi pi-exclamation-triangle"></i>
+          <span>Quedó deuda sin distribuir: {{ aprovicImportResult.unappliedDebtTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
+        </div>
+      }
+    </div>
+  }
+</p-dialog>
 
 <!-- ── Dialog: Nuevo período ─────────────────────────────── -->
 <p-dialog

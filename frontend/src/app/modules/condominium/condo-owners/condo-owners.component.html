@@ -33,6 +33,7 @@
           <tr>
             <th>{{ unitLabelShort }}</th>
             <th>Nombre</th>
+            <th>Cédula/RUC</th>
             <th>Email</th>
             <th>Teléfono</th>
             <th>{{ isFixedBilling ? 'Cuota fija' : '% Participación' }}</th>
@@ -48,6 +49,7 @@
           <tr>
             <td><strong>{{ owner.apartmentNumber }}</strong></td>
             <td>{{ owner.fullName }}</td>
+            <td>{{ owner.documentNumber || '—' }}</td>
             <td>{{ owner.email }}</td>
             <td>{{ owner.phone || '—' }}</td>
             <td>
@@ -90,7 +92,7 @@
           </tr>
         </ng-template>
         <ng-template pTemplate="emptymessage">
-          <tr><td [attr.colspan]="canShowOwnerActions ? 9 : 8" class="text-center p-4">No hay co-propietarios registrados</td></tr>
+          <tr><td [attr.colspan]="canShowOwnerActions ? 10 : 9" class="text-center p-4">No hay co-propietarios registrados</td></tr>
         </ng-template>
       </p-table>
     </div>
@@ -252,7 +254,11 @@
           <input pInputText formControlName="fullName" class="w-full" />
         </div>
         <div class="field">
-          <label>Correo electrónico *</label>
+          <label>Cédula/RUC</label>
+          <input pInputText formControlName="documentNumber" class="w-full" maxlength="20" />
+        </div>
+        <div class="field">
+          <label>Correo electrónico</label>
           <input pInputText formControlName="email" type="email" class="w-full" />
         </div>
         <div class="field">

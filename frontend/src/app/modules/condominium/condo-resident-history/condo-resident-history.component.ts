@@ -196,6 +196,55 @@ export class CondoResidentHistoryComponent implements OnInit {
     return option?.label || 'Seleccione una deuda';
   }
 
+  get overdueDebtPeriods() {
+    return (this.statement?.debtPeriods || []).filter(period => period.status === 'OVERDUE');
+  }
+
+  get manualMoraAmount(): number {
+    const explicitManualMora = this.statement?.summary.unassignedMoraAmount;
+    if (explicitManualMora !== null && explicitManualMora !== undefined) {
+      return Math.max(0, Number(explicitManualMora || 0));
+    }
+
+    const overdueTotal = this.overdueDebtPeriods
+      .reduce((sum, period) => sum + Number(period.pendingAmount || 0), 0);
+    return Math.max(0, Number(this.statement?.summary.currentMora || 0) - overdueTotal);
+  }
+
+  get hasManualMora(): boolean {
+    return this.manualMoraAmount > 0.01;
+  }
+
+  get hasOverdueDebt(): boolean {
+    return this.overdueDebtPeriods.length > 0;
+  }
+
+  get hasCurrentPendingPeriods(): boolean {
+    return (this.statement?.debtPeriods || []).some(period => period.status !== 'OVERDUE');
+  }
+
+  get hasDebtCertificateBalance(): boolean {
+    return this.hasOverdueDebt || this.hasManualMora;
+  }
+
+  get debtTabTotal(): number {
+    const overdueTotal = this.overdueDebtPeriods
+      .reduce((sum, period) => sum + Number(period.pendingAmount || 0), 0);
+    return Math.round((overdueTotal + this.manualMoraAmount) * 100) / 100;
+  }
+
+  get aliquotReportSummaryLabel(): string {
+    if (this.hasOverdueDebt || this.hasManualMora) return 'Con mora';
+    if (this.hasCurrentPendingPeriods) return 'Pendiente';
+    return 'Al día';
+  }
+
+  get aliquotReportSummarySeverity(): TagSeverity {
+    if (this.hasOverdueDebt || this.hasManualMora) return 'danger';
+    if (this.hasCurrentPendingPeriods) return 'info';
+    return 'success';
+  }
+
   get residentPaymentMaxAmount(): number {
     if (this.residentPaymentTarget === 'MORA') return Number(this.statement?.summary.currentMora || 0);
     const periodPending = Number(this.selectedDebtPeriod?.pendingAmount || 0);
@@ -426,6 +475,14 @@ export class CondoResidentHistoryComponent implements OnInit {
     return row.month && row.year ? `${MONTHS[row.month]} ${row.year}` : '—';
   }
 
+  isLegacyRecord(value: { isLegacy?: boolean; dataOrigin?: string } | null | undefined): boolean {
+    return !!value?.isLegacy || value?.dataOrigin === 'LEGACY';
+  }
+
+  legacyNotice(value?: { legacyNotice?: string | null } | null): string {
+    return value?.legacyNotice || 'Información histórica heredada; validar soporte en el sistema anterior.';
+  }
+
   transactionSourceLabel(transaction: AliquotPaymentTransaction): string {
     const labels: Record<AliquotPaymentTransaction['sourceType'], string> = {
       MANUAL: 'Manual',
@@ -452,11 +509,13 @@ export class CondoResidentHistoryComponent implements OnInit {
   }
 
   aliquotReportStatusLabel(row: AliquotReportRow): string {
-    return row.status === 'PAID' ? 'Pagado' : 'Mora';
+    if (row.status === 'OVERDUE') return 'Mora';
+    return this.statusLabel(row.status);
   }
 
   aliquotReportStatusSeverity(row: AliquotReportRow): TagSeverity {
-    return row.status === 'PAID' ? 'success' : 'danger';
+    if (row.status === 'OVERDUE') return 'danger';
+    return this.statusSeverity(row.status);
   }
 
   moraPeriodLabel(period: PaymentTransactionMoraApplication): string {

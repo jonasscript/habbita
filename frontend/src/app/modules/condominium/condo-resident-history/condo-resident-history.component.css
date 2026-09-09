@@ -226,6 +226,22 @@
   font-weight: 800;
 }
 
+.manual-mora-row {
+  margin-top: .75rem;
+  justify-content: space-between;
+  border-color: #fecaca;
+  background: #fff7ed;
+}
+
+.manual-mora-row div {
+  flex: 1 1 260px;
+}
+
+.manual-mora-row span {
+  display: block;
+  margin-top: .2rem;
+}
+
 .muted-dash {
   color: #94a3b8;
 }

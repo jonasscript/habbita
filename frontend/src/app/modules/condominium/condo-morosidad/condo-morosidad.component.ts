@@ -200,7 +200,7 @@ export class CondoMorosidadComponent implements OnInit {
   exportExcel() {
     const rows = this.filteredOwners;
     if (!rows.length) return;
-    const header = [this.unitLabelShort, 'Propietario', 'Email', 'Participación', 'Mora acumulada', 'Mora en períodos', 'Sin período', 'Períodos con deuda', 'Abonos a mora'];
+    const header = [this.unitLabelShort, 'Propietario', 'Email', 'Participación', 'Mora acumulada', 'Deuda en períodos', 'Sin período', 'Períodos con deuda', 'Abonos a mora'];
     const summaryRows = rows.map(owner => [
       owner.apartmentNumber,
       owner.fullName,
@@ -209,10 +209,10 @@ export class CondoMorosidadComponent implements OnInit {
       Number(owner.moraAmount || 0).toFixed(2),
       Number(owner.debtPeriodsTotal || 0).toFixed(2),
       Number(owner.unassignedMoraAmount || 0).toFixed(2),
-      String(owner.overduePeriods || 0),
+      String(owner.debtPeriodsCount || owner.overduePeriods || 0),
       String(owner.moraPayments?.length || 0),
     ]);
-    const debtHeader = [this.unitLabelShort, 'Propietario', 'Período', 'Alícuota', 'Extras', 'Pagado', 'Pendiente que generó mora', 'Fecha de cierre'];
+    const debtHeader = [this.unitLabelShort, 'Propietario', 'Período', 'Alícuota', 'Extras', 'Pagado', 'Estado', 'Saldo pendiente', 'Fecha de cierre'];
     const debtRows = this.filteredDebtPeriodRows(rows).map(({ owner, debt }) => [
       owner.apartmentNumber,
       owner.fullName,
@@ -220,6 +220,7 @@ export class CondoMorosidadComponent implements OnInit {
       Number(debt.aliquotAmount || 0).toFixed(2),
       Number(debt.extrasTotal || 0).toFixed(2),
       Number(debt.amountPaid || 0).toFixed(2),
+      debt.status === 'PARTIAL' ? 'Pago parcial' : 'Vencido',
       Number(debt.pendingAmount || 0).toFixed(2),
       this.formatDate(debt.closedAt),
     ]);
@@ -249,14 +250,14 @@ export class CondoMorosidadComponent implements OnInit {
           `$${Number(owner.moraAmount || 0).toFixed(2)}`,
           `$${Number(owner.debtPeriodsTotal || 0).toFixed(2)}`,
           `$${Number(owner.unassignedMoraAmount || 0).toFixed(2)}`,
-          String(owner.overduePeriods || 0),
+          String(owner.debtPeriodsCount || owner.overduePeriods || 0),
           String(owner.moraPayments?.length || 0),
         ]),
       },
       {
-        title: 'Períodos que generaron mora',
-        headers: [this.unitLabelShort, 'Propietario', 'Período', 'Alícuota', 'Extras', 'Pagado', 'Pendiente', 'Cierre'],
-        widths: [48, 132, 78, 62, 55, 55, 78, 70],
+        title: 'Períodos con deuda',
+        headers: [this.unitLabelShort, 'Propietario', 'Período', 'Alícuota', 'Extras', 'Pagado', 'Estado', 'Pendiente', 'Cierre'],
+        widths: [48, 132, 78, 62, 55, 55, 72, 78, 70],
         rows: debtRows.length
           ? debtRows.map(({ owner, debt }) => [
             String(owner.apartmentNumber || ''),
@@ -265,6 +266,7 @@ export class CondoMorosidadComponent implements OnInit {
             `$${Number(debt.aliquotAmount || 0).toFixed(2)}`,
             `$${Number(debt.extrasTotal || 0).toFixed(2)}`,
             `$${Number(debt.amountPaid || 0).toFixed(2)}`,
+            debt.status === 'PARTIAL' ? 'Pago parcial' : 'Vencido',
             `$${Number(debt.pendingAmount || 0).toFixed(2)}`,
             this.formatDate(debt.closedAt),
           ])

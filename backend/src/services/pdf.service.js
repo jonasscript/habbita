@@ -1190,6 +1190,7 @@ const generateDebtCertificatePdf = ({
   debtPeriods = [],
   totalPending = 0,
   moraAmount = 0,
+  unassignedMoraAmount = null,
   periodPending = 0,
 }) =>
   new Promise((resolve, reject) => {
@@ -1214,7 +1215,11 @@ const generateDebtCertificatePdf = ({
       ]);
       doc.moveDown(1.1);
 
-      const residualMora = Math.max(0, Number(moraAmount || 0) - Number(periodPending || 0));
+      const manualMora = Math.max(0, Number(
+        unassignedMoraAmount === null || unassignedMoraAmount === undefined
+          ? Number(moraAmount || 0) - Number(periodPending || 0)
+          : unassignedMoraAmount
+      ));
       const rows = (debtPeriods || []).map(period => ([
         'Gastos Comunes (Alicuota Ordinaria)',
         period.month ? MONTHS_ES[period.month] : '-',
@@ -1223,8 +1228,8 @@ const generateDebtCertificatePdf = ({
         '-',
         Number(period.pendingAmount || 0).toFixed(2),
       ]));
-      if (residualMora > 0.01) {
-        rows.push(['Mora sin período asociado', '-', '-', residualMora.toFixed(2), '-', residualMora.toFixed(2)]);
+      if (manualMora > 0.01) {
+        rows.push(['Mora sin período asociado', '-', '-', manualMora.toFixed(2), '-', manualMora.toFixed(2)]);
       }
       if (!rows.length) {
         rows.push(['Sin valores pendientes registrados', '-', '-', '0.00', '-', '0.00']);

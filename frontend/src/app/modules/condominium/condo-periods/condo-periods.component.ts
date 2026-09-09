@@ -19,7 +19,7 @@ import { DividerModule } from 'primeng/divider';
 import { MessageService, ConfirmationService } from 'primeng/api';
 import { ConfirmDialogModule } from 'primeng/confirmdialog';
 import { AuthService } from '../../../core/services/auth.service';
-import { CondominiumService } from '../../../shared/models/condominium.service';
+import { AprovicPendingImportResult, CondominiumService } from '../../../shared/models/condominium.service';
 import { AliquotPayment, CondoBillingMode, CondoConfig, CondoExpensePeriod, CondoFixedFeeSource, CondoOwner, CondoPeriodType, ExpenseCategory, ExpenseType, OcrOwnerMatch, OcrScanResult, ProvisionCatalogItem } from '../../../shared/models/models';
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
 import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
@@ -111,9 +111,13 @@ export class CondoPeriodsComponent implements OnInit {
   loading   = false;
   saving    = false;
   deleting  = false;
+  importingAprovicPeriods = false;
+  importingAprovic = false;
   reopeningPeriodId = '';
   showDialog = false;
   editingPeriod: CondoExpensePeriod | null = null;
+  showAprovicImportResult = false;
+  aprovicImportResult: AprovicPendingImportResult | null = null;
 
   // ── Carga masiva de comprobantes ─────────────────────────
   showBulkUpload = false;
@@ -324,6 +328,103 @@ export class CondoPeriodsComponent implements OnInit {
         this.loadingItems = false;
       },
       error: () => { this.lineItems = []; this.loadingItems = false; },
+    });
+  }
+
+  onAprovicPeriodsFile(event: Event) {
+    if (!this.can(this.periodPermissions.create)) return;
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0] || null;
+    if (!file) return;
+
+    this.confirm.confirm({
+      header: 'Cargar períodos APROVIC',
+      icon: 'pi pi-file-excel',
+      message: `Se cargarán los períodos desde ${file.name}. Luego podrás cargar mora y pagos en la segunda fase.`,
+      acceptLabel: 'Cargar períodos',
+      rejectLabel: 'Cancelar',
+      acceptButtonStyleClass: 'p-button-success',
+      accept: () => this.importAprovicPeriods(file, input),
+      reject: () => input.value = '',
+    });
+  }
+
+  private importAprovicPeriods(file: File, input: HTMLInputElement) {
+    this.importingAprovicPeriods = true;
+    this.svc.importAprovicPeriods(file).subscribe({
+      next: result => {
+        this.importingAprovicPeriods = false;
+        input.value = '';
+        this.msg.add({
+          severity: 'success',
+          summary: 'Períodos APROVIC cargados',
+          detail: `${result.periodsApproved ?? result.periodsUpserted ?? result.periods} períodos listos y ${result.paymentsGenerated ?? 0} alícuotas pendientes generadas.`,
+        });
+        this.load();
+      },
+      error: err => {
+        this.importingAprovicPeriods = false;
+        input.value = '';
+        this.msg.add({
+          severity: 'error',
+          summary: 'No se pudieron cargar períodos',
+          detail: err.error?.message || 'Revisa el archivo e intenta nuevamente.',
+        });
+      },
+    });
+  }
+
+  onAprovicPendingFile(event: Event) {
+    if (!this.can(this.periodPermissions.create)) return;
+    const input = event.target as HTMLInputElement;
+    const pendingFile = input.files?.[0] || null;
+    if (!pendingFile) return;
+    if (!/pendient|mora|deuda/i.test(pendingFile.name)) {
+      this.msg.add({
+        severity: 'warn',
+        summary: 'Archivo pendiente requerido',
+        detail: 'Selecciona el Excel de alícuotas pendientes para cargar mora y pagos.',
+      });
+      input.value = '';
+      return;
+    }
+
+    this.confirm.confirm({
+      header: 'Cargar mora y pagos APROVIC',
+      icon: 'pi pi-file-excel',
+      message: `Se usará ${pendingFile.name} para distribuir mora contra los períodos APROVIC ya cargados y cerrar los períodos.`,
+      acceptLabel: 'Cargar mora',
+      rejectLabel: 'Cancelar',
+      acceptButtonStyleClass: 'p-button-success',
+      accept: () => this.importAprovicPending(pendingFile, input),
+      reject: () => input.value = '',
+    });
+  }
+
+  private importAprovicPending(pendingFile: File, input: HTMLInputElement) {
+    this.importingAprovic = true;
+    this.svc.importAprovicPendingPeriods(pendingFile).subscribe({
+      next: result => {
+        this.aprovicImportResult = result;
+        this.showAprovicImportResult = true;
+        this.importingAprovic = false;
+        input.value = '';
+        this.msg.add({
+          severity: 'success',
+          summary: 'Mora y pagos cargados',
+          detail: `${result.paymentsUpserted ?? result.paymentsToUpsert} pagos procesados, ${result.periodsClosed ?? result.periods} períodos cerrados.`,
+        });
+        this.load();
+      },
+      error: err => {
+        this.importingAprovic = false;
+        input.value = '';
+        this.msg.add({
+          severity: 'error',
+          summary: 'No se pudo importar',
+          detail: err.error?.message || 'Revisa el archivo e intenta nuevamente.',
+        });
+      },
     });
   }
 
@@ -667,6 +768,14 @@ export class CondoPeriodsComponent implements OnInit {
 
   periodConcept(period: CondoExpensePeriod): string {
     return period.period_concept || period.periodConcept || '';
+  }
+
+  isLegacy(period: CondoExpensePeriod): boolean {
+    return !!period.isLegacy || period.dataOrigin === 'LEGACY' || period.data_origin === 'LEGACY';
+  }
+
+  legacyNotice(period: CondoExpensePeriod): string {
+    return period.legacyNotice || 'Información histórica heredada; validar soporte en el sistema anterior.';
   }
 
   severity(s: string): TagSeverity {

@@ -12,6 +12,10 @@
               @if (isExtraordinaryPeriod) {
                 <p-tag [value]="period.period_concept || period.periodConcept || 'Extraordinaria'" severity="warning" />
               }
+              @if (isLegacyRecord(period)) {
+                <p-tag value="Histórico heredado" severity="secondary"
+                  [pTooltip]="legacyNotice(period)" tooltipPosition="top" [appendTo]="'body'" />
+              }
             </div>
           </div>
           <div class="header-actions">
@@ -27,6 +31,13 @@
             <p-menu #headerActionsMenu [model]="headerActionItems" [popup]="true" [appendTo]="'body'" styleClass="period-actions-menu" />
           </div>
         </div>
+
+        @if (isLegacyRecord(period)) {
+          <div class="flex align-items-center gap-2 mb-3 p-3 border-1 border-round text-color-secondary surface-50">
+            <i class="pi pi-history"></i>
+            <span>{{ legacyNotice(period) }}</span>
+          </div>
+        }
 
         <!-- Resumen del período -->
         <div class="summary-grid">
@@ -152,10 +163,10 @@
               </td>
               <td>{{ payment.paymentDate ? (payment.paymentDate | date:'dd/MM/yy') : '—' }}</td>
               <td>
-                @if ((payment.paymentRecords?.length || 0) > 0) {
-                  <button pButton [label]="'Ver pagos (' + (payment.paymentRecords?.length || 0) + ')'" icon="pi pi-list" [text]="true" size="small"
+                @if (paymentRecordCount(payment) > 0) {
+                  <button pButton [label]="'Ver pagos (' + paymentRecordCount(payment) + ')'" icon="pi pi-list" [text]="true" size="small"
                     class="proof-link" (click)="openPaymentRecords(payment)"></button>
-                } @else if (payment.wasOverdue && (payment.moraPaymentProofs?.length || 0) > 0) {
+                } @else if (payment.wasOverdue && moraProofCount(payment) > 0) {
                   <button pButton label="Ver pagos de mora" icon="pi pi-list" [text]="true" size="small"
                     class="proof-link" (click)="openMoraProofs(payment)"></button>
                 } @else if (payment.proofUrl) {
@@ -179,10 +190,14 @@
                 <div class="flex flex-column gap-1 align-items-start">
                   <p-tag [value]="paymentStatusLabel(payment.status)"
                     [severity]="paymentStatusSeverity(payment.status)" />
-                  @if (isOverduePaymentSettled(payment)) {
-                    <p-tag value="Mora saldada" severity="warning" pTooltip="Esta cuota estuvo en mora y fue pagada posteriormente." tooltipPosition="left" [appendTo]="'body'" />
-                  }
-                </div>
+	                  @if (isOverduePaymentSettled(payment)) {
+	                    <p-tag value="Mora saldada" severity="warning" pTooltip="Esta cuota estuvo en mora y fue pagada posteriormente." tooltipPosition="left" [appendTo]="'body'" />
+	                  }
+	                  @if (isLegacyRecord(payment)) {
+	                    <p-tag value="Histórico" severity="secondary"
+	                      [pTooltip]="legacyNotice(payment)" tooltipPosition="left" [appendTo]="'body'" />
+	                  }
+	                </div>
               </td>
               @if (canShowPaymentActions) {
                 <td class="payment-actions">
@@ -688,7 +703,9 @@
             <strong>{{ selectedPaymentRecordsPayment.amountPaid | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
           </div>
         </div>
-        <p-table [value]="selectedPaymentRecordsPayment.paymentRecords || []" stripedRows styleClass="p-datatable-sm">
+        <p-table [value]="selectedPaymentRecordsPayment.paymentRecords || []"
+          [loading]="loadingPaymentDetailsId === selectedPaymentRecordsPayment.id"
+          stripedRows styleClass="p-datatable-sm">
           <ng-template pTemplate="header">
             <tr>
               <th>Fecha</th>
@@ -705,7 +722,15 @@
           <ng-template pTemplate="body" let-record>
             <tr>
               <td>{{ formatSpanishDate(record.paymentDate) }}</td>
-              <td>{{ paymentRecordLabel(record) }}</td>
+	              <td>
+	                <div class="flex flex-column gap-1 align-items-start">
+	                  <span>{{ paymentRecordLabel(record) }}</span>
+	                  @if (isLegacyRecord(record)) {
+	                    <p-tag value="Histórico" severity="secondary"
+	                      [pTooltip]="legacyNotice(record)" tooltipPosition="top" [appendTo]="'body'" />
+	                  }
+	                </div>
+	              </td>
               <td>{{ record.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
               <td>
                 <div class="mora-applied-cell">
@@ -755,7 +780,9 @@
           {{ unitLabelShort }} <strong>{{ selectedMoraProofPayment.owner?.apartmentNumber }}</strong> —
           {{ selectedMoraProofPayment.owner?.fullName }}
         </p>
-        <p-table [value]="selectedMoraProofPayment.moraPaymentProofs || []" stripedRows styleClass="p-datatable-sm">
+        <p-table [value]="selectedMoraProofPayment.moraPaymentProofs || []"
+          [loading]="loadingPaymentDetailsId === selectedMoraProofPayment.id"
+          stripedRows styleClass="p-datatable-sm">
           <ng-template pTemplate="header">
             <tr>
               <th>Fecha</th>
@@ -771,7 +798,15 @@
           <ng-template pTemplate="body" let-proof>
             <tr>
               <td>{{ formatSpanishDate(proof.paymentDate) }}</td>
-              <td><strong>{{ moraProofPeriodLabel(proof) }}</strong></td>
+	              <td>
+	                <div class="flex flex-column gap-1 align-items-start">
+	                  <strong>{{ moraProofPeriodLabel(proof) }}</strong>
+	                  @if (isLegacyRecord(proof)) {
+	                    <p-tag value="Histórico" severity="secondary"
+	                      [pTooltip]="legacyNotice(proof)" tooltipPosition="top" [appendTo]="'body'" />
+	                  }
+	                </div>
+	              </td>
               <td>{{ proof.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
               <td>{{ proof.notes || '—' }}</td>
               <td>

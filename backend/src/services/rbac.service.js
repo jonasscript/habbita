@@ -17,6 +17,20 @@ const LEGACY_ROLE_MAP = {
   PROPIETARIO: SYSTEM_ROLE_CODES.PROPIETARIO,
 };
 
+const USER_ROLE_CACHE_TTL_MS = 5_000;
+const PERMISSION_CHECK_CACHE_TTL_MS = 5_000;
+const userRoleCache = new Map();
+const permissionCheckCache = new Map();
+
+function invalidateRbacCache(userId = null) {
+  if (!userId) {
+    userRoleCache.clear();
+    permissionCheckCache.clear();
+    return;
+  }
+  userRoleCache.delete(String(userId));
+}
+
 const isSystemAdminCode = (code) => code === SYSTEM_ROLE_CODES.ADMIN;
 
 function roleToApi(row) {
@@ -61,6 +75,10 @@ async function getRoleByCode(code) {
 }
 
 async function getUserWithRole(userId) {
+  const cacheKey = String(userId || '');
+  const cached = userRoleCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
   const { rows } = await query(
     `SELECT u.id, u.email, u.is_active,
             r.id AS role_id, r.code AS role_code, r.name AS role_name,
@@ -70,7 +88,14 @@ async function getUserWithRole(userId) {
      WHERE u.id = $1`,
     [userId]
   );
-  return rows[0] || null;
+  const user = rows[0] || null;
+  if (cacheKey) {
+    userRoleCache.set(cacheKey, {
+      value: user,
+      expiresAt: Date.now() + USER_ROLE_CACHE_TTL_MS,
+    });
+  }
+  return user;
 }
 
 async function getPermissionsForRole(roleId, roleCode) {
@@ -101,6 +126,10 @@ async function hasPermission(user, permissionKey) {
   const roleId = user.role_id || user.role?.id;
   if (!roleId) return false;
 
+  const cacheKey = `${roleId}:${permissionKey}`;
+  const cached = permissionCheckCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
   const { rows } = await query(
     `SELECT 1
      FROM role_permissions rp
@@ -109,7 +138,12 @@ async function hasPermission(user, permissionKey) {
      LIMIT 1`,
     [roleId, permissionKey]
   );
-  return !!rows[0];
+  const allowed = !!rows[0];
+  permissionCheckCache.set(cacheKey, {
+    value: allowed,
+    expiresAt: Date.now() + PERMISSION_CHECK_CACHE_TTL_MS,
+  });
+  return allowed;
 }
 
 async function getMenuForRole(roleId, roleCode) {
@@ -165,6 +199,7 @@ module.exports = {
   getUserWithRole,
   getUserSecurityProfile,
   getPermissionsForRole,
+  invalidateRbacCache,
   getMenuForRole,
   hasPermission,
   isSystemAdminCode,

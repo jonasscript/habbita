@@ -39,12 +39,17 @@
             <td>{{ participationLabel(owner.participationPct) }}</td>
             <td>
               <span class="mora-badge">${{ owner.moraAmount | number:'1.2-2' }}</span>
+              @if ((owner.debtPeriodsTotal || 0) > (owner.moraAmount || 0) + 0.01) {
+                <small class="block text-color-secondary">
+                  Total pendiente: {{ owner.debtPeriodsTotal | currency:'USD':'symbol-narrow':'1.2-2' }}
+                </small>
+              }
               <button *appCan="'condo_morosidad.manage_mora'" pButton icon="pi pi-dollar" label="Pagar mora" [text]="true" size="small"
                 class="pay-mora-btn" (click)="openMoraPayment(owner)"></button>
             </td>
             <td>
-              @if ((owner.overduePeriods || 0) > 0 || (owner.moraPayments?.length || 0) > 0) {
-                <button pButton [label]="(owner.overduePeriods || 0) + ' período(s) / ' + (owner.moraPayments?.length || 0) + ' abono(s)'" icon="pi pi-list"
+              @if ((owner.debtPeriodsCount || owner.overduePeriods || 0) > 0 || (owner.moraPayments?.length || 0) > 0) {
+                <button pButton [label]="(owner.debtPeriodsCount || owner.overduePeriods || 0) + ' período(s) / ' + (owner.moraPayments?.length || 0) + ' abono(s)'" icon="pi pi-list"
                   [text]="true" size="small" class="debt-periods-btn" (click)="openDebtPeriods(owner)"></button>
               } @else {
                 <span class="text-color-secondary">0 período(s)</span>
@@ -132,13 +137,18 @@
         </div>
       </p-sidebar>
 
-      <p-dialog [(visible)]="showDebtPeriods" header="Períodos que generaron mora" [modal]="true"
+      <p-dialog [(visible)]="showDebtPeriods" header="Períodos con deuda" [modal]="true"
         [style]="{ width: '780px', maxWidth: '96vw' }" [draggable]="false">
         @if (selectedOwner) {
           <div class="debt-dialog-owner">
             <strong>{{ unitDisplay(selectedOwner.apartmentNumber) }}</strong>
             <span>{{ selectedOwner.fullName }}</span>
             <span class="mora-badge">Mora acumulada: ${{ selectedOwner.moraAmount | number:'1.2-2' }}</span>
+            @if ((selectedOwner.debtPeriodsTotal || 0) > (selectedOwner.moraAmount || 0) + 0.01) {
+              <span class="text-color-secondary">
+                Total pendiente: {{ selectedOwner.debtPeriodsTotal | currency:'USD':'symbol-narrow':'1.2-2' }}
+              </span>
+            }
           </div>
 
           @if ((selectedOwner.debtPeriods?.length || 0) > 0) {
@@ -149,7 +159,8 @@
                   <th>Alícuota</th>
                   <th>Extras</th>
                   <th>Pagado</th>
-                  <th>Pendiente que generó mora</th>
+                  <th>Estado</th>
+                  <th>Saldo pendiente</th>
                   <th>Cierre</th>
                 </tr>
               </ng-template>
@@ -159,6 +170,7 @@
                   <td>{{ debt.aliquotAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
                   <td>{{ debt.extrasTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
                   <td>{{ debt.amountPaid | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+                  <td>{{ debt.status === 'PARTIAL' ? 'Pago parcial' : 'Vencido' }}</td>
                   <td><span class="mora-badge">{{ debt.pendingAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</span></td>
                   <td>{{ debt.closedAt ? (debt.closedAt | date:'dd/MM/yy') : '—' }}</td>
                 </tr>

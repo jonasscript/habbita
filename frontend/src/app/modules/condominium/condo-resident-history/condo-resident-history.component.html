@@ -23,7 +23,7 @@
         label="Cert. deuda"
         severity="danger"
         [loading]="downloadingCertificate"
-        [disabled]="!statement"
+        [disabled]="!statement || !hasDebtCertificateBalance"
         pTooltip="Descargar certificado de deuda"
         tooltipPosition="left"
         [appendTo]="'body'"
@@ -102,7 +102,7 @@
                 <h3>Reporte alícuotas</h3>
                 <span>{{ aliquotReportRows.length }} período(s) emitido(s)</span>
               </div>
-              <p-tag [value]="statement.isDebtFree ? 'Al día' : 'Con mora'" [severity]="statement.isDebtFree ? 'success' : 'danger'"></p-tag>
+              <p-tag [value]="aliquotReportSummaryLabel" [severity]="aliquotReportSummarySeverity"></p-tag>
             </div>
             <div class="table-scroll">
             <p-table [value]="aliquotReportRows" [loading]="loadingStatement"
@@ -118,7 +118,15 @@
               </ng-template>
               <ng-template pTemplate="body" let-row>
                 <tr>
-                  <td>{{ historyPeriodLabel(row) }}</td>
+	                  <td>
+	                    <div class="source-cell">
+	                      <span>{{ historyPeriodLabel(row) }}</span>
+	                      @if (isLegacyRecord(row)) {
+	                        <p-tag value="Histórico" severity="secondary"
+	                          [pTooltip]="legacyNotice(row)" tooltipPosition="top" [appendTo]="'body'" />
+	                      }
+	                    </div>
+	                  </td>
                   <td><p-tag [value]="aliquotReportStatusLabel(row)" [severity]="aliquotReportStatusSeverity(row)"></p-tag></td>
                   <td class="text-right">{{ row.chargedAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
                   <td class="text-right">{{ row.paidAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
@@ -166,11 +174,15 @@
                 <tr>
                   <td>{{ transaction.paymentDate | date:'dd/MM/yy' }}</td>
                   <td>
-                    <div class="source-cell">
-                      <span>{{ transactionSourceLabel(transaction) }}</span>
-                      @if (transaction.sourceReference) {
-                        <small>{{ transaction.sourceReference }}</small>
-                      }
+	                    <div class="source-cell">
+	                      <span>{{ transactionSourceLabel(transaction) }}</span>
+	                      @if (isLegacyRecord(transaction)) {
+	                        <p-tag value="Histórico" severity="secondary"
+	                          [pTooltip]="legacyNotice(transaction)" tooltipPosition="top" [appendTo]="'body'" />
+	                      }
+	                      @if (transaction.sourceReference) {
+	                        <small>{{ transaction.sourceReference }}</small>
+	                      }
                     </div>
                   </td>
                   <td>
@@ -221,12 +233,12 @@
             <div class="section-title">
               <div>
                 <h3>Cartera vencida</h3>
-                <span>{{ statement.debtPeriods.length }} período(s) pendiente(s)</span>
+                <span>{{ overdueDebtPeriods.length }} período(s) vencido(s) · Total {{ debtTabTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
               </div>
-              <p-tag [value]="statement.isDebtFree ? 'Al día' : 'Pendiente'" [severity]="statement.isDebtFree ? 'success' : 'danger'"></p-tag>
+              <p-tag [value]="hasDebtCertificateBalance ? 'Pendiente' : 'Al día'" [severity]="hasDebtCertificateBalance ? 'danger' : 'success'"></p-tag>
             </div>
             <div class="table-scroll">
-            <p-table [value]="statement.debtPeriods" [loading]="loadingStatement"
+            <p-table [value]="overdueDebtPeriods" [loading]="loadingStatement"
               stripedRows responsiveLayout="scroll" styleClass="p-datatable-sm full-height-table">
               <ng-template pTemplate="header">
                 <tr>
@@ -239,7 +251,15 @@
               </ng-template>
               <ng-template pTemplate="body" let-period>
                 <tr>
-                  <td>{{ period.month && period.year ? months[period.month] + ' ' + period.year : '—' }}</td>
+	                  <td>
+	                    <div class="source-cell">
+	                      <span>{{ period.month && period.year ? months[period.month] + ' ' + period.year : '—' }}</span>
+	                      @if (isLegacyRecord(period)) {
+	                        <p-tag value="Histórico" severity="secondary"
+	                          [pTooltip]="legacyNotice(period)" tooltipPosition="top" [appendTo]="'body'" />
+	                      }
+	                    </div>
+	                  </td>
                   <td class="text-right">{{ period.totalDue | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
                   <td class="text-right">{{ period.amountPaid | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
                   <td class="text-right danger-text">{{ period.pendingAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
@@ -254,9 +274,22 @@
                 </tr>
               </ng-template>
               <ng-template pTemplate="emptymessage">
-                <tr><td colspan="5" class="text-center text-color-secondary p-3">Sin cartera vencida.</td></tr>
+                <tr><td colspan="5" class="text-center text-color-secondary p-3">Sin períodos vencidos.</td></tr>
               </ng-template>
             </p-table>
+            @if (hasManualMora) {
+              <div class="payment-note manual-mora-row">
+                <div>
+                  <strong>Mora sin período asociado</strong>
+                  <span>Mora registrada por administración; Nubbik no valida los períodos que la originaron.</span>
+                </div>
+                <strong class="danger-text">{{ manualMoraAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+                @if (canRegisterResidentMoraPayment) {
+                  <button pButton icon="pi pi-dollar" label="Pagar" [text]="true" size="small"
+                    (click)="openResidentPaymentDialog('MORA')"></button>
+                }
+              </div>
+            }
             </div>
           </div>
         </p-tabPanel>
@@ -276,6 +309,7 @@
                   label="Certificado deuda"
                   severity="danger"
                   [loading]="downloadingCertificate"
+                  [disabled]="!hasDebtCertificateBalance"
                   pTooltip="Descargar certificado de deuda"
                   [appendTo]="'body'"
                   [fitContent]="true"
@@ -325,9 +359,13 @@
                         <i [class]="historyIcon(row)"></i>
                       </span>
                       <div>
-                        <strong>{{ historyLabel(row) }}</strong>
-                        <small>{{ statusHint(row) }}</small>
-                      </div>
+	                        <strong>{{ historyLabel(row) }}</strong>
+	                        <small>{{ statusHint(row) }}</small>
+	                        @if (isLegacyRecord(row)) {
+	                          <p-tag value="Histórico" severity="secondary"
+	                            [pTooltip]="legacyNotice(row)" tooltipPosition="top" [appendTo]="'body'" />
+	                        }
+	                      </div>
                     </div>
                   </td>
                   <td>{{ historyPeriodLabel(row) }}</td>

@@ -123,6 +123,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   saving = false; uploadingProof = false; deletingProof = false;
   deletingPaymentRecordId = '';
   deletingMoraPaymentRecordId = '';
+  loadingPaymentDetailsId = '';
   sendingPaymentId: string | null = null;
   emailJob: AliquotEmailJobStatus | null = null;
   showEmailJobSummary = false;
@@ -211,6 +212,14 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
 
   periodPending(payment: AliquotPayment): number {
     return Math.max(0, payment.totalDue - payment.amountPaid);
+  }
+
+  isLegacyRecord(value: { isLegacy?: boolean; dataOrigin?: string; data_origin?: string } | null | undefined): boolean {
+    return !!value?.isLegacy || value?.dataOrigin === 'LEGACY' || value?.data_origin === 'LEGACY';
+  }
+
+  legacyNotice(value?: { legacyNotice?: string | null } | null): string {
+    return value?.legacyNotice || 'Información histórica heredada; validar soporte en el sistema anterior.';
   }
 
   isOverduePaymentSettled(payment: AliquotPayment): boolean {
@@ -1547,11 +1556,57 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   openMoraProofs(payment: AliquotPayment) {
     this.selectedMoraProofPayment = payment;
     this.showMoraProofsDialog = true;
+    this.ensurePaymentDetails(payment);
   }
 
   openPaymentRecords(payment: AliquotPayment) {
     this.selectedPaymentRecordsPayment = payment;
     this.showPaymentRecordsDialog = true;
+    this.ensurePaymentDetails(payment);
+  }
+
+  paymentRecordCount(payment: AliquotPayment): number {
+    return Number(payment.paymentRecordsCount ?? payment.paymentRecords?.length ?? 0);
+  }
+
+  moraProofCount(payment: AliquotPayment): number {
+    return Number(payment.moraPaymentProofsCount ?? payment.moraPaymentProofs?.length ?? 0);
+  }
+
+  private ensurePaymentDetails(payment: AliquotPayment) {
+    const paymentRecordsLoaded = (payment.paymentRecords?.length || 0) >= this.paymentRecordCount(payment);
+    const moraProofsLoaded = (payment.moraPaymentProofs?.length || 0) >= this.moraProofCount(payment);
+    if (paymentRecordsLoaded && moraProofsLoaded) return;
+
+    this.loadingPaymentDetailsId = payment.id;
+    this.svc.getPayment(payment.id).subscribe({
+      next: detail => {
+        this.mergePaymentDetail(detail);
+        this.loadingPaymentDetailsId = '';
+      },
+      error: err => {
+        this.loadingPaymentDetailsId = '';
+        this.msg.add({ severity: 'error', summary: 'No se cargó el detalle', detail: err.error?.message || 'Intenta nuevamente.' });
+      },
+    });
+  }
+
+  private mergePaymentDetail(detail: AliquotPayment) {
+    if (this.period?.payments?.length) {
+      const index = this.period.payments.findIndex(payment => payment.id === detail.id);
+      if (index >= 0) {
+        this.period.payments[index] = { ...this.period.payments[index], ...detail };
+      }
+    }
+    if (this.selectedPaymentRecordsPayment?.id === detail.id) {
+      this.selectedPaymentRecordsPayment = { ...this.selectedPaymentRecordsPayment, ...detail };
+    }
+    if (this.selectedMoraProofPayment?.id === detail.id) {
+      this.selectedMoraProofPayment = { ...this.selectedMoraProofPayment, ...detail };
+    }
+    if (this.selectedPayment?.id === detail.id) {
+      this.selectedPayment = { ...this.selectedPayment, ...detail };
+    }
   }
 
   openPaymentRecordProof(record: AliquotPaymentRecord) {

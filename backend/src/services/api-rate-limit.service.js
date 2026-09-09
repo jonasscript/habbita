@@ -15,6 +15,8 @@ const DEFAULT_SETTINGS = {
 let settingsCache = null;
 let settingsCacheAt = 0;
 let lastCleanupAt = 0;
+const BLOCK_CACHE_TTL_MS = 5_000;
+const activeBlockCache = new Map();
 
 function isMissingTableError(err) {
   return err?.code === '42P01' || err?.code === '42703';
@@ -64,6 +66,47 @@ function settingsWithConfigDefaults(config) {
     blockMinutes: rateLimit.blockMinutes ?? DEFAULT_SETTINGS.blockMinutes,
     retentionDays: rateLimit.retentionDays ?? DEFAULT_SETTINGS.retentionDays,
   };
+}
+
+function blockCacheKey(ipAddress, rule) {
+  return JSON.stringify([String(ipAddress), String(rule)]);
+}
+
+function invalidateApiRateLimitBlockCache(ipAddress = null, rule = null) {
+  if (!ipAddress && !rule) {
+    activeBlockCache.clear();
+    return;
+  }
+
+  for (const key of activeBlockCache.keys()) {
+    let cachedIp;
+    let cachedRule;
+    try {
+      [cachedIp, cachedRule] = JSON.parse(key);
+    } catch (_) {
+      activeBlockCache.delete(key);
+      continue;
+    }
+    if ((!ipAddress || cachedIp === String(ipAddress)) && (!rule || cachedRule === String(rule))) {
+      activeBlockCache.delete(key);
+    }
+  }
+}
+
+function getCachedActiveBlock(ipAddress, rule) {
+  const cached = activeBlockCache.get(blockCacheKey(ipAddress, rule));
+  if (!cached || cached.expiresAt <= Date.now()) return undefined;
+  return cached.value;
+}
+
+function setCachedActiveBlock(ipAddress, rule, value) {
+  const ttl = value?.retryAfterSeconds
+    ? Math.min(BLOCK_CACHE_TTL_MS, Number(value.retryAfterSeconds) * 1000)
+    : BLOCK_CACHE_TTL_MS;
+  activeBlockCache.set(blockCacheKey(ipAddress, rule), {
+    value,
+    expiresAt: Date.now() + Math.max(1000, ttl),
+  });
 }
 
 async function cleanupOldApiRateLimitData(settings) {
@@ -164,6 +207,9 @@ async function resetApiRateLimitSettings(updatedBy) {
 }
 
 async function findActiveApiRateLimitBlock(ipAddress, rule) {
+  const cached = getCachedActiveBlock(ipAddress, rule);
+  if (cached !== undefined) return cached;
+
   try {
     const { rows } = await query(
       `SELECT id, host(ip_address) AS "ipAddress", rule, blocked_until AS "blockedUntil",
@@ -178,7 +224,9 @@ async function findActiveApiRateLimitBlock(ipAddress, rule) {
        LIMIT 1`,
       [ipAddress, rule]
     );
-    return rows[0] || null;
+    const block = rows[0] || null;
+    setCachedActiveBlock(ipAddress, rule, block);
+    return block;
   } catch (err) {
     if (isMissingTableError(err)) return null;
     console.warn('[api-rate-limit] No se pudo leer bloqueo activo:', err.message);
@@ -250,7 +298,9 @@ async function createOrUpdateApiRateLimitBlock(data) {
         data.requestId || null,
       ]
     );
-    return rows[0] || null;
+    const block = rows[0] || null;
+    if (block) setCachedActiveBlock(data.ipAddress, data.rule, block);
+    return block;
   } catch (err) {
     if (isMissingTableError(err)) return null;
     console.warn('[api-rate-limit] No se pudo persistir bloqueo:', err.message);
@@ -287,6 +337,7 @@ module.exports = {
   createOrUpdateApiRateLimitBlock,
   findActiveApiRateLimitBlock,
   getApiRateLimitSettings,
+  invalidateApiRateLimitBlockCache,
   recordApiRateLimitBlockedRequest,
   resetApiRateLimitSettings,
   updateApiRateLimitSettings,

@@ -86,7 +86,8 @@ export class CondoOwnersComponent implements OnInit {
   form = this.fb.group({
     apartmentNumber: ['', Validators.required],
     fullName: ['', Validators.required],
-    email: ['', [Validators.required, Validators.email]],
+    documentNumber: [''],
+    email: ['', Validators.email],
     phone: [''],
     participationPct: [0 as number | null, [Validators.min(0), Validators.max(100)]],
     fixedFeeOverride: [null as number | null, [Validators.min(0)]],
@@ -220,6 +221,9 @@ export class CondoOwnersComponent implements OnInit {
     this.saving = true;
     const data = {
       ...this.form.value,
+      documentNumber: this.form.value.documentNumber || null,
+      email: this.form.value.email || undefined,
+      phone: this.form.value.phone || null,
       participationPct: Number(this.form.value.participationPct || 0),
       fixedFeeOverride: this.form.value.fixedFeeOverride ?? null,
       fixedFeeNotes: this.form.value.fixedFeeNotes || null,

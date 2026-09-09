@@ -2,7 +2,7 @@
     .page-header h2 { margin: .25rem 0; color: #1e3a5f; font-size: 1.4rem; }
     .back-link { font-size: .85rem; color: #6b7280; text-decoration: none; display: inline-flex; align-items: center; }
     .back-link:hover { color: #1e3a5f; }
-    .header-actions { display: flex; gap: .5rem; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+	    .header-actions { display: flex; gap: .5rem; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
     :host ::ng-deep .period-actions-menu .period-action-detail .p-menuitem-link,
     :host ::ng-deep .period-actions-menu .period-action-detail .p-menuitem-icon,
     :host ::ng-deep .period-actions-menu .period-action-detail .p-menuitem-text { color: #2563eb; }

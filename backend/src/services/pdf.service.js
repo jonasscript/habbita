@@ -16,11 +16,11 @@ const formatReceiptDate = (value) => {
   if (!value) return '—';
   if (typeof value === 'string') {
     const match = value.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (match) return `${match[3]}, ${MONTHS_SHORT_ES[Number(match[2])]}, ${match[1]}`;
+    if (match) return `${match[3]}-${MONTHS_SHORT_ES[Number(match[2])].toUpperCase()}-${match[1]}`;
   }
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  return `${String(date.getDate()).padStart(2, '0')}, ${MONTHS_SHORT_ES[date.getMonth() + 1]}, ${date.getFullYear()}`;
+  return `${String(date.getDate()).padStart(2, '0')}-${MONTHS_SHORT_ES[date.getMonth() + 1].toUpperCase()}-${date.getFullYear()}`;
 };
 const receiptPeriodLabel = (record) => {
   const monthName = record.month ? MONTHS_ES[record.month] : '';
@@ -757,9 +757,8 @@ const drawFormalTable = (doc, columns, rows, opts = {}) => {
         align: column.align || 'left',
       }) + 8),
     );
-    const pageBefore = doc.page;
-    ensureFormalSpace(doc, height + headerHeight, repeatHeader);
-    if (doc.page !== pageBefore) drawHeader();
+    const pageAdded = ensureFormalSpace(doc, height + headerHeight, repeatHeader);
+    if (pageAdded) drawHeader();
     const y = doc.y;
     let x = tableLeft;
     for (const [index, column] of columns.entries()) {
@@ -777,39 +776,59 @@ const drawFormalTable = (doc, columns, rows, opts = {}) => {
 };
 
 const paymentDocumentNumber = (record) => (
-  String(record.sourceReference || '')
-    .replace(/[^a-zA-Z0-9-]/g, '')
-    .slice(0, 120)
+  record.receiptNumber !== null && record.receiptNumber !== undefined
+    ? String(record.receiptNumber).padStart(6, '0')
+    : String(record.sourceReference || '')
+      .replace(/[^a-zA-Z0-9-]/g, '')
+      .slice(0, 120)
 );
 
 const paymentDescription = (record) => {
   const pieces = [
     record.sourceReference ? `REF.${record.sourceReference}` : '',
-    record.paymentDate ? `FECHA ${String(record.paymentDate).slice(0, 10)}` : '',
+    record.paymentDate ? `FECHA COMPROBANTE ${formatReceiptDate(record.paymentDate)}` : '',
     record.unitNumber ? `${configuredUnitLabel(record.unitLabelShort || record.unitLabel)} ${record.unitNumber}` : '',
-    receiptPeriodLabel(record).toUpperCase(),
   ].filter(Boolean);
   return pieces.join(' - ');
 };
 
 const receiptDetailRows = (record, appliedMoraPeriods = []) => {
-  const rows = [];
-  const addPeriod = (month, year, amount, label = 'Gastos Comunes (Alicuota Ordinaria)') => {
-    rows.push([
-      label,
-      month ? MONTHS_ES[month] : '-',
-      year || '-',
-      Number(amount || 0).toFixed(2),
+  const periods = [
+    ...(record.paidPeriods || []).map(item => ({
+      month: item.month,
+      year: item.year,
+      amount: item.amount,
+      label: 'Gastos Comunes (Alicuota Ordinaria)',
+    })),
+    ...(appliedMoraPeriods || []).map(item => ({
+      month: item.debtMonth,
+      year: item.debtYear,
+      amount: item.amount,
+      label: 'Gastos Comunes (Alicuota Ordinaria)',
+    })),
+  ];
+  if (!periods.length) {
+    periods.push({
+      month: record.month,
+      year: record.year,
+      amount: record.amount,
+      label: receiptPeriodLabel(record),
+    });
+  }
+  return periods
+    .sort((first, second) => {
+      const firstYear = Number(first.year) || Number.MAX_SAFE_INTEGER;
+      const secondYear = Number(second.year) || Number.MAX_SAFE_INTEGER;
+      const firstMonth = Number(first.month) || Number.MAX_SAFE_INTEGER;
+      const secondMonth = Number(second.month) || Number.MAX_SAFE_INTEGER;
+      return firstYear - secondYear || firstMonth - secondMonth;
+    })
+    .map(period => [
+      period.label,
+      period.month ? MONTHS_ES[period.month] : '-',
+      period.year || '-',
+      Number(period.amount || 0).toFixed(2),
     ]);
-  };
-  for (const item of record.paidPeriods || []) {
-    addPeriod(item.month, item.year, item.amount);
-  }
-  for (const item of appliedMoraPeriods || []) {
-    addPeriod(item.debtMonth, item.debtYear, item.amount);
-  }
-  if (!rows.length) addPeriod(record.month, record.year, record.amount, receiptPeriodLabel(record));
-  return rows;
 };
 
 /**
@@ -1271,6 +1290,88 @@ const generateDebtCertificatePdf = ({
     })().catch(reject);
   });
 
+const generateMorosidadReportPdf = ({
+  condoName,
+  moduleLabel = 'Condominio',
+  legalName = '',
+  logoUrl = '',
+  unitLabel = 'Unidad',
+  owners = [],
+  fromDate = '—',
+  toDate = '—',
+  issuedAt = new Date(),
+}) =>
+  new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ margin: 48, size: 'A4', bufferPages: true });
+    const chunks = [];
+    doc.on('data', c => chunks.push(c));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    (async () => {
+      const logoBuffer = await loadPdfLogoBuffer(logoUrl);
+      const headerOptions = { condoName, moduleLabel, legalName, logoBuffer };
+      const title = 'LISTADO DE ALÍCUOTAS PENDIENTES DE PAGO - RESUMEN';
+      const repeatReportHeader = () => drawFormalHeader(doc, title, headerOptions);
+      const totalPortfolio = owners.reduce((total, owner) => total + Number(owner.portfolioTotal || 0), 0);
+
+      drawFormalHeader(doc, title, headerOptions);
+      const dateY = doc.y;
+      doc.font('Helvetica-Bold').fontSize(10).fillColor('#000000')
+        .text('Fecha Desde:', 50, dateY, { width: 86 })
+        .text('Hasta:', 300, dateY, { width: 42 });
+      doc.font('Helvetica').fontSize(10).fillColor('#000000')
+        .text(String(fromDate || '—'), 138, dateY, { width: 130 })
+        .text(String(toDate || '—'), 344, dateY, { width: 130 });
+      doc.y = dateY + 28;
+
+      const warningY = doc.y;
+      doc.roundedRect(50, warningY, 230, 22, 3).fill('#fef3c7');
+      doc.font('Helvetica-Bold').fontSize(9).fillColor('#92400e')
+        .text('ALÍCUOTAS PENDIENTES DE FACTURAR', 58, warningY + 7, { width: 214, align: 'center' });
+      doc.y = warningY + 38;
+
+      const rows = owners.length
+        ? owners.map(owner => [
+            owner.apartmentNumber || '—',
+            owner.fullName || 'Propietario',
+            owner.phone || '—',
+            owner.debtSince || 'Sin período',
+            `USD ${Number(owner.portfolioTotal || 0).toFixed(2)}`,
+          ])
+        : [['—', 'No existen propietarios con cartera pendiente.', '—', '—', 'USD 0.00']];
+      drawFormalTable(doc, [
+        { label: configuredUnitLabel(unitLabel), width: 55 },
+        { label: 'Propietario', width: 180 },
+        { label: 'Teléfono', width: 90 },
+        { label: 'Debe desde', width: 75 },
+        { label: 'Total cartera', width: 115, align: 'right' },
+      ], rows, { repeatHeader: repeatReportHeader });
+
+      ensureFormalSpace(doc, 60, repeatReportHeader);
+      const totalLeft = 250;
+      const totalY = doc.y;
+      doc.rect(totalLeft, totalY, 190, 18).stroke('#000000');
+      doc.rect(totalLeft + 190, totalY, 80, 18).stroke('#000000');
+      doc.font('Helvetica-Bold').fontSize(10).fillColor('#000000')
+        .text('Cartera total pendiente', totalLeft + 5, totalY + 4, { width: 180 })
+        .text(`USD ${totalPortfolio.toFixed(2)}`, totalLeft + 195, totalY + 4, { width: 70, align: 'right' });
+
+      const pageRange = doc.bufferedPageRange();
+      for (let pageIndex = 0; pageIndex < pageRange.count; pageIndex++) {
+        doc.switchToPage(pageIndex);
+        const footerY = doc.page.height - 26;
+        const bottomMargin = doc.page.margins.bottom;
+        doc.page.margins.bottom = 0;
+        doc.font('Helvetica').fontSize(8).fillColor('#64748b')
+          .text('Documento generado automáticamente por NUBBIK.', 48, footerY, { width: 270, lineBreak: false })
+          .text(`Página ${pageIndex + 1}/${pageRange.count}`, 350, footerY, { width: 197, align: 'right', lineBreak: false });
+        doc.page.margins.bottom = bottomMargin;
+      }
+      doc.end();
+    })().catch(reject);
+  });
+
 const generatePaymentRecordReceiptPdf = ({ condoName, unitLabel = 'Unidad', record, appliedMoraPeriods = [], includeMoraDetail = true }) =>
   new Promise((resolve, reject) => {
     const doc = new PDFDocument({ margin: 48, size: 'A4' });
@@ -1324,11 +1425,14 @@ const generatePaymentRecordReceiptPdf = ({ condoName, unitLabel = 'Unidad', reco
 
       ensureFormalSpace(doc, 80);
       const lineY = doc.y;
+      const registeredBy = String(record.registeredByName || '—');
+      const registeredAt = formatEmissionDate(record.createdAt || new Date());
       doc.moveTo(92, lineY).lineTo(260, lineY).stroke('#000000');
       doc.moveTo(330, lineY).lineTo(498, lineY).stroke('#000000');
       doc.font('Helvetica').fontSize(10).fillColor('#000000')
-        .text('Recibido por:', 92, lineY + 6, { width: 160 })
-        .text('Cédula:', 92, lineY + 24, { width: 160 })
+        .text('REGISTRADO POR:', 92, lineY + 6, { width: 210 })
+        .text(registeredBy, 92, lineY + 20, { width: 210, height: 12, ellipsis: true })
+        .text(`FECHA DE REGISTRO: ${registeredAt}`, 92, lineY + 38, { width: 220, height: 12, ellipsis: true })
         .text('Revisado por:', 330, lineY + 6, { width: 160 })
         .text('Cédula:', 330, lineY + 24, { width: 160 });
       doc.end();
@@ -1344,6 +1448,7 @@ module.exports = {
   generateBalancePdf,
   generateNoDebtCertificatePdf,
   generateDebtCertificatePdf,
+  generateMorosidadReportPdf,
   generatePaymentRecordReceiptPdf,
   generateShiftSchedulePdf,
 };

@@ -53,7 +53,7 @@
     @if (statement) {
       <div class="owner-inline">
         <strong>{{ statement.owner.fullName }}</strong>
-        <span><i class="pi pi-building"></i>{{ unitDisplay(statement.owner.apartmentNumber) }}</span>
+        <span><i class="pi pi-building"></i>{{ unitDisplay(statement.owner.apartmentNumber, true, statement.owner) }}</span>
         <span><i class="pi pi-envelope"></i>{{ statement.owner.email || 'Sin correo' }}</span>
         <span><i class="pi pi-phone"></i>{{ statement.owner.phone || 'Sin teléfono' }}</span>
       </div>
@@ -186,9 +186,9 @@
                     </div>
                   </td>
                   <td>
-                    @if (transaction.amountForMora > 0) {
-                      <button pButton icon="pi pi-list-check" [label]="transactionPeriodLabel(transaction)" [text]="true" size="small" severity="info"
-                        pTooltip="Ver períodos de cartera vencida cubiertos"
+                    @if (hasTransactionMonthDetails(transaction)) {
+                      <button pButton icon="pi pi-list-check" label="Ver Meses" [text]="true" size="small" severity="info"
+                        pTooltip="Ver meses y aplicación del pago"
                         [appendTo]="'body'" [fitContent]="true"
                         (click)="openMoraPeriods(transaction)">
                       </button>
@@ -266,7 +266,7 @@
                   <td>
                     @if (canRegisterResidentPeriodPayment) {
                       <button pButton icon="pi pi-dollar" label="Pagar" [text]="true" size="small"
-                        (click)="openResidentPaymentDialog(period.paymentId)"></button>
+                        (click)="openResidentPaymentDialog()"></button>
                     } @else {
                       <span class="muted-dash">—</span>
                     }
@@ -286,7 +286,7 @@
                 <strong class="danger-text">{{ manualMoraAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
                 @if (canRegisterResidentMoraPayment) {
                   <button pButton icon="pi pi-dollar" label="Pagar" [text]="true" size="small"
-                    (click)="openResidentPaymentDialog('MORA')"></button>
+                    (click)="openResidentPaymentDialog()"></button>
                 }
               </div>
             }
@@ -394,16 +394,8 @@
   @if (statement) {
     <div class="resident-payment-dialog">
       <div class="payment-context">
-        <strong>{{ unitDisplay(statement.owner.apartmentNumber) }} - {{ statement.owner.fullName }}</strong>
+        <strong>{{ unitDisplay(statement.owner.apartmentNumber, true, statement.owner) }} - {{ statement.owner.fullName }}</strong>
         <span>Saldo pendiente: {{ statement.summary.pendingAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</span>
-      </div>
-
-      <div class="field">
-        <label>Deuda a cancelar *</label>
-        <p-dropdown [options]="residentPaymentTargets" [(ngModel)]="residentPaymentTarget"
-          optionLabel="label" optionValue="value" class="w-full"
-          (onChange)="onResidentPaymentTargetChange()">
-        </p-dropdown>
       </div>
 
       <div class="field">
@@ -446,12 +438,18 @@
         }
       </div>
 
-      @if (residentPaymentTarget !== 'MORA' && statement.summary.currentMora > 0) {
-        <div class="payment-note">
-          <i class="pi pi-info-circle"></i>
-          <span>Si existe mora, el registro aplica prioridad a la cartera vencida y luego al período seleccionado.</span>
-        </div>
-      }
+      <div class="payment-note">
+        <i class="pi pi-info-circle"></i>
+        <span>
+          @if (residentPaymentTarget === 'MORA') {
+            El pago se aplicará automáticamente a la mora pendiente.
+          } @else if (statement.summary.currentMora > 0) {
+            El sistema aplicará primero el pago a la mora pendiente y el remanente al período actual.
+          } @else {
+            El pago se aplicará automáticamente al período actual.
+          }
+        </span>
+      </div>
     </div>
   }
   <ng-template pTemplate="footer">
@@ -461,10 +459,27 @@
   </ng-template>
 </p-dialog>
 
-<p-dialog [(visible)]="showMoraDialog" header="Períodos cubiertos con el pago" [modal]="true"
+<p-dialog [(visible)]="showPaymentSuccessDialog" header="Pago registrado" [modal]="true"
+  [style]="{ width: '420px', maxWidth: '96vw' }" [draggable]="false">
+  <div class="empty-state compact">
+    <i class="pi pi-check-circle text-4xl text-green-500"></i>
+    <span>El pago se registró correctamente.</span>
+  </div>
+  <ng-template pTemplate="footer">
+    <button pButton label="Cerrar" severity="secondary" [outlined]="true" (click)="showPaymentSuccessDialog = false"></button>
+    <button pButton label="Descargar comprobante" icon="pi pi-download" [loading]="downloadingNewPaymentReceipt"
+      [disabled]="!registeredPaymentTransactionId" (click)="downloadNewPaymentReceipt()"></button>
+  </ng-template>
+</p-dialog>
+
+<p-dialog [(visible)]="showMoraDialog" header="Meses cubiertos con el pago" [modal]="true"
   [style]="{ width: '640px', maxWidth: '96vw' }" [draggable]="false">
   @if (selectedMoraTransaction) {
     <div class="mora-dialog-summary">
+      <div>
+        <span>Aplicado a período</span>
+        <strong>{{ selectedMoraTransaction.amountForPeriod | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+      </div>
       <div>
         <span>Total aplicado a mora</span>
         <strong>{{ selectedMoraTransaction.amountForMora | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
@@ -475,24 +490,28 @@
       </div>
     </div>
 
-    @if ((selectedMoraTransaction.moraApplications || []).length > 0) {
-      <p-table [value]="selectedMoraTransaction.moraApplications || []" stripedRows styleClass="p-datatable-sm">
+    @if (selectedPaymentMonthDetails.length > 0) {
+      <p-table [value]="selectedPaymentMonthDetails" stripedRows styleClass="p-datatable-sm">
         <ng-template pTemplate="header">
           <tr>
-            <th>Período</th>
-            <th class="text-right">Aplicado a mora</th>
+            <th>Mes</th>
+            <th>Aplicación</th>
+            <th class="text-right">Monto aplicado</th>
             <th class="text-right">Pendiente</th>
-            <th>Tipo</th>
           </tr>
         </ng-template>
-        <ng-template pTemplate="body" let-period>
+        <ng-template pTemplate="body" let-detail>
           <tr>
-            <td>{{ moraPeriodLabel(period) }}</td>
-            <td class="text-right">{{ period.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
-            <td class="text-right" [class.danger-text]="(period.debtCurrentPending || 0) > 0">
-              {{ (period.debtCurrentPending || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}
+            <td>{{ paymentMonthDetailLabel(detail) }}</td>
+            <td>{{ detail.application === 'MORA' ? 'Mora' : 'Período' }}</td>
+            <td class="text-right">{{ detail.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+            <td class="text-right" [class.danger-text]="(detail.pendingAmount || 0) > 0">
+              @if (detail.application === 'MORA') {
+                {{ (detail.pendingAmount || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}
+              } @else {
+                —
+              }
             </td>
-            <td>{{ period.paymentType === 'DIRECT' ? 'Abono directo' : 'Excedente de pago' }}</td>
           </tr>
         </ng-template>
       </p-table>

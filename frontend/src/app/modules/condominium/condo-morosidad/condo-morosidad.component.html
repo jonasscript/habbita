@@ -5,21 +5,39 @@
         <h2>Reporte de Morosidad</h2>
         <div class="header-actions">
           <button pButton type="button" icon="pi pi-file-excel" label="Excel" severity="success"
-            [outlined]="true" [disabled]="!filteredOwners.length" (click)="exportExcel()"></button>
+            [outlined]="true" (click)="exportExcel()"></button>
           <button pButton type="button" icon="pi pi-file-pdf" label="PDF" severity="danger"
-            [outlined]="true" [disabled]="!filteredOwners.length" (click)="exportPdf()"></button>
+            [outlined]="true" (click)="exportPdf()"></button>
           <button pButton type="button" icon="pi pi-filter" [label]="activeFilterCount ? 'Filtros (' + activeFilterCount + ')' : 'Filtros'"
             (click)="showFilters=true"></button>
         </div>
       </div>
 
-      @if (!loading && filteredOwners.length === 0) {
+      <div class="mora-search-bar">
+        <span class="p-input-icon-left">
+          <i class="pi pi-search"></i>
+          <input pInputText [(ngModel)]="searchTerm" (keyup.enter)="searchMorosidad()"
+            placeholder="Buscar por propietario, cédula, email, teléfono o {{ unitLabelShort.toLowerCase() }}. Déjelo vacío para ver todos." />
+        </span>
+        <button pButton type="button" icon="pi pi-search" label="Buscar / ver todos" [loading]="loading" (click)="searchMorosidad()"></button>
+        @if (searched || searchTerm) {
+          <button pButton type="button" icon="pi pi-times" label="Limpiar" severity="secondary" [outlined]="true" (click)="clearSearch()"></button>
+        }
+      </div>
+
+      @if (!searched && !loading) {
         <div class="empty-state">
           <i class="pi pi-search text-4xl text-color-secondary"></i>
-          <p>{{ owners.length === 0 ? 'No hay co-propietarios con mora. Todo al día.' : 'No hay registros con los filtros seleccionados.' }}</p>
+          <p>Busque un propietario o seleccione “Buscar / ver todos”.</p>
+        </div>
+      } @else if (searched && !loading && filteredOwners.length === 0) {
+        <div class="empty-state">
+          <i class="pi pi-search text-4xl text-color-secondary"></i>
+          <p>No se encontraron resultados.</p>
         </div>
       }
 
+      @if (searched) {
       <p-table [value]="filteredOwners" [loading]="loading" stripedRows>
         <ng-template pTemplate="header">
           <tr>
@@ -33,7 +51,12 @@
         </ng-template>
         <ng-template pTemplate="body" let-owner>
           <tr>
-            <td><strong>{{ owner.apartmentNumber }}</strong></td>
+            <td>
+              <div class="unit-cell">
+                <small>{{ owner.unitLabelOverride || unitLabelShort }}</small>
+                <strong>{{ owner.apartmentNumber }}</strong>
+              </div>
+            </td>
             <td>{{ owner.fullName }}</td>
             <td>{{ owner.email }}</td>
             <td>{{ participationLabel(owner.participationPct) }}</td>
@@ -63,8 +86,13 @@
         <div class="total-row">
           <strong>Total mora acumulada:</strong>
           <span class="mora-badge">${{ totalMora | number:'1.2-2' }}</span>
-          <small>{{ filteredOwners.length }} de {{ owners.length }} registro(s)</small>
+          <small>{{ filteredOwners.length }} de {{ totalRecords }} registro(s)</small>
         </div>
+      }
+      @if (searchTerm.trim() && totalRecords > pageSize) {
+        <p-paginator [rows]="pageSize" [totalRecords]="totalRecords" [first]="(currentPage - 1) * pageSize"
+          (onPageChange)="onPageChange($event)"></p-paginator>
+      }
       }
 
       <p-sidebar [(visible)]="showFilters" position="right" styleClass="mora-filter-sidebar">
@@ -77,8 +105,9 @@
 
         <div class="filter-panel">
           <label class="filter-field">
-            <span>Propietario o {{ unitLabelShort }}</span>
-            <input pInputText [(ngModel)]="ownerFilter" placeholder="Nombre, email o unidad" />
+            <span>Propietario o {{ unitLabelShort }} (opcional)</span>
+            <input pInputText [(ngModel)]="searchTerm" (keyup.enter)="searchMorosidad()"
+              placeholder="Nombre, cédula, email, teléfono o unidad" />
           </label>
 
           <div class="filter-grid">
@@ -132,7 +161,7 @@
           <div class="filter-actions">
             <button pButton type="button" label="Limpiar" icon="pi pi-refresh" [outlined]="true"
               severity="secondary" (click)="resetFilters()"></button>
-            <button pButton type="button" label="Aplicar" icon="pi pi-check" (click)="showFilters=false"></button>
+            <button pButton type="button" label="Aplicar" icon="pi pi-check" (click)="searchMorosidad(); showFilters=false"></button>
           </div>
         </div>
       </p-sidebar>
@@ -141,7 +170,7 @@
         [style]="{ width: '780px', maxWidth: '96vw' }" [draggable]="false">
         @if (selectedOwner) {
           <div class="debt-dialog-owner">
-            <strong>{{ unitDisplay(selectedOwner.apartmentNumber) }}</strong>
+            <strong>{{ unitDisplay(selectedOwner.apartmentNumber, true, selectedOwner) }}</strong>
             <span>{{ selectedOwner.fullName }}</span>
             <span class="mora-badge">Mora acumulada: ${{ selectedOwner.moraAmount | number:'1.2-2' }}</span>
             @if ((selectedOwner.debtPeriodsTotal || 0) > (selectedOwner.moraAmount || 0) + 0.01) {
@@ -219,7 +248,7 @@
         [style]="{ width: '460px', maxWidth: '96vw' }" [draggable]="false">
         @if (selectedOwner) {
           <div class="mora-payment-summary">
-            <strong>{{ unitDisplay(selectedOwner.apartmentNumber) }} — {{ selectedOwner.fullName }}</strong>
+            <strong>{{ unitDisplay(selectedOwner.apartmentNumber, true, selectedOwner) }} — {{ selectedOwner.fullName }}</strong>
             <span>Mora actual: <b>${{ selectedOwner.moraAmount | number:'1.2-2' }}</b></span>
           </div>
           <div class="mora-payment-field">
@@ -253,6 +282,19 @@
               (click)="saveMoraPayment()"></button>
           </div>
         }
+      </p-dialog>
+
+      <p-dialog [(visible)]="showPaymentSuccessDialog" header="Pago registrado" [modal]="true"
+        [style]="{ width: '420px', maxWidth: '96vw' }" [draggable]="false">
+        <div class="empty-state compact">
+          <i class="pi pi-check-circle text-4xl text-green-500"></i>
+          <span>El pago se registró correctamente.</span>
+        </div>
+        <ng-template pTemplate="footer">
+          <button pButton label="Cerrar" severity="secondary" [outlined]="true" (click)="showPaymentSuccessDialog = false"></button>
+          <button pButton label="Descargar comprobante" icon="pi pi-download" [loading]="downloadingNewPaymentReceipt"
+            [disabled]="!registeredPaymentTransactionId" (click)="downloadNewPaymentReceipt()"></button>
+        </ng-template>
       </p-dialog>
 
       <p-dialog [(visible)]="showProofPreview" header="Comprobante de pago" [modal]="true"

@@ -139,6 +139,9 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   headerActionItems: MenuItem[] = [];
 
   showPaymentDialog = false;
+  showPaymentSuccessDialog = false;
+  registeredPaymentTransactionId = '';
+  downloadingNewPaymentReceipt = false;
   showProofDialog   = false;
   showExtraDialog   = false;
   showBulkUpload    = false;
@@ -1493,7 +1496,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
       notes: notes ?? undefined,
       file: this.selectedFile,
     }).subscribe({
-      next: () => this.finishPaymentRegistration(!!this.selectedFile),
+      next: result => this.finishPaymentRegistration(!!this.selectedFile, result?.paymentTransactionId),
       error: (err) => {
         this.msg.add({ severity: 'error', summary: 'Error', detail: err.error?.message });
         this.saving = false;
@@ -1502,7 +1505,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     });
   }
 
-  private finishPaymentRegistration(withProof: boolean) {
+  private finishPaymentRegistration(withProof: boolean, transactionId?: string) {
     this.msg.add({
       severity: 'success', summary: 'Pago registrado',
       detail: withProof ? 'Comprobante subido correctamente.' : '',
@@ -1511,7 +1514,30 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     this.saving = false;
     this.uploadingProof = false;
     this.selectedFile = null;
+    this.registeredPaymentTransactionId = transactionId || '';
+    this.showPaymentSuccessDialog = true;
     this.loadPeriod(this.period!.id);
+  }
+
+  downloadNewPaymentReceipt() {
+    if (!this.registeredPaymentTransactionId) return;
+    this.downloadingNewPaymentReceipt = true;
+    this.svc.downloadPaymentTransactionPdf(this.registeredPaymentTransactionId).subscribe({
+      next: blob => {
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `comprobante-pago-${this.registeredPaymentTransactionId}.pdf`;
+        anchor.click();
+        URL.revokeObjectURL(url);
+        this.showPaymentSuccessDialog = false;
+        this.downloadingNewPaymentReceipt = false;
+      },
+      error: err => {
+        this.msg.add({ severity: 'error', summary: 'No se descargó el comprobante', detail: err.error?.message || 'Intenta nuevamente.' });
+        this.downloadingNewPaymentReceipt = false;
+      },
+    });
   }
 
   // ── Proof Upload ─────────────────────────────────────────

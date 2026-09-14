@@ -28,6 +28,24 @@
         </div>
       </div>
 
+      <div class="owner-search-bar">
+        <span class="p-input-icon-left">
+          <i class="pi pi-search"></i>
+          <input pInputText [(ngModel)]="searchTerm" (keyup.enter)="searchOwners()"
+            placeholder="Buscar por nombre, cédula, email, teléfono o {{ unitLabel.toLowerCase() }}" />
+        </span>
+        <button pButton icon="pi pi-search" label="Buscar" [loading]="loading" (click)="searchOwners()"></button>
+        @if (searched || searchTerm) {
+          <button pButton icon="pi pi-times" label="Limpiar" severity="secondary" [outlined]="true" (click)="clearSearch()"></button>
+        }
+      </div>
+
+      @if (!searched) {
+        <div class="empty-state">
+          <i class="pi pi-search text-4xl text-color-secondary"></i>
+          <p>Realice una búsqueda para visualizar resultados.</p>
+        </div>
+      } @else {
       <p-table [value]="owners" [loading]="loading" stripedRows responsiveLayout="scroll">
         <ng-template pTemplate="header">
           <tr>
@@ -47,7 +65,12 @@
         </ng-template>
         <ng-template pTemplate="body" let-owner>
           <tr>
-            <td><strong>{{ owner.apartmentNumber }}</strong></td>
+            <td>
+              <div class="unit-cell">
+                <small>{{ owner.unitLabelOverride || unitLabelShort }}</small>
+                <strong>{{ owner.apartmentNumber }}</strong>
+              </div>
+            </td>
             <td>{{ owner.fullName }}</td>
             <td>{{ owner.documentNumber || '—' }}</td>
             <td>{{ owner.email }}</td>
@@ -92,9 +115,14 @@
           </tr>
         </ng-template>
         <ng-template pTemplate="emptymessage">
-          <tr><td [attr.colspan]="canShowOwnerActions ? 10 : 9" class="text-center p-4">No hay co-propietarios registrados</td></tr>
+          <tr><td [attr.colspan]="canShowOwnerActions ? 10 : 9" class="text-center p-4">No se encontraron resultados.</td></tr>
         </ng-template>
       </p-table>
+      @if (totalOwners > pageSize) {
+        <p-paginator [rows]="pageSize" [totalRecords]="totalOwners" [first]="(currentPage - 1) * pageSize"
+          (onPageChange)="onOwnersPageChange($event)"></p-paginator>
+      }
+      }
     </div>
 
     <!-- Payment and mora history report -->
@@ -250,6 +278,11 @@
           <input pInputText formControlName="apartmentNumber" class="w-full" [placeholder]="unitPlaceholder" />
         </div>
         <div class="field">
+          <label>Denominación personalizada de la unidad</label>
+          <input pInputText formControlName="unitLabelOverride" class="w-full" placeholder="Ej. Villa, Local, Oficina" maxlength="80" />
+          <small class="text-color-secondary">Si se deja vacío, este propietario utilizará “{{ unitLabel }}”, la configuración general.</small>
+        </div>
+        <div class="field">
           <label>Nombre completo *</label>
           <input pInputText formControlName="fullName" class="w-full" />
         </div>
@@ -314,7 +347,7 @@
     <!-- Mora Adjustment Dialog -->
     <p-dialog [(visible)]="showMoraDialog" header="Ajustar Mora" [modal]="true" [style]="{width: '380px'}">
       @if (moraOwner) {
-        <p><strong>{{ moraOwner.fullName }}</strong> — {{ unitDisplay(moraOwner.apartmentNumber) }}</p>
+        <p><strong>{{ moraOwner.fullName }}</strong> — {{ unitDisplay(moraOwner.apartmentNumber, true, moraOwner) }}</p>
         <p>Mora actual: <strong class="mora-badge">${{ moraOwner.moraAmount | number:'1.2-2' }}</strong></p>
         <div class="field">
           <label>Operación</label>

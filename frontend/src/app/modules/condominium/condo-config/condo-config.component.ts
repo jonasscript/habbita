@@ -14,6 +14,7 @@ import { TagModule } from 'primeng/tag';
 import { ConfirmDialogModule } from 'primeng/confirmdialog';
 import { MessageService, ConfirmationService } from 'primeng/api';
 import { CondominiumService } from '../../../shared/models/condominium.service';
+import { DEFAULT_CONDO_TERMINOLOGY } from '../../../shared/models/condo-terminology';
 import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
 @Component({
@@ -57,9 +58,9 @@ export class CondoConfigComponent implements OnInit {
     operationStartDate: [''],
     terminologyPreset: ['CONDO'],
     moduleLabel:      ['Condominio', Validators.required],
-    unitLabel:        ['Departamento', Validators.required],
-    unitLabelShort:   ['Depto.', Validators.required],
-    unitPlaceholder:  ['Ej: 101, A-3', Validators.required],
+    unitLabel:        [DEFAULT_CONDO_TERMINOLOGY.unitLabel, Validators.required],
+    unitLabelShort:   [DEFAULT_CONDO_TERMINOLOGY.unitLabelShort, Validators.required],
+    unitPlaceholder:  [DEFAULT_CONDO_TERMINOLOGY.unitPlaceholder, Validators.required],
     billingMode:      ['EXPENSE_PERCENTAGE', Validators.required],
     defaultFixedFee:  [0, Validators.min(0)],
     fixedMaintenance: [0, Validators.min(0)],
@@ -82,9 +83,9 @@ export class CondoConfigComponent implements OnInit {
           operationStartDate: cfg.operation_start_date ? String(cfg.operation_start_date).slice(0, 10) : '',
           terminologyPreset: this.matchTerminologyPreset(cfg),
           moduleLabel:      cfg.module_label || 'Condominio',
-          unitLabel:        cfg.unit_label || 'Departamento',
-          unitLabelShort:   cfg.unit_label_short || 'Depto.',
-          unitPlaceholder:  cfg.unit_placeholder || 'Ej: 101, A-3',
+          unitLabel:        cfg.unit_label || DEFAULT_CONDO_TERMINOLOGY.unitLabel,
+          unitLabelShort:   cfg.unit_label_short || DEFAULT_CONDO_TERMINOLOGY.unitLabelShort,
+          unitPlaceholder:  cfg.unit_placeholder || DEFAULT_CONDO_TERMINOLOGY.unitPlaceholder,
           billingMode:      cfg.billing_mode || 'EXPENSE_PERCENTAGE',
           defaultFixedFee:  cfg.default_fixed_fee || 0,
           fixedMaintenance: cfg.fixed_maintenance,
@@ -114,9 +115,9 @@ export class CondoConfigComponent implements OnInit {
   private matchTerminologyPreset(cfg: any): string {
     const found = this.terminologyPresets.find(p => p.value !== 'CUSTOM' &&
       p.moduleLabel === (cfg.module_label || 'Condominio') &&
-      p.unitLabel === (cfg.unit_label || 'Departamento') &&
-      p.unitLabelShort === (cfg.unit_label_short || 'Depto.') &&
-      p.unitPlaceholder === (cfg.unit_placeholder || 'Ej: 101, A-3'));
+      p.unitLabel === (cfg.unit_label || DEFAULT_CONDO_TERMINOLOGY.unitLabel) &&
+      p.unitLabelShort === (cfg.unit_label_short || DEFAULT_CONDO_TERMINOLOGY.unitLabelShort) &&
+      p.unitPlaceholder === (cfg.unit_placeholder || DEFAULT_CONDO_TERMINOLOGY.unitPlaceholder));
     return found?.value || 'CUSTOM';
   }
 

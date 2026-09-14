@@ -23,7 +23,6 @@ import {
   AliquotPaymentRecord,
   CondoConfig,
   CondoOwner,
-  PaymentTransactionMoraApplication,
   ResidentStatement,
   ResidentStatementHistoryRow,
 } from '../../../shared/models/models';
@@ -44,6 +43,14 @@ interface ResidentHistoryViewRow extends ResidentStatementHistoryRow {
 interface AliquotReportRow extends ResidentStatementHistoryRow {
   paidAmount: number;
   pendingAmount: number;
+}
+
+interface PaymentMonthDetail {
+  month?: number | null;
+  year?: number | null;
+  amount: number;
+  pendingAmount?: number | null;
+  application: 'MORA' | 'PERIOD';
 }
 
 @Component({
@@ -105,6 +112,9 @@ export class CondoResidentHistoryComponent implements OnInit {
   selectedProofSafeUrl: SafeResourceUrl | null = null;
   selectedProofTitle = 'Comprobante';
   showResidentPaymentDialog = false;
+  showPaymentSuccessDialog = false;
+  registeredPaymentTransactionId = '';
+  downloadingNewPaymentReceipt = false;
   residentPaymentTarget: ResidentPaymentTarget = '';
   residentPaymentAmount: number | null = null;
   residentPaymentReference = '';
@@ -148,7 +158,7 @@ export class CondoResidentHistoryComponent implements OnInit {
       apartmentNumber: owner.apartmentNumber,
       compactUnit: this.normalizeSearchValue(owner.apartmentNumber),
       searchKey: this.ownerSearchKey(owner),
-      label: `${this.unitDisplay(owner.apartmentNumber)} - ${owner.fullName}`,
+      label: `${this.unitDisplay(owner.apartmentNumber, true, owner)} - ${owner.fullName}`,
     }));
   }
 
@@ -173,27 +183,14 @@ export class CondoResidentHistoryComponent implements OnInit {
       (hasMora && this.canRegisterResidentMoraPayment);
   }
 
-  get residentPaymentTargets() {
-    const periodOptions = (this.statement?.debtPeriods || [])
-      .filter(period => this.canRegisterResidentPeriodPayment)
-      .map(period => ({
-        label: `${MONTHS[period.month]} ${period.year} - saldo ${this.money(period.pendingAmount)}`,
-        value: period.paymentId,
-      }));
-    const moraAmount = Number(this.statement?.summary.currentMora || 0);
-    const moraOptions = moraAmount > 0 && this.canRegisterResidentMoraPayment
-      ? [{ label: `Cartera vencida - ${this.money(moraAmount)}`, value: 'MORA' }]
-      : [];
-    return [...periodOptions, ...moraOptions];
-  }
-
   get selectedDebtPeriod() {
     return (this.statement?.debtPeriods || []).find(period => period.paymentId === this.residentPaymentTarget);
   }
 
   get selectedPaymentTargetLabel(): string {
-    const option = this.residentPaymentTargets.find(item => item.value === this.residentPaymentTarget);
-    return option?.label || 'Seleccione una deuda';
+    if (this.residentPaymentTarget === 'MORA') return 'mora pendiente';
+    const period = this.selectedDebtPeriod;
+    return period ? `${MONTHS[period.month]} ${period.year}` : 'deuda pendiente';
   }
 
   get overdueDebtPeriods() {
@@ -324,6 +321,34 @@ export class CondoResidentHistoryComponent implements OnInit {
     });
   }
 
+  get selectedPaymentMonthDetails(): PaymentMonthDetail[] {
+    if (!this.selectedMoraTransaction) return [];
+
+    const periodDetails = (this.selectedMoraTransaction.periodApplications || [])
+      .filter(item => Number(item.amountForPeriod || 0) > 0.01)
+      .map(item => ({
+        month: item.month,
+        year: item.year,
+        amount: Number(item.amountForPeriod || 0),
+        application: 'PERIOD' as const,
+      }));
+    const moraDetails = (this.selectedMoraTransaction.moraApplications || [])
+      .filter(item => Number(item.amount || 0) > 0.01)
+      .map(item => ({
+        month: item.debtMonth,
+        year: item.debtYear,
+        amount: Number(item.amount || 0),
+        pendingAmount: item.debtCurrentPending,
+        application: 'MORA' as const,
+      }));
+
+    return [...moraDetails, ...periodDetails].sort((first, second) =>
+      Number(first.year || 9999) - Number(second.year || 9999) ||
+      Number(first.month || 99) - Number(second.month || 99) ||
+      first.application.localeCompare(second.application)
+    );
+  }
+
   get aliquotReportRows(): AliquotReportRow[] {
     if (!this.statement) return [];
     return this.statement.history
@@ -342,8 +367,8 @@ export class CondoResidentHistoryComponent implements OnInit {
       );
   }
 
-  unitDisplay(value?: string | number | null, short = true): string {
-    return unitDisplay(value, this.config, short);
+  unitDisplay(value?: string | number | null, short = true, owner?: CondoOwner | null): string {
+    return unitDisplay(value, this.config, short, owner?.unitLabelOverride);
   }
 
   loadOwners() {
@@ -447,6 +472,22 @@ export class CondoResidentHistoryComponent implements OnInit {
     });
   }
 
+  downloadNewPaymentReceipt() {
+    if (!this.registeredPaymentTransactionId) return;
+    this.downloadingNewPaymentReceipt = true;
+    this.svc.downloadPaymentTransactionPdf(this.registeredPaymentTransactionId).subscribe({
+      next: blob => {
+        this.downloadBlob(blob, `comprobante-pago-${this.registeredPaymentTransactionId}.pdf`);
+        this.showPaymentSuccessDialog = false;
+        this.downloadingNewPaymentReceipt = false;
+      },
+      error: err => {
+        this.msg.add({ severity: 'error', summary: 'No se descargó el comprobante', detail: err.error?.message || 'Intenta nuevamente' });
+        this.downloadingNewPaymentReceipt = false;
+      },
+    });
+  }
+
   sendPaymentRecord(record: AliquotPaymentRecord) {
     if (!this.canSendPaymentRecordEmail) return;
     this.emailingRecordId = record.id;
@@ -508,6 +549,12 @@ export class CondoResidentHistoryComponent implements OnInit {
     return `${periodApplications.length} períodos`;
   }
 
+  hasTransactionMonthDetails(transaction: AliquotPaymentTransaction): boolean {
+    // El detalle cobra sentido cuando parte del pago se distribuyó a mora;
+    // incluye tanto abonos parciales como pagos mixtos de mora y período.
+    return Number(transaction.amountForMora || 0) > 0.01;
+  }
+
   aliquotReportStatusLabel(row: AliquotReportRow): string {
     if (row.status === 'OVERDUE') return 'Mora';
     return this.statusLabel(row.status);
@@ -518,8 +565,8 @@ export class CondoResidentHistoryComponent implements OnInit {
     return this.statusSeverity(row.status);
   }
 
-  moraPeriodLabel(period: PaymentTransactionMoraApplication): string {
-    return period.debtMonth && period.debtYear ? `${MONTHS[period.debtMonth]} ${period.debtYear}` : 'Mora sin período';
+  paymentMonthDetailLabel(detail: PaymentMonthDetail): string {
+    return detail.month && detail.year ? `${MONTHS[detail.month]} ${detail.year}` : 'Mora sin período asociado';
   }
 
   openTransactionProof(transaction: AliquotPaymentTransaction) {
@@ -527,22 +574,15 @@ export class CondoResidentHistoryComponent implements OnInit {
     this.openProofModal(transaction.proofUrl, `Comprobante ${this.formatShortDate(transaction.paymentDate)}`);
   }
 
-  openResidentPaymentDialog(target?: ResidentPaymentTarget) {
+  openResidentPaymentDialog() {
     if (!this.canShowResidentPaymentAction) return;
-    const firstTarget = this.residentPaymentTargets[0];
-    this.residentPaymentTarget = target || firstTarget?.value || '';
+    this.residentPaymentTarget = this.automaticResidentPaymentTarget();
     this.residentPaymentAmount = this.defaultResidentPaymentAmount(this.residentPaymentTarget);
     this.residentPaymentReference = '';
     this.residentPaymentDate = this.todayIso();
     this.residentPaymentNotes = '';
     this.residentPaymentFile = null;
     this.showResidentPaymentDialog = true;
-  }
-
-  onResidentPaymentTargetChange() {
-    this.residentPaymentAmount = this.defaultResidentPaymentAmount(this.residentPaymentTarget);
-    if (!this.residentPaymentRequiresFile) return;
-    this.residentPaymentFile = null;
   }
 
   onResidentPaymentFileSelect(event: Event) {
@@ -581,11 +621,13 @@ export class CondoResidentHistoryComponent implements OnInit {
         });
 
     request.subscribe({
-      next: () => {
+      next: result => {
         this.msg.add({ severity: 'success', summary: 'Pago registrado', detail: this.selectedPaymentTargetLabel });
         this.savingResidentPayment = false;
         this.showResidentPaymentDialog = false;
         this.residentPaymentFile = null;
+        this.registeredPaymentTransactionId = result?.paymentTransactionId || '';
+        this.showPaymentSuccessDialog = true;
         this.loadStatement();
       },
       error: err => {
@@ -715,11 +757,25 @@ export class CondoResidentHistoryComponent implements OnInit {
     if (!target) return null;
     if (target === 'MORA') return Number(this.statement?.summary.currentMora || 0) || null;
     const period = (this.statement?.debtPeriods || []).find(item => item.paymentId === target);
-    return period ? Number(period.pendingAmount || 0) : null;
+    return period ? this.residentPaymentMaxAmount : null;
   }
 
-  private money(value?: number | null): string {
-    return `$${Number(value || 0).toFixed(2)}`;
+  private automaticResidentPaymentTarget(): ResidentPaymentTarget {
+    const periods = this.statement?.debtPeriods || [];
+    const currentPeriod = periods
+      .filter(period => period.status !== 'OVERDUE')
+      .sort((a, b) => (b.year - a.year) || (b.month - a.month))[0];
+    if (currentPeriod && this.canRegisterResidentPeriodPayment) return currentPeriod.paymentId;
+
+    // Sin período vigente, un período vencido permite que el backend aplique el
+    // pago íntegramente a la mora acumulada.
+    const overduePeriod = periods.find(period => period.status === 'OVERDUE');
+    if (overduePeriod && this.canRegisterResidentPeriodPayment) return overduePeriod.paymentId;
+
+    if (Number(this.statement?.summary.currentMora || 0) > 0 && this.canRegisterResidentMoraPayment) {
+      return 'MORA';
+    }
+    return '';
   }
 
   private todayIso(): string {
@@ -732,7 +788,7 @@ export class CondoResidentHistoryComponent implements OnInit {
 
   private ownerSearchKey(owner: CondoOwner): string {
     const unit = String(owner.apartmentNumber || '');
-    const display = this.unitDisplay(owner.apartmentNumber);
+    const display = this.unitDisplay(owner.apartmentNumber, true, owner);
     return [
       owner.fullName,
       unit,

@@ -157,8 +157,15 @@ export class CondominiumService extends ApiService {
   deleteAdminExpense(id: string): Observable<void> { return this.delete(`/condominium/admin-expenses/${id}`); }
 
   // Owners
-  getOwners(activeOnly = false): Observable<{ owners: CondoOwner[]; totalParticipationPct: number }> {
-    return this.get('/condominium/owners', { activeOnly });
+  getOwners(activeOnly = false, filters?: { search?: string; page?: number; limit?: number }): Observable<{
+    owners: CondoOwner[];
+    totalParticipationPct: number;
+    total?: number;
+    page?: number;
+    limit?: number;
+    totalPages?: number;
+  }> {
+    return this.get('/condominium/owners', { activeOnly, ...filters });
   }
   createOwner(data: Partial<CondoOwner>): Observable<CondoOwner> { return this.post('/condominium/owners', data); }
   importOwners(file: File): Observable<{ inserted: number; updated: number; errors: { row: number; unit: string; reason: string }[] }> {
@@ -379,6 +386,9 @@ export class CondominiumService extends ApiService {
   downloadPaymentTransactionPdf(transactionId: string): Observable<Blob> {
     return this.http.get(`${this.BASE}/condominium/payment-transactions/${transactionId}/pdf`, { responseType: 'blob' });
   }
+  downloadMorosidadReportPdf(): Observable<Blob> {
+    return this.http.get(`${this.BASE}/condominium/reports/morosidad.pdf`, { responseType: 'blob' });
+  }
   sendPaymentRecordEmail(recordId: string): Observable<{
     sent: number; recordId: string; ownerEmail: string; ownerName: string; unitNumber: string;
   }> {
@@ -386,6 +396,15 @@ export class CondominiumService extends ApiService {
   }
 
   getMorosidadReport(): Observable<CondoOwner[]> { return this.get('/condominium/reports/morosidad'); }
+  searchMorosidad(filters: { search: string; page?: number; limit?: number }): Observable<{
+    rows: CondoOwner[];
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  }> {
+    return this.get('/condominium/reports/morosidad', filters);
+  }
 
   // Fondos de Reserva
   getFundSummary(): Observable<CondoFundSummary> { return this.get('/condominium/funds/summary'); }

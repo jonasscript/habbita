@@ -80,6 +80,7 @@ const config = {
     cloudName: process.env.CLOUDINARY_CLOUD_NAME || '',
     apiKey: process.env.CLOUDINARY_API_KEY || '',
     apiSecret: process.env.CLOUDINARY_API_SECRET || '',
+    folder: cleanEnv(process.env.CLOUDINARY_FOLDER, 'condominio'),
   },
 
   // El navegador siempre consume este backend; aquí se configura el servicio

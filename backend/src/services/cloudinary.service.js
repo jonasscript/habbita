@@ -8,6 +8,20 @@ cloudinary.config({
   api_secret: config.cloudinary.apiSecret,
 });
 
+const pad2 = value => String(value).padStart(2, '0');
+const timestampForFilename = () => {
+  const now = new Date();
+  return [
+    now.getFullYear(),
+    pad2(now.getMonth() + 1),
+    pad2(now.getDate()),
+  ].join('') + '-' + [
+    pad2(now.getHours()),
+    pad2(now.getMinutes()),
+    pad2(now.getSeconds()),
+  ].join('');
+};
+
 /**
  * Sube un buffer a Cloudinary.
  * @param {Buffer} buffer
@@ -31,7 +45,7 @@ const uploadToCloudinary = (buffer, folder, mimetype, originalFilename = 'compro
     .replace(/[^a-zA-Z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 80) || 'comprobante';
-  const fileName = `${baseName}-${randomUUID()}`;
+  const fileName = `${baseName}-${timestampForFilename()}-${randomUUID()}`;
   const options = {
     folder,
     // Cloudinary clasifica los PDFs como recursos de imagen. Esto genera una
@@ -39,6 +53,7 @@ const uploadToCloudinary = (buffer, folder, mimetype, originalFilename = 'compro
     // transformaciones ni la misma entrega orientada a visualización.
     resource_type: isRaw ? 'raw' : 'image',
     use_filename: false,
+    public_id: fileName,
   };
 
   if (isPdf) {

@@ -9,9 +9,9 @@ import { InputNumberModule } from 'primeng/inputnumber';
 import { TagModule } from 'primeng/tag';
 import { TooltipModule } from 'primeng/tooltip';
 import { DropdownModule } from 'primeng/dropdown';
+import { PaginatorModule } from 'primeng/paginator';
 import { ConfirmDialogModule } from 'primeng/confirmdialog';
 import { ConfirmationService, MessageService } from 'primeng/api';
-import { forkJoin } from 'rxjs';
 import { ToastModule } from 'primeng/toast';
 import { AuthService } from '../../../core/services/auth.service';
 import { CondominiumService } from '../../../shared/models/condominium.service';
@@ -37,7 +37,7 @@ const EMPTY_HISTORY_REPORT: CondoOwnerPaymentHistoryReport = {
   selector: 'app-condo-owners',
   standalone: true,
   imports: [CommonModule, FormsModule, ReactiveFormsModule, TableModule, ButtonModule, DialogModule,
-    InputTextModule, InputNumberModule, TagModule, TooltipModule, DropdownModule, ConfirmDialogModule,
+    InputTextModule, InputNumberModule, TagModule, TooltipModule, DropdownModule, PaginatorModule, ConfirmDialogModule,
     ToastModule, HasPermissionDirective],
   providers: [MessageService, ConfirmationService],
   templateUrl: './condo-owners.component.html',
@@ -67,6 +67,11 @@ export class CondoOwnersComponent implements OnInit {
   loading = false;
   saving = false;
   importing = false;
+  searched = false;
+  searchTerm = '';
+  totalOwners = 0;
+  currentPage = 1;
+  readonly pageSize = 20;
 
   showDialog = false;
   showMoraDialog = false;
@@ -85,6 +90,7 @@ export class CondoOwnersComponent implements OnInit {
 
   form = this.fb.group({
     apartmentNumber: ['', Validators.required],
+    unitLabelOverride: [''],
     fullName: ['', Validators.required],
     documentNumber: [''],
     email: ['', Validators.email],
@@ -113,8 +119,8 @@ export class CondoOwnersComponent implements OnInit {
     return terminologyFromConfig(this.config).unitPlaceholder;
   }
 
-  unitDisplay(value?: string | number | null, short = true): string {
-    return unitDisplay(value, this.config, short);
+  unitDisplay(value?: string | number | null, short = true, owner?: CondoOwner | null): string {
+    return unitDisplay(value, this.config, short, owner?.unitLabelOverride);
   }
 
   get historyOwnerOptions() {
@@ -122,7 +128,7 @@ export class CondoOwnersComponent implements OnInit {
       { id: '', label: 'Todos los propietarios', apartmentNumber: '', fullName: 'Todos los propietarios' },
       ...this.owners.map(owner => ({
         id: owner.id,
-        label: `${this.unitDisplay(owner.apartmentNumber)} - ${owner.fullName}`,
+        label: `${this.unitDisplay(owner.apartmentNumber, true, owner)} - ${owner.fullName}`,
         apartmentNumber: owner.apartmentNumber,
         fullName: owner.fullName,
       })),
@@ -154,23 +160,58 @@ export class CondoOwnersComponent implements OnInit {
 
   load() {
     this.loading = true;
-    forkJoin({
-      config: this.svc.getConfig(),
-      owners: this.svc.getOwners(),
-    }).subscribe({
-      next: ({ config, owners: res }) => {
+    this.svc.getConfig().subscribe({
+      next: config => {
         this.config = config;
-        this.owners = [...res.owners].sort((first, second) =>
-          first.apartmentNumber.localeCompare(second.apartmentNumber, 'es', {
-            numeric: true,
-            sensitivity: 'base',
-          }),
-        );
-        this.totalPct = res.totalParticipationPct;
         this.loading = false;
       },
       error: () => this.loading = false,
     });
+  }
+
+  searchOwners(page = 1) {
+    const search = this.searchTerm.trim();
+    if (search.length < 2) {
+      this.msg.add({ severity: 'info', summary: 'Ingresa al menos 2 caracteres para buscar' });
+      return;
+    }
+    this.loading = true;
+    this.svc.getOwners(false, { search, page, limit: this.pageSize }).subscribe({
+      next: res => {
+        this.owners = [...res.owners].sort((first, second) =>
+          first.apartmentNumber.localeCompare(second.apartmentNumber, 'es', { numeric: true, sensitivity: 'base' }),
+        );
+        this.totalPct = res.totalParticipationPct;
+        this.totalOwners = Number(res.total || 0);
+        this.currentPage = Number(res.page || page);
+        this.searched = true;
+        this.loading = false;
+      },
+      error: err => {
+        this.owners = [];
+        this.totalOwners = 0;
+        this.searched = true;
+        this.loading = false;
+        this.msg.add({ severity: 'error', summary: 'No se pudo buscar', detail: err.error?.message || 'Intenta nuevamente.' });
+      },
+    });
+  }
+
+  clearSearch() {
+    this.searchTerm = '';
+    this.owners = [];
+    this.totalOwners = 0;
+    this.totalPct = 0;
+    this.currentPage = 1;
+    this.searched = false;
+  }
+
+  onOwnersPageChange(event: { page?: number }) {
+    this.searchOwners(Number(event.page || 0) + 1);
+  }
+
+  private refreshSearch() {
+    if (this.searched) this.searchOwners(this.currentPage);
   }
 
   onImportFile(event: Event) {
@@ -187,7 +228,7 @@ export class CondoOwnersComponent implements OnInit {
         this.importing = false;
         this.showImportResult = true;
         input.value = ''; // permite volver a seleccionar el mismo archivo
-        this.load();
+        this.refreshSearch();
       },
       error: (err: any) => {
         this.msg.add({ severity: 'error', summary: 'Error al importar', detail: err.error?.message || 'Error inesperado' });
@@ -222,6 +263,7 @@ export class CondoOwnersComponent implements OnInit {
     const data = {
       ...this.form.value,
       documentNumber: this.form.value.documentNumber || null,
+      unitLabelOverride: this.form.value.unitLabelOverride?.trim() || null,
       email: this.form.value.email || undefined,
       phone: this.form.value.phone || null,
       participationPct: Number(this.form.value.participationPct || 0),
@@ -240,7 +282,7 @@ export class CondoOwnersComponent implements OnInit {
         this.msg.add({ severity: 'success', summary: 'Éxito', detail: this.editingOwner ? 'Actualizado' : 'Co-propietario creado' });
         this.showDialog = false;
         this.saving = false;
-        this.load();
+        this.refreshSearch();
       },
       error: (err) => {
         this.msg.add({ severity: 'error', summary: 'Error', detail: err.error?.message || 'Error al guardar' });
@@ -254,7 +296,7 @@ export class CondoOwnersComponent implements OnInit {
     this.svc.toggleOwner(owner.id).subscribe({
       next: () => {
         this.msg.add({ severity: 'info', summary: 'Estado actualizado', detail: '' });
-        this.load();
+        this.refreshSearch();
       },
     });
   }
@@ -263,7 +305,7 @@ export class CondoOwnersComponent implements OnInit {
     if (!this.can(this.ownerPermissions.delete)) return;
     this.confirm.confirm({
       header: 'Eliminar propietario',
-      message: `¿Eliminar a <strong>${owner.fullName}</strong> (${this.unitDisplay(owner.apartmentNumber)})? Esta acción no se puede deshacer.`,
+      message: `¿Eliminar a <strong>${owner.fullName}</strong> (${this.unitDisplay(owner.apartmentNumber, true, owner)})? Esta acción no se puede deshacer.`,
       icon: 'pi pi-exclamation-triangle',
       acceptLabel: 'Eliminar',
       rejectLabel: 'Cancelar',
@@ -276,7 +318,7 @@ export class CondoOwnersComponent implements OnInit {
     this.svc.deleteOwner(owner.id).subscribe({
       next: () => {
         this.msg.add({ severity: 'success', summary: 'Propietario eliminado', detail: '' });
-        this.load();
+        this.refreshSearch();
       },
       error: (err) => this.msg.add({
         severity: 'error',
@@ -303,7 +345,7 @@ export class CondoOwnersComponent implements OnInit {
         this.msg.add({ severity: 'success', summary: 'Mora actualizada', detail: '' });
         this.showMoraDialog = false;
         this.saving = false;
-        this.load();
+        this.refreshSearch();
       },
       error: () => this.saving = false,
     });

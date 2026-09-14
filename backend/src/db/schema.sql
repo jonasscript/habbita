@@ -680,8 +680,8 @@ CREATE TABLE IF NOT EXISTS condo_config (
   admin_email       VARCHAR(255),
   operation_start_date DATE,
   module_label      VARCHAR(80)   NOT NULL DEFAULT 'Condominio',
-  unit_label        VARCHAR(80)   NOT NULL DEFAULT 'Departamento',
-  unit_label_short  VARCHAR(30)   NOT NULL DEFAULT 'Depto.',
+  unit_label        VARCHAR(80)   NOT NULL DEFAULT 'Unidad',
+  unit_label_short  VARCHAR(30)   NOT NULL DEFAULT 'Unid.',
   unit_placeholder  VARCHAR(120)  NOT NULL DEFAULT 'Ej: 101, A-3',
   fixed_maintenance NUMERIC(10,2) NOT NULL DEFAULT 0,
   fixed_security    NUMERIC(10,2) NOT NULL DEFAULT 0,
@@ -711,8 +711,8 @@ DO $$ BEGIN
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS logo_public_id TEXT;
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS operation_start_date DATE;
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS module_label VARCHAR(80) NOT NULL DEFAULT 'Condominio';
-  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS unit_label VARCHAR(80) NOT NULL DEFAULT 'Departamento';
-  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS unit_label_short VARCHAR(30) NOT NULL DEFAULT 'Depto.';
+  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS unit_label VARCHAR(80) NOT NULL DEFAULT 'Unidad';
+  ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS unit_label_short VARCHAR(30) NOT NULL DEFAULT 'Unid.';
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS unit_placeholder VARCHAR(120) NOT NULL DEFAULT 'Ej: 101, A-3';
   ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS billing_mode VARCHAR(30) NOT NULL DEFAULT 'EXPENSE_PERCENTAGE'
     CHECK (billing_mode IN ('EXPENSE_PERCENTAGE','FIXED_FEE'));
@@ -735,6 +735,7 @@ CREATE TABLE IF NOT EXISTS condo_owners (
   email             VARCHAR(255),
   phone             VARCHAR(30),
   unit_number       VARCHAR(20)   NOT NULL UNIQUE,
+  unit_label_override VARCHAR(80),
   participation_pct NUMERIC(6,4)  NOT NULL DEFAULT 0,   -- ej: 10.5000 = 10.5%
   fixed_fee_override NUMERIC(10,2),
   fixed_fee_notes    TEXT,
@@ -749,6 +750,7 @@ CREATE TABLE IF NOT EXISTS condo_owners (
 
 DO $$ BEGIN
   ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS document_number VARCHAR(20);
+  ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS unit_label_override VARCHAR(80);
   ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS fixed_fee_override NUMERIC(10,2);
   ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS fixed_fee_notes TEXT;
   ALTER TABLE condo_owners ADD COLUMN IF NOT EXISTS user_id VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL;
@@ -1027,6 +1029,8 @@ EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
 -- Cabecera real del dinero recibido. Un mismo comprobante/transferencia puede
 -- aplicarse al período actual y a varios períodos en mora.
+CREATE SEQUENCE IF NOT EXISTS condo_payment_receipt_number_seq START WITH 1;
+
 CREATE TABLE IF NOT EXISTS aliquot_payment_transactions (
   id                 VARCHAR(36)   NOT NULL PRIMARY KEY,
   owner_id           VARCHAR(36)   NOT NULL,
@@ -1050,6 +1054,9 @@ CREATE TABLE IF NOT EXISTS aliquot_payment_transactions (
 );
 
 DO $$ BEGIN
+  ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS receipt_number BIGINT;
+  ALTER TABLE aliquot_payment_transactions ALTER COLUMN receipt_number
+    SET DEFAULT nextval('condo_payment_receipt_number_seq');
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_owner
     ON aliquot_payment_transactions(owner_id, payment_date DESC, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_proof
@@ -1058,6 +1065,9 @@ DO $$ BEGIN
     ON aliquot_payment_transactions(owner_payment_request_id);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_data_origin
     ON aliquot_payment_transactions(data_origin);
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_aliquot_payment_transactions_receipt_number
+    ON aliquot_payment_transactions(receipt_number)
+    WHERE receipt_number IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_import_id
     ON aliquot_payment_transactions(id)
     WHERE source_type = 'IMPORT';

@@ -26,6 +26,43 @@ const {
 const router = Router();
 const OWNER_ROLE_CODE = 'PROPIETARIO';
 
+function cloudinaryPathPart(value, fallback = 'archivo') {
+  const cleaned = String(value || fallback)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+  return cleaned || fallback;
+}
+
+function cloudinaryPath(value, fallback = 'condominio') {
+  return String(value || fallback)
+    .split('/')
+    .map(part => cloudinaryPathPart(part, ''))
+    .filter(Boolean)
+    .join('/') || fallback;
+}
+
+function cloudinaryRootFolder() {
+  const configured = cloudinaryPath(config.cloudinary.folder, 'condominio');
+  return configured === 'nubbik' || configured.startsWith('nubbik/')
+    ? configured
+    : `nubbik/${configured}`;
+}
+
+function paymentProofFolder(...parts) {
+  return [cloudinaryRootFolder(), 'comprobantes', ...parts.map(part => cloudinaryPathPart(part, ''))]
+    .filter(Boolean)
+    .join('/');
+}
+
+function paymentProofFilename(ownerUnit, originalFilename = 'comprobante') {
+  const extension = String(originalFilename || '').match(/(\.[a-z0-9]+)$/i)?.[1] || '';
+  const baseName = String(originalFilename || 'comprobante').replace(/\.[a-z0-9]+$/i, '');
+  return `predio-${cloudinaryPathPart(ownerUnit, 'sin-predio')}-${cloudinaryPathPart(baseName, 'comprobante')}${extension}`;
+}
+
 const loginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(6),
@@ -500,7 +537,8 @@ router.post('/payments/:paymentId/proof', uploadSingle, async (req, res) => {
 
   const apRes = await query(
     `SELECT ap.*, cep.month, cep.year, cep.status AS period_status,
-            o.mora_amount::float AS owner_mora_amount
+            o.mora_amount::float AS owner_mora_amount,
+            o.unit_number
      FROM aliquot_payments ap
      JOIN condo_expense_periods cep ON cep.id = ap.period_id
      JOIN condo_owners o ON o.id = ap.owner_id
@@ -537,9 +575,9 @@ router.post('/payments/:paymentId/proof', uploadSingle, async (req, res) => {
   const expectedMonth = `${ap.year}-${String(ap.month).padStart(2, '0')}`;
   const proof = await uploadToCloudinary(
     req.file.buffer,
-    `habbita/propietarios/comprobantes/${expectedMonth}`,
+    paymentProofFolder(expectedMonth),
     req.file.mimetype,
-    req.file.originalname
+    paymentProofFilename(ap.unit_number, req.file.originalname)
   );
 
   const suggestedAmountForMora = periodClosed ? data.amount : Math.min(data.amount, moraAvailable);

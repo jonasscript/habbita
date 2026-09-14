@@ -674,6 +674,19 @@
       }
     </p-dialog>
 
+    <p-dialog [(visible)]="showPaymentSuccessDialog" header="Pago registrado" [modal]="true"
+      [style]="{ width: '420px', maxWidth: '96vw' }" [draggable]="false">
+      <div class="empty-state compact">
+        <i class="pi pi-check-circle text-4xl text-green-500"></i>
+        <span>El pago se registró correctamente.</span>
+      </div>
+      <ng-template pTemplate="footer">
+        <button pButton label="Cerrar" severity="secondary" [outlined]="true" (click)="showPaymentSuccessDialog = false"></button>
+        <button pButton label="Descargar comprobante" icon="pi pi-download" [loading]="downloadingNewPaymentReceipt"
+          [disabled]="!registeredPaymentTransactionId" (click)="downloadNewPaymentReceipt()"></button>
+      </ng-template>
+    </p-dialog>
+
     <!-- Vista previa del comprobante sin salir de la pantalla -->
     <p-dialog [(visible)]="showProofPreview" header="Comprobante de pago" [modal]="true"
       [appendTo]="'body'" [baseZIndex]="10000" [blockScroll]="true"
@@ -861,7 +874,7 @@
               <span class="p-input-icon-left flex-1">
                 <i class="pi pi-search"></i>
                 <input pInputText [(ngModel)]="bulkReceiptSearch" class="w-full"
-                  placeholder="Buscar por propietario, departamento, concepto, referencia, fecha o monto" />
+                  placeholder="Buscar por propietario, unidad, concepto, referencia, fecha o monto" />
               </span>
               <p-tag [value]="filteredBulkReceipts.length + ' de ' + bulkReceipts.length" severity="info" />
             </div>

@@ -146,6 +146,7 @@ export interface CondoConfig {
 }
 export interface CondoOwner {
   id: string; fullName: string; apartmentNumber: string; documentNumber?: string | null; email?: string | null; phone?: string | null;
+  unitLabelOverride?: string | null;
   participationPct: number; fixedFeeOverride?: number | null; fixedFeeNotes?: string | null;
   moraAmount: number; debtPeriodsTotal?: number; unassignedMoraAmount?: number;
   userId?: string | null; portalEmail?: string | null; portalEnabled?: boolean; isActive: boolean; createdAt: string;
@@ -457,6 +458,8 @@ export interface OwnerPaymentRequest {
 
 export interface AliquotPayment {
   id: string; periodId: string; ownerId: string;
+  /** Transacción creada al registrar un abono manual. */
+  paymentTransactionId?: string;
   aliquotAmount: number; moraAtBilling: number;
   extrasTotal: number;
   totalDue: number;

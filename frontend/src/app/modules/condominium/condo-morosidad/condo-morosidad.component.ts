@@ -10,10 +10,9 @@ import { DialogModule } from 'primeng/dialog';
 import { InputNumberModule } from 'primeng/inputnumber';
 import { InputTextModule } from 'primeng/inputtext';
 import { SidebarModule } from 'primeng/sidebar';
+import { PaginatorModule } from 'primeng/paginator';
 import { ToastModule } from 'primeng/toast';
 import { MessageService } from 'primeng/api';
-import { forkJoin, of } from 'rxjs';
-import { catchError } from 'rxjs/operators';
 import { CondominiumService } from '../../../shared/models/condominium.service';
 import { CondoConfig, CondoOwner } from '../../../shared/models/models';
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
@@ -27,7 +26,7 @@ type MoraDebtPeriod = NonNullable<CondoOwner['debtPeriods']>[number];
   selector: 'app-condo-morosidad',
   standalone: true,
   imports: [CommonModule, FormsModule, TableModule, TagModule, CardModule, ButtonModule,
-    DialogModule, InputNumberModule, InputTextModule, SidebarModule, ToastModule, HasPermissionDirective],
+    DialogModule, InputNumberModule, InputTextModule, SidebarModule, PaginatorModule, ToastModule, HasPermissionDirective],
   providers: [MessageService],
   templateUrl: './condo-morosidad.component.html',
   styleUrl: './condo-morosidad.component.css',
@@ -39,9 +38,17 @@ export class CondoMorosidadComponent implements OnInit {
   owners: CondoOwner[] = [];
   config: CondoConfig | null = null;
   loading = false;
+  searched = false;
+  searchTerm = '';
+  totalRecords = 0;
+  currentPage = 1;
+  readonly pageSize = 20;
   showFilters = false;
   showDebtPeriods = false;
   showMoraPayment = false;
+  showPaymentSuccessDialog = false;
+  registeredPaymentTransactionId = '';
+  downloadingNewPaymentReceipt = false;
   showProofPreview = false;
   selectedOwner: CondoOwner | null = null;
   moraPaymentAmount: number | null = null;
@@ -51,7 +58,6 @@ export class CondoMorosidadComponent implements OnInit {
   savingMoraPayment = false;
   proofPreviewUrl = '';
   proofPreviewResource: SafeResourceUrl | null = null;
-  ownerFilter = '';
   dateFrom = '';
   dateTo = '';
   minMora: number | null = null;
@@ -61,13 +67,10 @@ export class CondoMorosidadComponent implements OnInit {
   sortMode: MoraSortMode = 'MORA_DESC';
 
   get filteredOwners(): CondoOwner[] {
-    const ownerSearch = this.normalizeText(this.ownerFilter);
     const from = this.dateFrom ? new Date(`${this.dateFrom}T00:00:00`) : null;
     const to = this.dateTo ? new Date(`${this.dateTo}T23:59:59`) : null;
     const filtered = this.owners.filter(owner => {
-      const ownerText = this.normalizeText(`${owner.fullName} ${owner.apartmentNumber} ${owner.email || ''}`);
       const moraAmount = Number(owner.moraAmount || 0);
-      if (ownerSearch && !ownerText.includes(ownerSearch)) return false;
       if (this.minMora !== null && moraAmount < this.minMora) return false;
       if (this.maxMora !== null && moraAmount > this.maxMora) return false;
       if (this.onlyWithDebtPeriods && !(owner.debtPeriods?.length || 0)) return false;
@@ -81,7 +84,7 @@ export class CondoMorosidadComponent implements OnInit {
   get totalMora() { return this.filteredOwners.reduce((s, o) => s + Number(o.moraAmount), 0); }
   get activeFilterCount(): number {
     return [
-      this.ownerFilter.trim(),
+      this.searchTerm.trim(),
       this.dateFrom,
       this.dateTo,
       this.minMora !== null,
@@ -92,7 +95,9 @@ export class CondoMorosidadComponent implements OnInit {
     ].filter(Boolean).length;
   }
   get unitLabelShort() { return terminologyFromConfig(this.config).unitLabelShort; }
-  unitDisplay(value?: string | number | null, short = true) { return unitDisplay(value, this.config, short); }
+  unitDisplay(value?: string | number | null, short = true, owner?: CondoOwner | null) {
+    return unitDisplay(value, this.config, short, owner?.unitLabelOverride);
+  }
   participationLabel(value?: number | null): string {
     const participation = Number(value || 0);
     return participation > 0 ? `${participation}%` : 'NA';
@@ -104,33 +109,85 @@ export class CondoMorosidadComponent implements OnInit {
 
   load() {
     this.loading = true;
-    forkJoin({
-      owners: this.svc.getMorosidadReport(),
-      config: this.svc.getConfig().pipe(catchError(() => of(null))),
-    }).subscribe({
-      next: ({ owners, config }) => {
+    this.svc.getConfig().subscribe({
+      next: config => {
         this.config = config;
-        this.owners = [...owners]
-          .map(owner => ({
-            ...owner,
-            debtPeriods: [...(owner.debtPeriods || [])].sort((first, second) =>
-              first.year - second.year || first.month - second.month,
-            ),
-            moraPayments: [...(owner.moraPayments || [])].sort((first, second) => {
-              const firstPeriod = (first.debtYear ?? Number.MAX_SAFE_INTEGER) * 12 + (first.debtMonth ?? 12);
-              const secondPeriod = (second.debtYear ?? Number.MAX_SAFE_INTEGER) * 12 + (second.debtMonth ?? 12);
-              return firstPeriod - secondPeriod ||
-                String(first.paymentDate).localeCompare(String(second.paymentDate));
-            }),
-          }))
-          .sort((first, second) => first.apartmentNumber.localeCompare(second.apartmentNumber, 'es', {
-            numeric: true,
-            sensitivity: 'base',
-          }));
         this.loading = false;
       },
       error: () => this.loading = false,
     });
+  }
+
+  searchMorosidad(page = 1) {
+    const search = this.searchTerm.trim();
+    this.loading = true;
+    if (!search) {
+      this.svc.getMorosidadReport().subscribe({
+        next: owners => {
+          this.owners = this.prepareOwners(owners);
+          this.totalRecords = owners.length;
+          this.currentPage = 1;
+          this.searched = true;
+          this.loading = false;
+        },
+        error: err => {
+          this.owners = [];
+          this.totalRecords = 0;
+          this.searched = true;
+          this.loading = false;
+          this.msg.add({ severity: 'error', summary: 'No se pudo cargar el reporte', detail: err.error?.message || 'Intenta nuevamente.' });
+        },
+      });
+      return;
+    }
+    this.svc.searchMorosidad({ search, page, limit: this.pageSize }).subscribe({
+      next: response => {
+        this.owners = this.prepareOwners(response.rows);
+        this.totalRecords = Number(response.total || 0);
+        this.currentPage = Number(response.page || page);
+        this.searched = true;
+        this.loading = false;
+      },
+      error: err => {
+        this.owners = [];
+        this.totalRecords = 0;
+        this.searched = true;
+        this.loading = false;
+        this.msg.add({ severity: 'error', summary: 'No se pudo buscar', detail: err.error?.message || 'Intenta nuevamente.' });
+      },
+    });
+  }
+
+  clearSearch() {
+    this.searchTerm = '';
+    this.owners = [];
+    this.totalRecords = 0;
+    this.currentPage = 1;
+    this.searched = false;
+    this.resetFilters();
+  }
+
+  onPageChange(event: { page?: number }) {
+    this.searchMorosidad(Number(event.page || 0) + 1);
+  }
+
+  private prepareOwners(owners: CondoOwner[]): CondoOwner[] {
+    return [...owners]
+      .map(owner => ({
+        ...owner,
+        debtPeriods: [...(owner.debtPeriods || [])].sort((first, second) =>
+          first.year - second.year || first.month - second.month,
+        ),
+        moraPayments: [...(owner.moraPayments || [])].sort((first, second) => {
+          const firstPeriod = (first.debtYear ?? Number.MAX_SAFE_INTEGER) * 12 + (first.debtMonth ?? 12);
+          const secondPeriod = (second.debtYear ?? Number.MAX_SAFE_INTEGER) * 12 + (second.debtMonth ?? 12);
+          return firstPeriod - secondPeriod || String(first.paymentDate).localeCompare(String(second.paymentDate));
+        }),
+      }))
+      .sort((first, second) => first.apartmentNumber.localeCompare(second.apartmentNumber, 'es', {
+        numeric: true,
+        sensitivity: 'base',
+      }));
   }
 
   openDebtPeriods(owner: CondoOwner) {
@@ -161,11 +218,13 @@ export class CondoMorosidadComponent implements OnInit {
       paymentDate: this.moraPaymentDate,
       notes: this.moraPaymentNotes || undefined,
     }).subscribe({
-      next: () => {
+      next: result => {
         this.savingMoraPayment = false;
         this.showMoraPayment = false;
         this.msg.add({ severity: 'success', summary: 'Abono a mora registrado', detail: 'Comprobante guardado correctamente.' });
-        this.load();
+        this.registeredPaymentTransactionId = result?.paymentTransactionId || '';
+        this.showPaymentSuccessDialog = true;
+        this.searchMorosidad(this.currentPage);
       },
       error: err => {
         this.savingMoraPayment = false;
@@ -180,6 +239,22 @@ export class CondoMorosidadComponent implements OnInit {
     this.showProofPreview = true;
   }
 
+  downloadNewPaymentReceipt() {
+    if (!this.registeredPaymentTransactionId) return;
+    this.downloadingNewPaymentReceipt = true;
+    this.svc.downloadPaymentTransactionPdf(this.registeredPaymentTransactionId).subscribe({
+      next: blob => {
+        this.downloadBlob(blob, `comprobante-pago-${this.registeredPaymentTransactionId}.pdf`, 'application/pdf');
+        this.showPaymentSuccessDialog = false;
+        this.downloadingNewPaymentReceipt = false;
+      },
+      error: err => {
+        this.msg.add({ severity: 'error', summary: 'No se descargó el comprobante', detail: err.error?.message || 'Intenta nuevamente.' });
+        this.downloadingNewPaymentReceipt = false;
+      },
+    });
+  }
+
   isPdfProof(): boolean {
     return /\.pdf(?:$|[?#])/i.test(this.proofPreviewUrl) || /\/raw\/upload\//i.test(this.proofPreviewUrl);
   }
@@ -187,7 +262,6 @@ export class CondoMorosidadComponent implements OnInit {
   monthName(month: number) { return MONTHS[month - 1] || ''; }
 
   resetFilters() {
-    this.ownerFilter = '';
     this.dateFrom = '';
     this.dateTo = '';
     this.minMora = null;
@@ -198,8 +272,13 @@ export class CondoMorosidadComponent implements OnInit {
   }
 
   exportExcel() {
-    const rows = this.filteredOwners;
-    if (!rows.length) return;
+    this.svc.getMorosidadReport().subscribe({
+      next: owners => this.exportAllOwnersToExcel(this.prepareOwners(owners)),
+      error: err => this.msg.add({ severity: 'error', summary: 'No se descargó el reporte', detail: err.error?.message || 'Intenta nuevamente.' }),
+    });
+  }
+
+  private exportAllOwnersToExcel(rows: CondoOwner[]) {
     const header = [this.unitLabelShort, 'Propietario', 'Email', 'Participación', 'Mora acumulada', 'Deuda en períodos', 'Sin período', 'Períodos con deuda', 'Abonos a mora'];
     const summaryRows = rows.map(owner => [
       owner.apartmentNumber,
@@ -233,47 +312,10 @@ export class CondoMorosidadComponent implements OnInit {
   }
 
   exportPdf() {
-    const rows = this.filteredOwners;
-    if (!rows.length) return;
-    const printedAt = new Date().toLocaleString('es-EC');
-    const debtRows = this.filteredDebtPeriodRows(rows);
-    const pdf = this.buildPdfDocument('Reporte de Morosidad', `Generado: ${printedAt} · Registros: ${rows.length}`, [
-      {
-        title: 'Resumen por propietario',
-        headers: [this.unitLabelShort, 'Propietario', 'Email', '% Part.', 'Mora', 'Períodos', 'Sin período', 'Deudas', 'Abonos'],
-        widths: [46, 128, 150, 52, 62, 62, 68, 48, 48],
-        rows: rows.map(owner => [
-          String(owner.apartmentNumber || ''),
-          owner.fullName || '',
-          owner.email || '',
-          this.participationLabel(owner.participationPct),
-          `$${Number(owner.moraAmount || 0).toFixed(2)}`,
-          `$${Number(owner.debtPeriodsTotal || 0).toFixed(2)}`,
-          `$${Number(owner.unassignedMoraAmount || 0).toFixed(2)}`,
-          String(owner.debtPeriodsCount || owner.overduePeriods || 0),
-          String(owner.moraPayments?.length || 0),
-        ]),
-      },
-      {
-        title: 'Períodos con deuda',
-        headers: [this.unitLabelShort, 'Propietario', 'Período', 'Alícuota', 'Extras', 'Pagado', 'Estado', 'Pendiente', 'Cierre'],
-        widths: [48, 132, 78, 62, 55, 55, 72, 78, 70],
-        rows: debtRows.length
-          ? debtRows.map(({ owner, debt }) => [
-            String(owner.apartmentNumber || ''),
-            owner.fullName || '',
-            `${this.monthName(debt.month)} ${debt.year}`,
-            `$${Number(debt.aliquotAmount || 0).toFixed(2)}`,
-            `$${Number(debt.extrasTotal || 0).toFixed(2)}`,
-            `$${Number(debt.amountPaid || 0).toFixed(2)}`,
-            debt.status === 'PARTIAL' ? 'Pago parcial' : 'Vencido',
-            `$${Number(debt.pendingAmount || 0).toFixed(2)}`,
-            this.formatDate(debt.closedAt),
-          ])
-          : [['Sin períodos generadores de mora para los registros filtrados.', '', '', '', '', '', '', '']],
-      },
-    ]);
-    this.downloadBlob(pdf, `reporte-morosidad-${new Date().toISOString().slice(0, 10)}.pdf`, 'application/pdf');
+    this.svc.downloadMorosidadReportPdf().subscribe({
+      next: pdf => this.downloadBlob(pdf, `reporte-morosidad-${new Date().toISOString().slice(0, 10)}.pdf`, 'application/pdf'),
+      error: err => this.msg.add({ severity: 'error', summary: 'No se descargó el reporte', detail: err.error?.message || 'Intenta nuevamente.' }),
+    });
   }
 
   private filteredDebtPeriodRows(owners: CondoOwner[]): Array<{ owner: CondoOwner; debt: MoraDebtPeriod }> {
@@ -302,10 +344,6 @@ export class CondoMorosidadComponent implements OnInit {
     if (this.sortMode === 'MORA_ASC') return Number(first.moraAmount || 0) - Number(second.moraAmount || 0);
     if (this.sortMode === 'OWNER_ASC') return first.fullName.localeCompare(second.fullName, 'es', { sensitivity: 'base' });
     return first.apartmentNumber.localeCompare(second.apartmentNumber, 'es', { numeric: true, sensitivity: 'base' });
-  }
-
-  private normalizeText(value: string): string {
-    return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
   }
 
   private buildExcelHtml(summaryRows: string[][], debtRows: string[][], title: string): string {

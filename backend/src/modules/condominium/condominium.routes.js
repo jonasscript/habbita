@@ -18,10 +18,16 @@ const {
   generateBalancePdf,
   generateNoDebtCertificatePdf,
   generateDebtCertificatePdf,
+  generateMorosidadReportPdf,
   generatePaymentRecordReceiptPdf,
 } = require('../../services/pdf.service');
 const { newId }  = require('../../utils/id');
 const config     = require('../../config/config');
+
+const MONTHS_ES = [
+  '', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+  'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
+];
 
 // Multer en memoria solo para la importación de Excel (sin Cloudinary)
 const uploadExcel = multer({
@@ -66,6 +72,48 @@ let condoConfigCache = null;
 let condoConfigCacheAt = 0;
 let condoPeriodsCache = null;
 let condoPeriodsCacheAt = 0;
+
+function cloudinaryPathPart(value, fallback = 'archivo') {
+  const cleaned = String(value || fallback)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+  return cleaned || fallback;
+}
+
+function cloudinaryPath(value, fallback = 'condominio') {
+  return String(value || fallback)
+    .split('/')
+    .map(part => cloudinaryPathPart(part, ''))
+    .filter(Boolean)
+    .join('/') || fallback;
+}
+
+function cloudinaryRootFolder() {
+  const configured = cloudinaryPath(config.cloudinary.folder, 'condominio');
+  return configured === 'nubbik' || configured.startsWith('nubbik/')
+    ? configured
+    : `nubbik/${configured}`;
+}
+
+function paymentProofFolder(...parts) {
+  return [cloudinaryRootFolder(), 'comprobantes', ...parts.map(part => cloudinaryPathPart(part, ''))]
+    .filter(Boolean)
+    .join('/');
+}
+
+function movementProofFolder(periodId) {
+  return [cloudinaryRootFolder(), 'movimientos', cloudinaryPathPart(periodId, 'periodo')]
+    .join('/');
+}
+
+function paymentProofFilename(ownerUnit, originalFilename = 'comprobante') {
+  const extension = String(originalFilename || '').match(/(\.[a-z0-9]+)$/i)?.[1] || '';
+  const baseName = String(originalFilename || 'comprobante').replace(/\.[a-z0-9]+$/i, '');
+  return `predio-${cloudinaryPathPart(ownerUnit, 'sin-predio')}-${cloudinaryPathPart(baseName, 'comprobante')}${extension}`;
+}
 
 const OCR_IGNORED_NAME_WORDS = new Set(['DEL', 'DE', 'LA', 'LAS', 'LOS', 'Y', 'EL']);
 let condoBrandingConfigSchemaReady = null;
@@ -542,7 +590,7 @@ function findPaymentAmountMatches(amount, payments) {
   });
 }
 
-const MOVEMENT_EXCEL_CLOUDINARY_FOLDER = 'nubbik/vicrieel/movimiento/fecha';
+const MOVEMENT_EXCEL_CLOUDINARY_FOLDER = `${cloudinaryRootFolder()}/movimientos/excel`;
 const MAX_MOVEMENT_EXCEL_ROWS = 5000;
 const MAX_MOVEMENT_EXCEL_COLUMNS = 80;
 const MOVEMENT_REQUIRED_COLUMNS = ['Fecha', 'Tipo', 'Monto'];
@@ -641,10 +689,14 @@ async function ensurePaymentTransactionSchema() {
         updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
+      CREATE SEQUENCE IF NOT EXISTS condo_payment_receipt_number_seq START WITH 1;
       ALTER TABLE aliquot_payment_records ADD COLUMN IF NOT EXISTS transaction_id VARCHAR(36);
       ALTER TABLE mora_payment_records ADD COLUMN IF NOT EXISTS transaction_id VARCHAR(36);
       ALTER TABLE owner_payment_requests ADD COLUMN IF NOT EXISTS payment_transaction_id VARCHAR(36);
       ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK';
+      ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS receipt_number BIGINT;
+      ALTER TABLE aliquot_payment_transactions ALTER COLUMN receipt_number
+        SET DEFAULT nextval('condo_payment_receipt_number_seq');
       ALTER TABLE aliquot_payment_records ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK';
       ALTER TABLE mora_payment_records ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK';
 
@@ -662,6 +714,9 @@ async function ensurePaymentTransactionSchema() {
         ON owner_payment_requests(payment_transaction_id);
       CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_data_origin
         ON aliquot_payment_transactions(data_origin);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_aliquot_payment_transactions_receipt_number
+        ON aliquot_payment_transactions(receipt_number)
+        WHERE receipt_number IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_aliquot_payment_records_data_origin
         ON aliquot_payment_records(data_origin);
       CREATE INDEX IF NOT EXISTS idx_mora_payment_records_data_origin
@@ -891,7 +946,7 @@ async function loadExistingBankMovementReferences(periodId) {
 
 function duplicateBankMovementMessage(reference, duplicate) {
   const owner = duplicate?.ownerName || 'un propietario';
-  const unit = duplicate?.apartmentNumber || 'sin departamento';
+  const unit = duplicate?.apartmentNumber || 'sin unidad';
   return `El movimiento con referencia ${reference} ya fue registrado en ${owner}, depa ${unit}.`;
 }
 
@@ -1477,6 +1532,7 @@ const OWNER_COLS = `
   email,
   phone,
   unit_number       AS "apartmentNumber",
+  unit_label_override AS "unitLabelOverride",
   participation_pct::float AS "participationPct",
   fixed_fee_override::float AS "fixedFeeOverride",
   fixed_fee_notes    AS "fixedFeeNotes",
@@ -1632,8 +1688,8 @@ function isExtraordinaryPeriod(row) {
 function terminologyFromConfig(row = {}) {
   return {
     module_label: row.module_label || 'Condominio',
-    unit_label: row.unit_label || 'Departamento',
-    unit_label_short: row.unit_label_short || 'Depto.',
+    unit_label: row.unit_label || 'Unidad',
+    unit_label_short: row.unit_label_short || 'Unid.',
     unit_placeholder: row.unit_placeholder || 'Ej: 101, A-3',
   };
 }
@@ -3617,8 +3673,8 @@ router.put('/config', authorizePermission('condo_config.update'), async (req, re
         data.adminEmail || null,
         data.operationStartDate || null,
         data.moduleLabel || 'Condominio',
-        data.unitLabel || 'Departamento',
-        data.unitLabelShort || 'Depto.',
+        data.unitLabel || 'Unidad',
+        data.unitLabelShort || 'Unid.',
         data.unitPlaceholder || 'Ej: 101, A-3',
         data.fixedMaintenance || 0,
         data.fixedSecurity    || 0,
@@ -3738,16 +3794,59 @@ router.post('/config/logo', authorizePermission('condo_config.update'), uploadSi
 
 // GET /condominium/owners
 router.get('/owners', authorizePermission('condo_owners.view'), async (req, res) => {
-  const activeOnly = String(req.query.activeOnly || '').toLowerCase() === 'true';
+  const filters = z.object({
+    activeOnly: z.preprocess(
+      value => String(value || '').toLowerCase() === 'true',
+      z.boolean()
+    ).optional().default(false),
+    search: z.string().trim().max(120).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  }).parse(req.query);
+  const searchMode = !!filters.search;
+  const conditions = [];
+  const params = [];
+  if (filters.activeOnly) conditions.push('is_active = TRUE');
+  if (filters.search) {
+    params.push(`%${filters.search}%`);
+    conditions.push(`(
+      name ILIKE $${params.length}
+      OR document_number ILIKE $${params.length}
+      OR email ILIKE $${params.length}
+      OR phone ILIKE $${params.length}
+      OR unit_number ILIKE $${params.length}
+    )`);
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const countParams = [...params];
+  const pagination = searchMode
+    ? `LIMIT $${params.push(filters.limit)} OFFSET $${params.push((filters.page - 1) * filters.limit)}`
+    : '';
   const { rows } = await query(
     `SELECT ${OWNER_COLS} FROM condo_owners
-     ${activeOnly ? 'WHERE is_active = TRUE' : ''}
-     ORDER BY unit_number`
+     ${where}
+     ORDER BY unit_number
+     ${pagination}`,
+    params
   );
   const totalParticipationPct = Math.round(
     rows.reduce((s, o) => s + (o.participationPct || 0), 0) * 100
   ) / 100;
-  success(res, { owners: rows, totalParticipationPct });
+  if (!searchMode) return success(res, { owners: rows, totalParticipationPct });
+
+  const { rows: countRows } = await query(
+    `SELECT COUNT(*)::int AS total FROM condo_owners ${where}`,
+    countParams
+  );
+  const total = countRows[0]?.total || 0;
+  success(res, {
+    owners: rows,
+    totalParticipationPct,
+    total,
+    page: filters.page,
+    limit: filters.limit,
+    totalPages: Math.max(1, Math.ceil(total / filters.limit)),
+  });
 });
 
 // GET /condominium/owners/payment-history — reporte de pagos y moras
@@ -4378,7 +4477,7 @@ router.get('/owners/:id/no-debt-certificate.pdf', authorizePermission('condo_rep
     moduleLabel: cfg.module_label || 'Condominio',
     legalName: cfg.legal_name || '',
     logoUrl: cfg.logo_url || '',
-    unitLabel: cfg.unit_label || 'Unidad',
+    unitLabel: owner.unitLabelOverride || cfg.unit_label || 'Unidad',
     owner,
   });
   res.set({
@@ -4403,8 +4502,8 @@ router.get('/owners/:id/debt-certificate.pdf', authorizePermission('condo_report
     moduleLabel: cfg.module_label || 'Condominio',
     legalName: cfg.legal_name || '',
     logoUrl: cfg.logo_url || '',
-    unitLabel: cfg.unit_label || 'Unidad',
-    unitLabelShort: cfg.unit_label_short || cfg.unit_label || 'Unidad',
+    unitLabel: owner.unitLabelOverride || cfg.unit_label || 'Unidad',
+    unitLabelShort: owner.unitLabelOverride || cfg.unit_label_short || cfg.unit_label || 'Unidad',
     owner,
     debtPeriods,
     totalPending: certificatePending,
@@ -4427,6 +4526,7 @@ router.post('/owners', authorizePermission('condo_owners.create'), async (req, r
     email:            z.string().email().optional(),
     phone:            z.string().optional(),
     apartmentNumber:  z.string().min(1),
+    unitLabelOverride: z.string().trim().min(2).max(80).nullable().optional(),
     participationPct: z.number().min(0).max(100).default(0),
     fixedFeeOverride: z.number().min(0).nullable().optional(),
     fixedFeeNotes:    z.string().nullable().optional(),
@@ -4443,12 +4543,12 @@ router.post('/owners', authorizePermission('condo_owners.create'), async (req, r
     await client.query('BEGIN');
     const { rows } = await client.query(
       `INSERT INTO condo_owners
-         (id, name, document_number, email, phone, unit_number, participation_pct, fixed_fee_override, fixed_fee_notes, created_by, updated_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)
+         (id, name, document_number, email, phone, unit_number, unit_label_override, participation_pct, fixed_fee_override, fixed_fee_notes, created_by, updated_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)
        RETURNING ${OWNER_COLS}`,
       [
         newId(), data.fullName, data.documentNumber || null, data.email || null, data.phone || null,
-        data.apartmentNumber, data.participationPct,
+        data.apartmentNumber, data.unitLabelOverride || null, data.participationPct,
         data.fixedFeeOverride ?? null, data.fixedFeeNotes || null,
         req.user.id,
       ]
@@ -5068,6 +5168,7 @@ const updateOwnerHandler = async (req, res) => {
     email:            z.string().email().optional().nullable(),
     phone:            z.string().optional().nullable(),
     apartmentNumber:  z.string().min(1).optional(),
+    unitLabelOverride: z.string().trim().min(2).max(80).nullable().optional(),
     participationPct: z.number().min(0).max(100).optional(),
     fixedFeeOverride: z.number().min(0).nullable().optional(),
     fixedFeeNotes:    z.string().nullable().optional(),
@@ -5093,9 +5194,10 @@ const updateOwnerHandler = async (req, res) => {
          participation_pct = COALESCE($7, participation_pct),
          fixed_fee_override = CASE WHEN $8 THEN $9 ELSE fixed_fee_override END,
          fixed_fee_notes    = CASE WHEN $10 THEN $11 ELSE fixed_fee_notes END,
-         is_active         = COALESCE($12, is_active),
-         updated_by        = $13
-       WHERE id = $14
+         unit_label_override = CASE WHEN $12 THEN $13 ELSE unit_label_override END,
+         is_active         = COALESCE($14, is_active),
+         updated_by        = $15
+       WHERE id = $16
        RETURNING ${OWNER_COLS}`,
       [
         data.fullName || null,
@@ -5107,6 +5209,8 @@ const updateOwnerHandler = async (req, res) => {
         data.fixedFeeOverride ?? null,
         Object.prototype.hasOwnProperty.call(data, 'fixedFeeNotes'),
         data.fixedFeeNotes ?? null,
+        Object.prototype.hasOwnProperty.call(data, 'unitLabelOverride'),
+        data.unitLabelOverride ?? null,
         data.isActive ?? null, req.user.id, req.params.id,
       ]
     );
@@ -5195,9 +5299,9 @@ router.post('/owners/:id/mora/payments', authorizePermission('condo_morosidad.re
     throw new AppError(`El abono excede la mora disponible de $${currentMora.toFixed(2)}`, 400);
   }
 
-  const folder = `habbita/condominio/comprobantes/mora/${data.paymentDate.slice(0, 7)}`;
+  const folder = paymentProofFolder('mora', data.paymentDate.slice(0, 7));
   const { url, publicId } = await uploadToCloudinary(
-    req.file.buffer, folder, req.file.mimetype, req.file.originalname
+    req.file.buffer, folder, req.file.mimetype, paymentProofFilename(owner.unit_number, req.file.originalname)
   );
   const client = await getClient();
   try {
@@ -5382,7 +5486,7 @@ router.post('/movements/scan', authorizeAnyPermission('condo_period_detail.scan_
   // vez y todos los pagos confirmados desde esta importación lo referencian.
   const movementProof = await uploadToCloudinary(
     req.file.buffer,
-    `habbita/condominio/movimientos/${periodId}`,
+    movementProofFolder(periodId),
     req.file.mimetype,
     req.file.originalname
   );
@@ -5886,16 +5990,20 @@ async function getPaymentRecordReceiptData(recordId) {
             pr.amount_for_mora::float AS "amountForMora", pr.payment_date AS "paymentDate",
             pr.proof_url AS "proofUrl", pr.proof_public_id AS "proofPublicId",
             pr.notes, pr.source_type AS "sourceType", pr.source_reference AS "sourceReference",
-            pr.created_at AS "createdAt",
+            pr.created_at AS "createdAt", tx.receipt_number AS "receiptNumber",
+            registered_user.email AS "registeredByName",
             o.name AS "ownerName", o.email AS "ownerEmail", o.unit_number AS "unitNumber",
             cep.month, cep.year,
             cfg.name AS "condoName", cfg.admin_email AS "condoAdminEmail",
             cfg.module_label AS "moduleLabel",
             cfg.legal_name AS "legalName", cfg.logo_url AS "logoUrl",
-            cfg.unit_label AS "unitLabel", cfg.unit_label_short AS "unitLabelShort"
+            COALESCE(o.unit_label_override, cfg.unit_label) AS "unitLabel",
+            COALESCE(o.unit_label_override, cfg.unit_label_short) AS "unitLabelShort"
      FROM aliquot_payment_records pr
      JOIN condo_owners o ON o.id = pr.owner_id
      JOIN condo_expense_periods cep ON cep.id = pr.period_id
+     LEFT JOIN aliquot_payment_transactions tx ON tx.id = pr.transaction_id
+     LEFT JOIN users registered_user ON registered_user.id = COALESCE(tx.registered_by, pr.registered_by)
      LEFT JOIN condo_config cfg ON TRUE
      WHERE pr.id = $1`,
     [recordId]
@@ -5938,7 +6046,7 @@ async function getPaymentRecordReceiptData(recordId) {
 async function getPaymentTransactionReceiptData(transactionId) {
   await ensureCondoBrandingConfigSchema();
   const { rows } = await query(
-    `SELECT tx.id,
+    `SELECT tx.id, tx.receipt_number AS "receiptNumber",
             tx.owner_id AS "ownerId",
             tx.amount::float AS amount,
             COALESCE((
@@ -5961,15 +6069,17 @@ async function getPaymentTransactionReceiptData(transactionId) {
             tx.notes,
             tx.source_type AS "sourceType",
             tx.source_reference AS "sourceReference",
-            tx.created_at AS "createdAt",
+            tx.created_at AS "createdAt", registered_user.email AS "registeredByName",
             o.name AS "ownerName", o.email AS "ownerEmail", o.unit_number AS "unitNumber",
             primary_period.month, primary_period.year,
             cfg.name AS "condoName", cfg.admin_email AS "condoAdminEmail",
             cfg.module_label AS "moduleLabel",
             cfg.legal_name AS "legalName", cfg.logo_url AS "logoUrl",
-            cfg.unit_label AS "unitLabel", cfg.unit_label_short AS "unitLabelShort"
+            COALESCE(o.unit_label_override, cfg.unit_label) AS "unitLabel",
+            COALESCE(o.unit_label_override, cfg.unit_label_short) AS "unitLabelShort"
      FROM aliquot_payment_transactions tx
      JOIN condo_owners o ON o.id = tx.owner_id
+     LEFT JOIN users registered_user ON registered_user.id = tx.registered_by
      LEFT JOIN condo_config cfg ON TRUE
      LEFT JOIN LATERAL (
        SELECT cep.month, cep.year
@@ -7057,7 +7167,8 @@ router.post('/payments/:paymentId/register', authorizeAnyPermission('condo_perio
   }).parse(req.body);
 
   const apRes = await query(
-    `SELECT ap.*, cep.status AS period_status, o.mora_amount::float AS owner_mora_amount
+    `SELECT ap.*, cep.status AS period_status, o.mora_amount::float AS owner_mora_amount,
+            o.unit_number AS owner_unit_number
      FROM aliquot_payments ap
      JOIN condo_expense_periods cep ON cep.id = ap.period_id
      JOIN condo_owners o ON o.id = ap.owner_id
@@ -7095,9 +7206,9 @@ router.post('/payments/:paymentId/register', authorizeAnyPermission('condo_perio
   if (req.file) {
     uploadedProof = await uploadToCloudinary(
       req.file.buffer,
-      `habbita/condominio/comprobantes/${String(paymentDate).slice(0, 7)}`,
+      paymentProofFolder(String(paymentDate).slice(0, 7)),
       req.file.mimetype,
-      req.file.originalname
+      paymentProofFilename(ap.owner_unit_number, req.file.originalname)
     );
   }
 
@@ -7423,6 +7534,7 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
     sharedMovementProof &&
     !data.movementProofPublicId.startsWith('habbita/condominio/movimientos/') &&
     !data.movementProofPublicId.startsWith('rrhh-admin/condominio/movimientos/') &&
+    !data.movementProofPublicId.startsWith(`${cloudinaryRootFolder()}/movimientos/`) &&
     !data.movementProofPublicId.startsWith(`${MOVEMENT_EXCEL_CLOUDINARY_FOLDER}/`)
   ) {
     throw new AppError('La referencia al archivo de movimientos no es válida', 400);
@@ -7441,7 +7553,8 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
 
   const apRes = await query(
     `SELECT ap.*, cep.month, cep.year, cep.status AS period_status,
-            o.mora_amount::float AS owner_mora_amount
+            o.mora_amount::float AS owner_mora_amount,
+            o.unit_number AS owner_unit_number
      FROM aliquot_payments ap
      JOIN condo_expense_periods cep ON cep.id = ap.period_id
      JOIN condo_owners o ON o.id = ap.owner_id
@@ -7480,9 +7593,9 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
     ? { url: data.movementProofUrl, publicId: data.movementProofPublicId }
     : await uploadToCloudinary(
       req.file.buffer,
-      `habbita/condominio/comprobantes/${expectedMonth}`,
+      paymentProofFolder(expectedMonth),
       req.file.mimetype,
-      req.file.originalname
+      paymentProofFilename(ap.owner_unit_number, req.file.originalname)
     );
   const { url, publicId } = proof;
   const sourceType = data.movementSourceType === 'BANK_MOVEMENT' ? 'BANK_MOVEMENT' : 'OCR';
@@ -7679,7 +7792,13 @@ router.delete('/extras/:extraId', authorizeAnyPermission('condo_period_detail.de
 router.post('/payments/:paymentId/proof', authorizeAnyPermission('condo_period_detail.upload', 'condo_payments.upload'), uploadSingle, async (req, res) => {
   if (!req.file) throw new AppError('Archivo requerido', 400);
 
-  const apRes = await query('SELECT * FROM aliquot_payments WHERE id = $1', [req.params.paymentId]);
+  const apRes = await query(
+    `SELECT ap.*, o.unit_number AS owner_unit_number
+     FROM aliquot_payments ap
+     JOIN condo_owners o ON o.id = ap.owner_id
+     WHERE ap.id = $1`,
+    [req.params.paymentId]
+  );
   const ap = apRes.rows[0];
   if (!ap) throw new AppError('Pago no encontrado', 404);
 
@@ -7716,9 +7835,9 @@ router.post('/payments/:paymentId/proof', authorizeAnyPermission('condo_period_d
   }
 
   const month = String(ap.created_at).slice(0, 7);
-  const folder = `habbita/condominio/comprobantes/${month}`;
+  const folder = paymentProofFolder(month);
   const { url, publicId } = await uploadToCloudinary(
-    req.file.buffer, folder, req.file.mimetype, req.file.originalname
+    req.file.buffer, folder, req.file.mimetype, paymentProofFilename(ap.owner_unit_number, req.file.originalname)
   );
 
   const newStatus = ap.status === 'PENDING' && parseFloat(ap.paid_amount) > 0.01 ? 'PARTIAL' : ap.status;
@@ -8140,13 +8259,112 @@ router.post('/payment-records/:recordId/send-email', authorizeAnyPermission('con
 
 // ── Morosidad ─────────────────────────────────────────────────
 
+// GET /condominium/reports/morosidad.pdf
+router.get('/reports/morosidad.pdf', authorizeAnyPermission('condo_reports.download_pdf', 'condo_morosidad.view'), async (_req, res) => {
+  await ensureCondoBrandingConfigSchema();
+  const { rows: owners } = await query(
+    `SELECT o.name AS "fullName", o.unit_number AS "apartmentNumber", o.phone,
+            earliest_debt.month AS "debtMonth", earliest_debt.year AS "debtYear",
+            GREATEST(
+              0,
+              o.mora_amount,
+              COALESCE((
+                SELECT SUM(GREATEST(0, ap.aliquot_amount + COALESCE((
+                  SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id
+                ), 0) - ap.paid_amount))
+                FROM aliquot_payments ap
+                WHERE ap.owner_id = o.id AND ap.status IN ('OVERDUE', 'PARTIAL')
+              ), 0)
+            )::float AS "portfolioTotal"
+     FROM condo_owners o
+     LEFT JOIN LATERAL (
+       SELECT cep.month, cep.year
+       FROM aliquot_payments ap
+       JOIN condo_expense_periods cep ON cep.id = ap.period_id
+       WHERE ap.owner_id = o.id
+         AND ap.status IN ('OVERDUE', 'PARTIAL')
+         AND GREATEST(0, ap.aliquot_amount + COALESCE((
+           SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id
+         ), 0) - ap.paid_amount) > 0
+       ORDER BY cep.year ASC, cep.month ASC
+       LIMIT 1
+     ) earliest_debt ON TRUE
+     WHERE o.mora_amount > 0 OR EXISTS (
+       SELECT 1 FROM aliquot_payments ap
+       WHERE ap.owner_id = o.id AND ap.status IN ('OVERDUE', 'PARTIAL')
+     )
+     ORDER BY o.unit_number ASC, o.name ASC`
+  );
+  const [{ rows: configRows }, { rows: periodRangeRows }] = await Promise.all([
+    query('SELECT name, module_label, unit_label, legal_name, logo_url FROM condo_config LIMIT 1'),
+    query(`SELECT
+      TO_CHAR(MIN(MAKE_DATE(year::int, month::int, 1)), 'DD/MM/YYYY') AS "fromDate",
+      TO_CHAR(COALESCE(
+        MAX((MAKE_DATE(year::int, month::int, 1) + INTERVAL '1 month - 1 day')::date)
+          FILTER (WHERE status = 'CLOSED'),
+        MAX((MAKE_DATE(year::int, month::int, 1) + INTERVAL '1 month - 1 day')::date)
+      ), 'DD/MM/YYYY') AS "toDate"
+      FROM condo_expense_periods`),
+  ]);
+  const cfg = configRows[0] || {};
+  const pdfBuffer = await generateMorosidadReportPdf({
+    condoName: cfg.name,
+    moduleLabel: cfg.module_label || 'Condominio',
+    legalName: cfg.legal_name || '',
+    logoUrl: cfg.logo_url || '',
+    unitLabel: cfg.unit_label || 'Unidad',
+    owners: owners.map(owner => ({
+      ...owner,
+      debtSince: owner.debtMonth && owner.debtYear
+        ? `${MONTHS_ES[owner.debtMonth]} ${owner.debtYear}`
+        : 'Sin período',
+    })),
+    fromDate: periodRangeRows[0]?.fromDate || '—',
+    toDate: periodRangeRows[0]?.toDate || '—',
+  });
+  res.set({
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `attachment; filename="reporte-morosidad-${new Date().toISOString().slice(0, 10)}.pdf"`,
+  });
+  res.send(pdfBuffer);
+});
+
 // GET /condominium/reports/morosidad  (alias /morosidad para compatibilidad)
-const morosidadHandler = async (_req, res) => {
+const morosidadHandler = async (req, res) => {
+  const filters = z.object({
+    search: z.string().trim().min(2).max(120).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  }).parse(req.query);
+  const searchMode = !!filters.search;
+  const conditions = [`(
+    o.mora_amount > 0 OR EXISTS (
+      SELECT 1 FROM aliquot_payments ap
+      WHERE ap.owner_id = o.id AND ap.status IN ('OVERDUE', 'PARTIAL')
+    )
+  )`];
+  const params = [];
+  if (filters.search) {
+    params.push(`%${filters.search}%`);
+    conditions.push(`(
+      o.name ILIKE $${params.length}
+      OR o.document_number ILIKE $${params.length}
+      OR o.email ILIKE $${params.length}
+      OR o.phone ILIKE $${params.length}
+      OR o.unit_number ILIKE $${params.length}
+    )`);
+  }
+  const where = `WHERE ${conditions.join(' AND ')}`;
+  const countParams = [...params];
+  const pagination = searchMode
+    ? `LIMIT $${params.push(filters.limit)} OFFSET $${params.push((filters.page - 1) * filters.limit)}`
+    : '';
   const { rows } = await query(
     `SELECT
        o.id,
        o.name              AS "fullName",
        o.unit_number       AS "apartmentNumber",
+       o.document_number   AS "documentNumber",
        o.email,
        o.phone,
        o.mora_amount::float AS "moraAmount",
@@ -8215,15 +8433,25 @@ const morosidadHandler = async (_req, res) => {
          ) mora_payment
        ), '[]'::json)       AS "moraPayments"
      FROM condo_owners o
-     WHERE o.mora_amount > 0 OR EXISTS (
-       SELECT 1 FROM aliquot_payments ap
-       WHERE ap.owner_id = o.id AND ap.status IN ('OVERDUE', 'PARTIAL')
-     ) OR EXISTS (
-       SELECT 1 FROM mora_payment_records mr WHERE mr.owner_id = o.id
-     )
-     ORDER BY o.mora_amount DESC`
+     ${where}
+     ORDER BY o.mora_amount DESC
+     ${pagination}`,
+    params
   );
-  success(res, rows);
+  if (!searchMode) return success(res, rows);
+
+  const { rows: countRows } = await query(
+    `SELECT COUNT(*)::int AS total FROM condo_owners o ${where}`,
+    countParams
+  );
+  const total = countRows[0]?.total || 0;
+  success(res, {
+    rows,
+    total,
+    page: filters.page,
+    limit: filters.limit,
+    totalPages: Math.max(1, Math.ceil(total / filters.limit)),
+  });
 };
 router.get('/morosidad',         authorizePermission('condo_morosidad.view'), morosidadHandler);
 router.get('/reports/morosidad', authorizePermission('condo_morosidad.view'), morosidadHandler);

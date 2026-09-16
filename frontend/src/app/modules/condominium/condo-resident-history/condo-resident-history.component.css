@@ -145,35 +145,17 @@
 }
 
 .tables-tabs-panel {
-  flex: 1;
-  min-height: 280px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: hidden;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   background: #ffffff;
 }
 
-.tab-table-panel {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-}
-
-.table-scroll {
-  flex: 1;
-  max-height: calc(100vh - 280px);
-  min-height: 0;
-  box-sizing: border-box;
-  overflow: auto;
-  padding-bottom: 1.5rem;
-}
-
-.account-panel .table-scroll {
-  max-height: calc(100vh - 340px);
-}
+.tab-table-panel{display:flex;flex:1;flex-direction:column;height:100%;min-height:0;padding:0;border:0}
+.table-scroll{flex:1;max-height:calc(100vh - 292px);min-height:220px;box-sizing:border-box;overflow:auto}
+.account-panel .table-scroll{max-height:calc(100vh - 372px)}
 
 .section-title {
   justify-content: space-between;
@@ -309,6 +291,7 @@
   flex: 1;
   flex-direction: column;
   min-height: 0;
+  box-sizing: border-box;
   padding: .65rem;
   overflow: hidden;
 }
@@ -319,9 +302,17 @@
 
 :host ::ng-deep .resident-history-tabs .p-tabview-panel:not([hidden]) {
   flex: 1;
-  display: block;
+  display: flex;
+  height: 100%;
   min-height: 0;
   overflow: hidden;
+}
+
+:host ::ng-deep .table-scroll p-table{display:block}
+:host ::ng-deep .table-scroll table{width:100%!important}
+
+:host ::ng-deep .table-scroll .p-datatable-wrapper {
+  overflow: visible;
 }
 
 :host ::ng-deep .table-scroll .p-datatable-thead > tr > th {
@@ -330,15 +321,18 @@
   z-index: 1;
 }
 
+:host ::ng-deep .agreement-inner-table .p-datatable-wrapper {
+  max-height: 300px;
+  overflow: auto;
+}
+
+.agreement-detail-card{border:1px solid #e2e8f0;border-radius:8px;padding:.7rem;background:#fff}.agreement-card-header{display:flex;gap:.65rem;align-items:flex-start;margin-bottom:.55rem}.agreement-card-header strong{display:block;color:#0f172a}.agreement-card-header span{display:block;margin-top:.15rem;color:#64748b;font-size:.8rem}.agreement-inline-summary{display:flex;align-items:center;gap:.45rem;flex:1 1 auto;flex-wrap:wrap}.agreement-inline-summary span{display:inline-flex;align-items:center;gap:.25rem;min-height:28px;padding:.28rem .48rem;border:1px solid #e2e8f0;border-radius:6px;background:#f8fafc;white-space:nowrap}.agreement-inline-summary strong{color:#1e3a5f;font-size:.82rem}.agreement-notes{display:grid;gap:.2rem;margin-bottom:.5rem;padding:.55rem .65rem;border-radius:8px;background:#f8fafc;color:#475569;font-size:.84rem}:host ::ng-deep .agreement-nested-tabs .p-tabview-nav-link{padding:.55rem .75rem;font-size:.86rem}:host ::ng-deep .agreement-nested-tabs .p-tabview-panels{padding:.55rem 0 0}
+
 .empty-state.compact {
   min-height: 90px;
 }
 
-.resident-payment-dialog {
-  display: flex;
-  flex-direction: column;
-  gap: .85rem;
-}
+.resident-payment-dialog{display:flex;flex-direction:column;gap:.85rem}
 
 .payment-context,
 .mora-dialog-summary {
@@ -358,6 +352,8 @@
   color: #64748b;
   font-size: .9rem;
 }
+
+.resident-payment-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.6rem}
 
 .field {
   display: flex;
@@ -483,13 +479,25 @@
   }
 
   .account-filters,
+  .payment-application-grid,
+  .resident-payment-fields,
   .mora-dialog-summary,
   .lookup-metrics {
     grid-template-columns: 1fr;
   }
 
+  .agreement-card-header {
+    flex-direction: column;
+  }
+
   .tables-tabs-panel {
     min-height: 520px;
+  }
+
+  .table-scroll,
+  .account-panel .table-scroll {
+    height: 60vh;
+    max-height: 60vh;
   }
 
   .payments-search {
@@ -500,4 +508,14 @@
     height: 72vh;
     min-height: 360px;
   }
+}
+
+.agreement-application {
+  color: #1d4ed8;
+  font-size: .82rem;
+  margin-bottom: .25rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
 }

@@ -274,6 +274,25 @@ export interface CondoPeriodProvision {
 }
 
 export type PaymentStatus = 'PENDING' | 'PARTIAL' | 'PAID' | 'OVERDUE';
+export type AgreementStatus = 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
+export type AgreementInstallmentStatus = PaymentStatus;
+
+export interface PaymentAgreementEligiblePeriod {
+  paymentId: string; month: number; year: number; periodType?: CondoPeriodType;
+  periodConcept?: string; totalDue: number; paidAmount: number; pendingAmount: number;
+}
+export interface PaymentAgreementInstallment {
+  id?: string; installmentNo?: number; dueDate: string; amount: number; paidAmount?: number;
+  computedStatus?: AgreementInstallmentStatus;
+}
+export interface PaymentAgreement {
+  id: string; ownerId: string; ownerName: string; apartmentNumber: string;
+  agreementNumber: string; paymentPlanType: 'MONTHLY' | 'CUSTOM'; totalAmount: number;
+  paidAmount?: number; pendingAmount?: number; installmentsTotal?: number; overdueInstallments?: number;
+  status: AgreementStatus; notarizedAt: string; notaryReference?: string | null; notes?: string | null;
+  periods?: Array<{ id: string; paymentId: string; amount: number; month: number; year: number; periodConcept?: string }>;
+  installments?: PaymentAgreementInstallment[]; createdAt: string;
+}
 export type AliquotEmailSendStatus = 'NOT_SENT' | 'QUEUED' | 'SENDING' | 'SENT' | 'FAILED' | 'SKIPPED_NO_EMAIL';
 
 export interface PaymentExtra {
@@ -373,6 +392,7 @@ export interface PaymentTransactionPeriodApplication {
   amount: number;
   amountForPeriod: number;
   amountForMora: number;
+  pendingAmount?: number | null;
   paymentDate: string;
   dataOrigin?: CondoDataOrigin;
   isLegacy?: boolean;
@@ -402,6 +422,7 @@ export interface AliquotPaymentTransaction {
   amount: number;
   amountForPeriod: number;
   amountForMora: number;
+  amountForAgreement?: number;
   unappliedAmount: number;
   paymentDate: string;
   paymentMethod?: string;
@@ -418,6 +439,7 @@ export interface AliquotPaymentTransaction {
   legacyNotice?: string | null;
   periodApplications: PaymentTransactionPeriodApplication[];
   moraApplications: PaymentTransactionMoraApplication[];
+  agreementApplications?: Array<{ id: string; installmentId: string; agreementId: string; agreementNumber: string; installmentNo: number; dueDate: string; amount: number; pendingAmount?: number | null }>;
   createdAt: string;
   updatedAt: string;
 }
@@ -428,6 +450,7 @@ export interface AliquotPaymentTransactionsResponse {
     totalAmount: number;
     totalForPeriod: number;
     totalForMora: number;
+    totalForAgreement?: number;
     totalUnapplied: number;
   };
 }

@@ -1343,7 +1343,8 @@ async function applyMoraPayment(client, {
             ), 0))::float AS period_due
      FROM aliquot_payments ap
      JOIN condo_expense_periods cep ON cep.id = ap.period_id
-      WHERE ap.owner_id = $1 AND ap.status IN ('OVERDUE', 'PARTIAL')
+      WHERE ap.owner_id = $1
+       AND (ap.status = 'OVERDUE' OR (ap.status = 'PARTIAL' AND cep.status = 'CLOSED'))
      ORDER BY cep.year ASC, cep.month ASC
      FOR UPDATE OF ap`,
     [ownerId]
@@ -1411,6 +1412,72 @@ async function applyMoraPayment(client, {
   );
   invalidateCondoPeriodsCache();
   return recordIds;
+}
+
+// Aplica una transferencia a cuotas de convenio. El estado "VENCIDO" se
+// deriva de la fecha límite al consultar; no depende de un cron ni modifica
+// la deuda original que ya fue liquidada legalmente al crear el convenio.
+async function applyAgreementPayment(client, { ownerId, amount, paymentDate, transactionId, registeredBy }) {
+  if (amount <= 0.01) return [];
+  const { rows } = await client.query(
+    `SELECT i.*, a.agreement_number
+     FROM condo_payment_agreement_installments i
+     JOIN condo_payment_agreements a ON a.id = i.agreement_id
+     WHERE a.owner_id = $1 AND a.status = 'ACTIVE'
+       AND i.status IN ('PENDING', 'PARTIAL')
+       AND i.due_date < (date_trunc('month', CURRENT_DATE) + INTERVAL '1 month')::date
+     ORDER BY CASE WHEN i.due_date < CURRENT_DATE THEN 0 ELSE 1 END,
+              i.due_date ASC, i.installment_no ASC
+     FOR UPDATE OF i, a`,
+    [ownerId]
+  );
+  let remaining = Number(amount);
+  const applications = [];
+  for (const installment of rows) {
+    if (remaining <= 0.01) break;
+    const pending = Math.max(0, Number(installment.amount) - Number(installment.paid_amount));
+    if (pending <= 0.01) continue;
+    const applied = Math.min(remaining, pending);
+    const paid = Number(installment.paid_amount) + applied;
+    const status = paid >= Number(installment.amount) - 0.01 ? 'PAID' : 'PARTIAL';
+    await client.query(
+      `UPDATE condo_payment_agreement_installments
+       SET paid_amount = $1, status = $2, updated_by = $3 WHERE id = $4`,
+      [paid, status, registeredBy, installment.id]
+    );
+    const applicationId = newId();
+    await client.query(
+      `INSERT INTO condo_payment_agreement_applications
+       (id, transaction_id, installment_id, amount, payment_date, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6)`,
+      [applicationId, transactionId, installment.id, applied, paymentDate, registeredBy]
+    );
+    applications.push({ id: applicationId, installmentId: installment.id, amount: applied });
+    remaining -= applied;
+  }
+  await client.query(
+    `UPDATE condo_payment_agreements a SET status = 'COMPLETED', updated_by = $1
+     WHERE a.owner_id = $2 AND a.status = 'ACTIVE'
+       AND NOT EXISTS (
+         SELECT 1 FROM condo_payment_agreement_installments i
+         WHERE i.agreement_id = a.id AND i.paid_amount < i.amount - 0.01
+       )`,
+    [registeredBy, ownerId]
+  );
+  return applications;
+}
+
+async function getPayableAgreementBalance(db, ownerId) {
+  const { rows } = await db.query(
+    `SELECT COALESCE(SUM(GREATEST(0, i.amount - i.paid_amount)), 0)::float AS amount
+     FROM condo_payment_agreement_installments i
+     JOIN condo_payment_agreements a ON a.id = i.agreement_id
+     WHERE a.owner_id = $1 AND a.status = 'ACTIVE'
+       AND i.status IN ('PENDING', 'PARTIAL')
+       AND i.due_date < (date_trunc('month', CURRENT_DATE) + INTERVAL '1 month')::date`,
+    [ownerId]
+  );
+  return Number(rows[0]?.amount || 0);
 }
 
 async function createAliquotPaymentTransaction(client, {
@@ -3792,6 +3859,139 @@ router.post('/config/logo', authorizePermission('condo_config.update'), uploadSi
 
 // ── Propietarios ──────────────────────────────────────────────
 
+// ── Convenios de pago ─────────────────────────────────────────
+
+const agreementInstallmentSchema = z.object({
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  amount: z.number().positive(),
+});
+
+const agreementCreateSchema = z.object({
+  ownerId: z.string().min(1).max(36),
+  paymentPlanType: z.enum(['MONTHLY', 'CUSTOM']),
+  periodIds: z.array(z.string().min(1).max(36)).min(1),
+  installments: z.array(agreementInstallmentSchema).min(1),
+  notarizedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  notaryReference: z.string().trim().max(160).optional().nullable(),
+  notes: z.string().trim().max(2000).optional().nullable(),
+});
+
+function agreementSelectColumns() {
+  return `a.id, a.owner_id AS "ownerId", a.agreement_number AS "agreementNumber",
+    a.payment_plan_type AS "paymentPlanType", a.total_amount::float AS "totalAmount",
+    a.status, a.notarized_at AS "notarizedAt", a.notary_reference AS "notaryReference",
+    a.notes, a.created_at AS "createdAt", a.updated_at AS "updatedAt",
+    o.name AS "ownerName", o.unit_number AS "apartmentNumber"`;
+}
+
+// GET /condominium/agreements. `computedStatus` is intentionally calculated
+// here so a fee becomes expired immediately after its due date.
+router.get('/agreements', authorizePermission('condo_agreements.view'), async (req, res) => {
+  const filters = z.object({ ownerId: z.string().max(36).optional(), status: z.enum(['ACTIVE', 'COMPLETED', 'CANCELLED']).optional() }).parse(req.query);
+  const params = [];
+  const clauses = [];
+  if (filters.ownerId) { params.push(filters.ownerId); clauses.push(`a.owner_id = $${params.length}`); }
+  if (filters.status) { params.push(filters.status); clauses.push(`a.status = $${params.length}`); }
+  const { rows } = await query(
+    `SELECT ${agreementSelectColumns()},
+       COALESCE((SELECT SUM(i.amount) FROM condo_payment_agreement_installments i WHERE i.agreement_id = a.id), 0)::float AS "installmentsTotal",
+       COALESCE((SELECT SUM(i.paid_amount) FROM condo_payment_agreement_installments i WHERE i.agreement_id = a.id), 0)::float AS "paidAmount",
+       COALESCE((SELECT SUM(GREATEST(0, i.amount - i.paid_amount)) FROM condo_payment_agreement_installments i WHERE i.agreement_id = a.id), 0)::float AS "pendingAmount",
+       (SELECT COUNT(*)::int FROM condo_payment_agreement_installments i WHERE i.agreement_id = a.id AND i.paid_amount < i.amount - .01 AND i.due_date < CURRENT_DATE) AS "overdueInstallments"
+     FROM condo_payment_agreements a JOIN condo_owners o ON o.id = a.owner_id
+     ${clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''}
+     ORDER BY CASE WHEN a.status = 'ACTIVE' THEN 0 ELSE 1 END, a.created_at DESC`, params
+  );
+  success(res, rows);
+});
+
+// GET /condominium/agreements/eligible-periods/:ownerId
+router.get('/agreements/eligible-periods/:ownerId', authorizePermission('condo_agreements.create'), async (req, res) => {
+  const { rows } = await query(
+    `SELECT ap.id AS "paymentId", cep.month, cep.year, cep.period_type AS "periodType", cep.period_concept AS "periodConcept",
+       (ap.aliquot_amount + COALESCE((SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id), 0))::float AS "totalDue",
+       ap.paid_amount::float AS "paidAmount",
+       GREATEST(0, ap.aliquot_amount + COALESCE((SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id), 0) - ap.paid_amount)::float AS "pendingAmount"
+     FROM aliquot_payments ap
+     JOIN condo_expense_periods cep ON cep.id = ap.period_id
+     LEFT JOIN condo_payment_agreement_periods gap ON gap.payment_id = ap.id
+     WHERE ap.owner_id = $1 AND (ap.status = 'OVERDUE' OR (ap.status = 'PARTIAL' AND cep.status = 'CLOSED')) AND gap.id IS NULL
+       AND GREATEST(0, ap.aliquot_amount + COALESCE((SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id), 0) - ap.paid_amount) > .01
+     ORDER BY cep.year ASC, cep.month ASC`,
+    [req.params.ownerId]
+  );
+  success(res, rows);
+});
+
+// GET /condominium/agreements/:id
+router.get('/agreements/:id', authorizePermission('condo_agreements.view'), async (req, res) => {
+  const header = await query(`SELECT ${agreementSelectColumns()} FROM condo_payment_agreements a JOIN condo_owners o ON o.id = a.owner_id WHERE a.id = $1`, [req.params.id]);
+  if (!header.rows[0]) throw new AppError('Convenio no encontrado', 404);
+  const [periods, installments] = await Promise.all([
+    query(`SELECT gap.id, gap.payment_id AS "paymentId", gap.amount::float AS amount, cep.month, cep.year, cep.period_concept AS "periodConcept"
+           FROM condo_payment_agreement_periods gap JOIN aliquot_payments ap ON ap.id = gap.payment_id
+           JOIN condo_expense_periods cep ON cep.id = ap.period_id WHERE gap.agreement_id = $1 ORDER BY cep.year, cep.month`, [req.params.id]),
+    query(`SELECT i.id, i.installment_no AS "installmentNo", i.due_date AS "dueDate", i.amount::float AS amount, i.paid_amount::float AS "paidAmount",
+             CASE WHEN i.paid_amount >= i.amount - .01 THEN 'PAID' WHEN i.due_date < CURRENT_DATE THEN 'OVERDUE' WHEN i.paid_amount > 0 THEN 'PARTIAL' ELSE 'PENDING' END AS "computedStatus"
+           FROM condo_payment_agreement_installments i WHERE i.agreement_id = $1 ORDER BY i.installment_no`, [req.params.id]),
+  ]);
+  success(res, { ...header.rows[0], periods: periods.rows, installments: installments.rows });
+});
+
+// POST /condominium/agreements
+router.post('/agreements', authorizePermission('condo_agreements.create'), async (req, res) => {
+  const data = agreementCreateSchema.parse(req.body);
+  const installmentTotal = data.installments.reduce((sum, item) => sum + Number(item.amount), 0);
+  if (data.paymentPlanType === 'MONTHLY') {
+    const values = data.installments.map(item => Number(item.amount));
+    if (values.some(value => Math.abs(value - values[0]) > 0.01)) throw new AppError('Las cuotas mensuales deben tener el mismo valor', 400);
+  }
+  if (new Set(data.periodIds).size !== data.periodIds.length) throw new AppError('No repitas períodos en el convenio', 400);
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    const owner = await client.query('SELECT id FROM condo_owners WHERE id = $1 FOR UPDATE', [data.ownerId]);
+    if (!owner.rows[0]) throw new AppError('Propietario no encontrado', 404);
+    const debts = await client.query(
+      `SELECT ap.id, ap.owner_id, ap.paid_amount, ap.aliquot_amount,
+       (ap.aliquot_amount + COALESCE((SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id), 0))::float AS total_due
+       FROM aliquot_payments ap LEFT JOIN condo_payment_agreement_periods gap ON gap.payment_id = ap.id
+       JOIN condo_expense_periods cep ON cep.id = ap.period_id
+       WHERE ap.id = ANY($1) AND ap.owner_id = $2 AND (ap.status = 'OVERDUE' OR (ap.status = 'PARTIAL' AND cep.status = 'CLOSED')) AND gap.id IS NULL FOR UPDATE OF ap`,
+      [data.periodIds, data.ownerId]
+    );
+    if (debts.rows.length !== data.periodIds.length) throw new AppError('Alguno de los períodos ya no está disponible para convenio', 409);
+    const debtTotal = debts.rows.reduce((sum, debt) => sum + Math.max(0, Number(debt.total_due) - Number(debt.paid_amount)), 0);
+    if (Math.abs(debtTotal - installmentTotal) > 0.01) {
+      throw new AppError(`Las cuotas deben sumar exactamente la mora seleccionada ($${debtTotal.toFixed(2)})`, 400);
+    }
+    const agreementId = newId();
+    const agreementNumber = `CV-${new Date().getFullYear()}-${agreementId.slice(0, 8).toUpperCase()}`;
+    await client.query(`INSERT INTO condo_payment_agreements
+      (id, owner_id, agreement_number, payment_plan_type, total_amount, notarized_at, notary_reference, notes, created_by, updated_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)`,
+      [agreementId, data.ownerId, agreementNumber, data.paymentPlanType, debtTotal, data.notarizedAt, data.notaryReference || null, data.notes || null, req.user.id]);
+    for (const debt of debts.rows) {
+      const pending = Math.max(0, Number(debt.total_due) - Number(debt.paid_amount));
+      await client.query(`INSERT INTO condo_payment_agreement_periods (id, agreement_id, payment_id, amount) VALUES ($1,$2,$3,$4)`, [newId(), agreementId, debt.id, pending]);
+      await client.query(`UPDATE aliquot_payments SET paid_amount = $1, status = 'PAID', notes = concat_ws(E'\\n', notes, $2::text), updated_by = $3 WHERE id = $4`,
+        [debt.total_due, `Liquidado legalmente mediante convenio ${agreementNumber}.`, req.user.id, debt.id]);
+    }
+    for (const [index, installment] of data.installments.entries()) {
+      await client.query(`INSERT INTO condo_payment_agreement_installments
+        (id, agreement_id, installment_no, due_date, amount, created_by, updated_by) VALUES ($1,$2,$3,$4,$5,$6,$6)`,
+        [newId(), agreementId, index + 1, installment.dueDate, installment.amount, req.user.id]);
+    }
+    // Conserva mora manual sin período fuente y retira únicamente la cartera que
+    // ahora está representada por el convenio.
+    await client.query('UPDATE condo_owners SET mora_amount = GREATEST(0, mora_amount - $1), updated_by = $2 WHERE id = $3', [debtTotal, req.user.id, data.ownerId]);
+    await client.query('COMMIT');
+    success(res, { id: agreementId, agreementNumber, totalAmount: debtTotal }, 201, 'Convenio notariado creado y cartera original liquidada');
+  } catch (error) {
+    await client.query('ROLLBACK'); throw error;
+  } finally { client.release(); }
+});
+
 // GET /condominium/owners
 router.get('/owners', authorizePermission('condo_owners.view'), async (req, res) => {
   const filters = z.object({
@@ -4095,11 +4295,13 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
        tx.amount::float AS amount,
        COALESCE(period_alloc.amount_for_period, 0)::float AS "amountForPeriod",
        COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0)::float AS "amountForMora",
+       COALESCE(agreement_alloc.amount_for_agreement, 0)::float AS "amountForAgreement",
        GREATEST(
          0,
          tx.amount
            - COALESCE(period_alloc.amount_for_period, 0)
            - COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0)
+           - COALESCE(agreement_alloc.amount_for_agreement, 0)
        )::float AS "unappliedAmount",
        tx.payment_date AS "paymentDate",
        tx.payment_method AS "paymentMethod",
@@ -4115,6 +4317,7 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
        u.email AS "registeredByEmail",
        COALESCE(period_alloc.items, '[]'::json) AS "periodApplications",
        COALESCE(mora_alloc.items, '[]'::json) AS "moraApplications",
+       COALESCE(agreement_alloc.items, '[]'::json) AS "agreementApplications",
        tx.created_at AS "createdAt",
        tx.updated_at AS "updatedAt"
      FROM aliquot_payment_transactions tx
@@ -4139,6 +4342,9 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
            'amount', pr.amount::float,
            'amountForPeriod', pr.amount_for_period::float,
            'amountForMora', pr.amount_for_mora::float,
+           'pendingAmount', GREATEST(0, applied_payment.aliquot_amount + COALESCE((
+             SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = applied_payment.id
+           ), 0) - applied_payment.paid_amount)::float,
            'paymentDate', pr.payment_date,
            'dataOrigin', CASE
              WHEN cfg.operation_start_date IS NOT NULL AND pr.payment_date < cfg.operation_start_date THEN 'LEGACY'
@@ -4152,8 +4358,9 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
            END,
            'month', cep.month,
            'year', cep.year
-         ) ORDER BY cep.year ASC, cep.month ASC, pr.created_at ASC) AS items
+       ) ORDER BY cep.year ASC, cep.month ASC, pr.created_at ASC) AS items
        FROM aliquot_payment_records pr
+       JOIN aliquot_payments applied_payment ON applied_payment.id = pr.payment_id
        JOIN condo_expense_periods cep ON cep.id = pr.period_id
        WHERE pr.transaction_id = tx.id
      ) period_alloc ON TRUE
@@ -4198,6 +4405,19 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
            SELECT 1 FROM aliquot_payment_records pr WHERE pr.transaction_id = tx.id
          )
      ) direct_mora ON TRUE
+     LEFT JOIN LATERAL (
+       SELECT SUM(aa.amount) AS amount_for_agreement,
+              JSON_AGG(JSON_BUILD_OBJECT(
+                'id', aa.id, 'installmentId', i.id, 'agreementId', a.id,
+                'agreementNumber', a.agreement_number, 'installmentNo', i.installment_no,
+                'dueDate', i.due_date, 'amount', aa.amount::float,
+                'pendingAmount', GREATEST(0, i.amount - i.paid_amount)::float
+              ) ORDER BY i.due_date, i.installment_no) AS items
+       FROM condo_payment_agreement_applications aa
+       JOIN condo_payment_agreement_installments i ON i.id = aa.installment_id
+       JOIN condo_payment_agreements a ON a.id = i.agreement_id
+       WHERE aa.transaction_id = tx.id
+     ) agreement_alloc ON TRUE
      ${where}
      ORDER BY tx.payment_date DESC, tx.created_at DESC`,
     params
@@ -4212,9 +4432,10 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
     acc.totalAmount += Number(row.amount || 0);
     acc.totalForPeriod += Number(row.amountForPeriod || 0);
     acc.totalForMora += Number(row.amountForMora || 0);
+    acc.totalForAgreement += Number(row.amountForAgreement || 0);
     acc.totalUnapplied += Number(row.unappliedAmount || 0);
     return acc;
-  }, { totalAmount: 0, totalForPeriod: 0, totalForMora: 0, totalUnapplied: 0 });
+  }, { totalAmount: 0, totalForPeriod: 0, totalForMora: 0, totalForAgreement: 0, totalUnapplied: 0 });
 
   success(res, { rows: rowsWithOriginNotice, summary });
 });
@@ -4485,6 +4706,160 @@ router.get('/owners/:id/no-debt-certificate.pdf', authorizePermission('condo_rep
     'Content-Disposition': `attachment; filename="certificado-no-adeudar-${slugText(owner.apartmentNumber || owner.fullName, 'propietario')}.pdf"`,
   });
   res.send(pdfBuffer);
+});
+
+// POST /condominium/owners/:id/register-payment
+// Registra un pago general del propietario con la misma prioridad operativa:
+// convenio exigible, mora nueva y finalmente la alícuota pendiente más reciente.
+router.post('/owners/:id/register-payment', authorizeAnyPermission('condo_period_detail.register_payment', 'condo_payments.register_payment', 'condo_morosidad.register_payment'), uploadSingle, async (req, res) => {
+  if (req.file) {
+    const canUpload = await hasPermission(req.user, 'condo_period_detail.upload') ||
+      await hasPermission(req.user, 'condo_payments.upload');
+    if (!canUpload) throw new AppError('No tienes permisos para subir comprobantes', 403);
+  }
+
+  const data = z.object({
+    amount: z.preprocess(value => Number(value), z.number().positive()),
+    paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de pago inválida'),
+    sourceReference: z.string().trim().max(120).optional(),
+    notes: z.string().max(500).optional(),
+  }).parse(req.body);
+
+  const ownerRes = await query('SELECT id, COALESCE(mora_amount, 0)::float AS mora_amount FROM condo_owners WHERE id = $1', [req.params.id]);
+  const owner = ownerRes.rows[0];
+  if (!owner) throw new AppError('Propietario no encontrado', 404);
+
+  const currentPaymentRes = await query(
+    `SELECT ap.*, cep.status AS period_status, cep.month, cep.year,
+            (ap.aliquot_amount + COALESCE((
+              SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id
+            ), 0))::float AS total_due
+     FROM aliquot_payments ap
+     JOIN condo_expense_periods cep ON cep.id = ap.period_id
+     WHERE ap.owner_id = $1
+       AND ap.status IN ('PENDING', 'PARTIAL')
+       AND cep.status <> 'CLOSED'
+     ORDER BY cep.year DESC, cep.month DESC
+     LIMIT 1`,
+    [owner.id]
+  );
+  const currentPayment = currentPaymentRes.rows[0] || null;
+  const agreementAvailable = await getPayableAgreementBalance({ query }, owner.id);
+  const moraAvailable = Number(owner.mora_amount || 0);
+  const currentPeriodPending = currentPayment
+    ? Math.max(0, Number(currentPayment.total_due || 0) - Number(currentPayment.paid_amount || 0))
+    : 0;
+  const maxAllowed = agreementAvailable + moraAvailable + currentPeriodPending;
+  if (data.amount > maxAllowed + 0.01) {
+    throw new AppError(`El valor excede el saldo automático disponible ($${maxAllowed.toFixed(2)})`, 400);
+  }
+
+  const amountForAgreement = Math.min(data.amount, agreementAvailable);
+  const afterAgreement = Math.max(0, data.amount - amountForAgreement);
+  const amountForMora = Math.min(afterAgreement, moraAvailable);
+  const amountForPeriod = Math.min(Math.max(0, afterAgreement - amountForMora), currentPeriodPending);
+  if (amountForPeriod > 0.01 && !currentPayment) throw new AppError('No existe alícuota actual pendiente para aplicar el remanente', 400);
+
+  let uploadedProof = null;
+  if (req.file) {
+    uploadedProof = await uploadToCloudinary(
+      req.file.buffer,
+      `habbita/condominio/comprobantes/${data.paymentDate.slice(0, 7)}`,
+      req.file.mimetype,
+      req.file.originalname
+    );
+  }
+
+  const paymentNotes = [
+    data.notes || null,
+    amountForAgreement > 0 ? `Pago aplicado a cuotas de convenio: $${amountForAgreement.toFixed(2)}` : null,
+    amountForMora > 0 ? `Pago aplicado a mora de períodos nuevos: $${amountForMora.toFixed(2)}` : null,
+    amountForPeriod > 0 ? `Pago aplicado a alícuota actual: $${amountForPeriod.toFixed(2)}` : null,
+  ].filter(Boolean).join('\n') || null;
+
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    const paymentTransactionId = await createAliquotPaymentTransaction(client, {
+      ownerId: owner.id,
+      amount: data.amount,
+      paymentDate: data.paymentDate,
+      proofUrl: uploadedProof?.url || null,
+      proofPublicId: uploadedProof?.publicId || null,
+      notes: paymentNotes,
+      sourceType: 'MANUAL',
+      sourceReference: data.sourceReference || null,
+      registeredBy: req.user.id,
+    });
+    const agreementApplications = await applyAgreementPayment(client, {
+      ownerId: owner.id, amount: amountForAgreement, paymentDate: data.paymentDate,
+      transactionId: paymentTransactionId, registeredBy: req.user.id,
+    });
+
+    let paymentRecordId = null;
+    if (amountForPeriod > 0.01 && currentPayment) {
+      const newPaid = Number(currentPayment.paid_amount || 0) + amountForPeriod;
+      const status = newPaid >= Number(currentPayment.total_due || 0) - 0.01 ? 'PAID' : 'PARTIAL';
+      await client.query(
+        `UPDATE aliquot_payments SET
+           paid_amount = $1,
+           payment_date = $2,
+           status = $3,
+           notes = $4,
+           proof_url = COALESCE($5, proof_url),
+           proof_public_id = COALESCE($6, proof_public_id),
+           proof_uploaded_at = CASE WHEN $5::text IS NOT NULL THEN NOW() ELSE proof_uploaded_at END,
+           registered_by = $7,
+           updated_by = $7
+         WHERE id = $8`,
+        [newPaid, data.paymentDate, status, paymentNotes,
+         uploadedProof?.url || null, uploadedProof?.publicId || null, req.user.id, currentPayment.id]
+      );
+      paymentRecordId = await createAliquotPaymentRecord(client, {
+        paymentId: currentPayment.id,
+        ownerId: owner.id,
+        periodId: currentPayment.period_id,
+        amount: data.amount,
+        amountForPeriod,
+        amountForMora,
+        paymentDate: data.paymentDate,
+        proofUrl: uploadedProof?.url || null,
+        proofPublicId: uploadedProof?.publicId || null,
+        notes: paymentNotes,
+        sourceType: 'MANUAL',
+        sourceReference: data.sourceReference || null,
+        transactionId: paymentTransactionId,
+        registeredBy: req.user.id,
+      });
+    }
+
+    let moraPaymentRecordIds = [];
+    if (amountForMora > 0.01) {
+      moraPaymentRecordIds = await applyMoraPayment(client, {
+        ownerId: owner.id, amount: amountForMora, paymentDate: data.paymentDate,
+        paymentType: paymentRecordId ? 'ALIQUOT_EXCESS' : 'DIRECT',
+        sourceAliquotPaymentId: paymentRecordId ? currentPayment?.id || null : null,
+        aliquotPaymentRecordId: paymentRecordId,
+        transactionId: paymentTransactionId,
+        proofUrl: uploadedProof?.url || null, proofPublicId: uploadedProof?.publicId || null,
+        notes: 'Pago general aplicado prioritariamente a mora.', registeredBy: req.user.id,
+      });
+    }
+
+    await client.query('COMMIT');
+    success(res, {
+      paymentTransactionId, paymentRecordId, moraPaymentRecordIds, agreementApplications,
+      applied: { amountForAgreement, amountForMora, amountForPeriod },
+    }, 201, 'Pago registrado con prioridad automática');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (uploadedProof?.publicId) {
+      try { await deleteFromCloudinary(uploadedProof.publicId); } catch (_) { /* best-effort */ }
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
 });
 
 // GET /condominium/owners/:id/debt-certificate.pdf
@@ -7185,8 +7560,9 @@ router.post('/payments/:paymentId/register', authorizeAnyPermission('condo_perio
   )).rows[0].t;
   const periodPending = Math.max(0, total - parseFloat(ap.paid_amount));
   const moraAvailable = ap.owner_mora_amount;
+  const agreementAvailable = await getPayableAgreementBalance({ query }, ap.owner_id);
   const periodClosed = ap.period_status === 'CLOSED';
-  const maxAllowed = periodClosed ? moraAvailable : periodPending + moraAvailable;
+  const maxAllowed = periodClosed ? agreementAvailable + moraAvailable : agreementAvailable + periodPending + moraAvailable;
   if (paidAmount > maxAllowed + 0.01) {
     const limitLabel = periodClosed ? 'mora disponible' : 'saldo del período y la mora disponible';
     throw new AppError(`El valor excede ${limitLabel} ($${maxAllowed.toFixed(2)})`, 400);
@@ -7194,13 +7570,16 @@ router.post('/payments/:paymentId/register', authorizeAnyPermission('condo_perio
   // En períodos cerrados no se registran abonos nuevos al período; todo pago
   // debe entrar como abono a la mora acumulada. En períodos abiertos, la mora
   // histórica conserva prioridad y solo el remanente va al período actual.
-  const amountForMora = periodClosed ? paidAmount : Math.min(paidAmount, moraAvailable);
-  const amountForPeriod = periodClosed ? 0 : Math.min(Math.max(0, paidAmount - amountForMora), periodPending);
+  const amountForAgreement = Math.min(paidAmount, agreementAvailable);
+  const afterAgreement = Math.max(0, paidAmount - amountForAgreement);
+  const amountForMora = periodClosed ? afterAgreement : Math.min(afterAgreement, moraAvailable);
+  const amountForPeriod = periodClosed ? 0 : Math.min(Math.max(0, afterAgreement - amountForMora), periodPending);
   const newPaid = parseFloat(ap.paid_amount) + amountForPeriod;
   const status  = newPaid >= total ? 'PAID' : newPaid > 0 ? 'PARTIAL' : ap.status;
   const paymentNotes = [
     notes || null,
-    amountForMora > 0 ? `Pago aplicado prioritariamente a mora: $${amountForMora.toFixed(2)}` : null,
+    amountForAgreement > 0 ? `Pago aplicado a cuotas de convenio: $${amountForAgreement.toFixed(2)}` : null,
+    amountForMora > 0 ? `Pago aplicado a mora de períodos nuevos: $${amountForMora.toFixed(2)}` : null,
   ].filter(Boolean).join('\n') || null;
   let uploadedProof = null;
   if (req.file) {
@@ -7226,6 +7605,10 @@ router.post('/payments/:paymentId/register', authorizeAnyPermission('condo_perio
       sourceType: 'MANUAL',
       sourceReference: sourceReference || null,
       registeredBy: req.user.id,
+    });
+    const agreementApplications = await applyAgreementPayment(client, {
+      ownerId: ap.owner_id, amount: amountForAgreement, paymentDate,
+      transactionId: paymentTransactionId, registeredBy: req.user.id,
     });
     if (periodClosed) {
       const updateRes = await client.query(
@@ -7293,7 +7676,7 @@ router.post('/payments/:paymentId/register', authorizeAnyPermission('condo_perio
     if (uploadedProof && ap.proof_public_id && ap.proof_public_id !== uploadedProof.publicId) {
       try { await deleteProofIfUnreferenced(ap.proof_public_id); } catch (_) { /* best-effort */ }
     }
-    success(res, { ...rows[0], moraPaymentRecordIds, paymentRecordId, paymentTransactionId }, 200, `Pago registrado (${status})`);
+    success(res, { ...rows[0], agreementApplications, moraPaymentRecordIds, paymentRecordId, paymentTransactionId }, 200, `Pago registrado (${status})`);
   } catch (err) {
     await client.query('ROLLBACK');
     if (uploadedProof?.publicId) {
@@ -7406,21 +7789,25 @@ router.patch('/payment-requests/:id/review', authorizeAnyPermission('condo_perio
     const totalDue = Number(paymentRequest.aliquot_amount || 0) + Number(extras || 0);
     const periodPending = Math.max(0, totalDue - Number(paymentRequest.paid_amount || 0));
     const moraAvailable = Number(paymentRequest.owner_mora_amount || 0);
+    const agreementAvailable = await getPayableAgreementBalance(client, paymentRequest.owner_id);
     const periodClosed = paymentRequest.period_status === 'CLOSED';
     const amount = Number(paymentRequest.amount || 0);
-    const maxAllowed = periodClosed ? moraAvailable : periodPending + moraAvailable;
+    const maxAllowed = periodClosed ? agreementAvailable + moraAvailable : agreementAvailable + periodPending + moraAvailable;
     if (amount > maxAllowed + 0.01) {
       throw new AppError(`La solicitud excede el saldo actual disponible ($${maxAllowed.toFixed(2)}). Recházala o solicita corrección.`, 400);
     }
 
-    const amountForMora = periodClosed ? amount : Math.min(amount, moraAvailable);
-    const amountForPeriod = periodClosed ? 0 : Math.min(Math.max(0, amount - amountForMora), periodPending);
+    const amountForAgreement = Math.min(amount, agreementAvailable);
+    const afterAgreement = Math.max(0, amount - amountForAgreement);
+    const amountForMora = periodClosed ? afterAgreement : Math.min(afterAgreement, moraAvailable);
+    const amountForPeriod = periodClosed ? 0 : Math.min(Math.max(0, afterAgreement - amountForMora), periodPending);
     const newPaid = Number(paymentRequest.paid_amount || 0) + amountForPeriod;
     const status = newPaid >= totalDue - 0.01 ? 'PAID' : newPaid > 0 ? 'PARTIAL' : paymentRequest.payment_status;
     const reviewNote = [
       paymentRequest.notes || null,
       data.reviewNotes ? `Revisión administración: ${data.reviewNotes}` : null,
-      amountForMora > 0 ? `Pago aprobado aplicado prioritariamente a mora: $${amountForMora.toFixed(2)}` : null,
+      amountForAgreement > 0 ? `Pago aprobado aplicado a cuotas de convenio: $${amountForAgreement.toFixed(2)}` : null,
+      amountForMora > 0 ? `Pago aprobado aplicado a mora de períodos nuevos: $${amountForMora.toFixed(2)}` : null,
     ].filter(Boolean).join('\n') || null;
 
     const paymentTransactionId = await createAliquotPaymentTransaction(client, {
@@ -7433,6 +7820,10 @@ router.patch('/payment-requests/:id/review', authorizeAnyPermission('condo_perio
       sourceType: 'OWNER_REQUEST',
       ownerPaymentRequestId: paymentRequest.id,
       registeredBy: req.user.id,
+    });
+    const agreementApplications = await applyAgreementPayment(client, {
+      ownerId: paymentRequest.owner_id, amount: amountForAgreement, paymentDate: paymentRequest.payment_date,
+      transactionId: paymentTransactionId, registeredBy: req.user.id,
     });
 
     const { rows } = await client.query(
@@ -7501,7 +7892,7 @@ router.patch('/payment-requests/:id/review', authorizeAnyPermission('condo_perio
     if (paymentRequest.current_proof_public_id && paymentRequest.current_proof_public_id !== paymentRequest.proof_public_id) {
       try { await deleteProofIfUnreferenced(paymentRequest.current_proof_public_id); } catch (_) { /* best-effort */ }
     }
-    success(res, { payment: rows[0], paymentRecordId, moraPaymentRecordIds, paymentTransactionId }, 200, `Solicitud aprobada y pago registrado (${status})`);
+    success(res, { payment: rows[0], agreementApplications, paymentRecordId, moraPaymentRecordIds, paymentTransactionId }, 200, `Solicitud aprobada y pago registrado (${status})`);
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -7578,13 +7969,14 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
   const totalDue = parseFloat(ap.aliquot_amount) + extras;
   const periodPending = Math.max(0, totalDue - parseFloat(ap.paid_amount));
   const moraAvailable = ap.owner_mora_amount;
-  if (data.amount > periodPending + moraAvailable + 0.01) {
-    throw new AppError(`El valor excede el saldo del período y la mora disponible ($${(periodPending + moraAvailable).toFixed(2)})`, 400);
+  const agreementAvailable = await getPayableAgreementBalance({ query }, ap.owner_id);
+  if (data.amount > agreementAvailable + periodPending + moraAvailable + 0.01) {
+    throw new AppError(`El valor excede el saldo disponible ($${(agreementAvailable + periodPending + moraAvailable).toFixed(2)})`, 400);
   }
-  // Mantener la misma regla que el registro manual: mora antigua primero,
-  // después el período abierto al que se asignó el comprobante.
-  const amountForMora = Math.min(data.amount, moraAvailable);
-  const amountForPeriod = Math.min(Math.max(0, data.amount - amountForMora), periodPending);
+  const amountForAgreement = Math.min(data.amount, agreementAvailable);
+  const afterAgreement = Math.max(0, data.amount - amountForAgreement);
+  const amountForMora = Math.min(afterAgreement, moraAvailable);
+  const amountForPeriod = Math.min(Math.max(0, afterAgreement - amountForMora), periodPending);
   const newPaid = parseFloat(ap.paid_amount) + amountForPeriod;
   const status = newPaid >= totalDue ? 'PAID' : newPaid > 0 ? 'PARTIAL' : ap.status;
 
@@ -7613,7 +8005,8 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
     sourceReference ? `referencia ${sourceReference}` : null,
     data.ocrSenderName ? `remitente ${data.ocrSenderName}` : null,
     data.ocrBank ? `banco ${data.ocrBank}` : null,
-    amountForMora > 0 ? `pago aplicado prioritariamente a mora $${amountForMora.toFixed(2)}` : null,
+    amountForAgreement > 0 ? `pago aplicado a convenio $${amountForAgreement.toFixed(2)}` : null,
+    amountForMora > 0 ? `pago aplicado a mora de períodos nuevos $${amountForMora.toFixed(2)}` : null,
   ].filter(Boolean).join(' — ');
 
   const client = await getClient();
@@ -7659,6 +8052,10 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
       sourceReference,
       registeredBy: req.user.id,
     });
+    const agreementApplications = await applyAgreementPayment(client, {
+      ownerId: ap.owner_id, amount: amountForAgreement, paymentDate: data.paymentDate,
+      transactionId: paymentTransactionId, registeredBy: req.user.id,
+    });
 
     const paymentRecordId = await createAliquotPaymentRecord(client, {
       paymentId: ap.id,
@@ -7703,7 +8100,7 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
     if (ap.proof_public_id && ap.proof_public_id !== publicId) {
       try { await deleteProofIfUnreferenced(ap.proof_public_id); } catch (_) { /* best-effort */ }
     }
-    success(res, { ...rows[0], paymentRecordId, paymentTransactionId }, 200, `Comprobante confirmado y pago registrado (${status})`);
+    success(res, { ...rows[0], agreementApplications, paymentRecordId, paymentTransactionId }, 200, `Comprobante confirmado y pago registrado (${status})`);
   } catch (err) {
     await client.query('ROLLBACK');
     if (uploadedNewProof) {

@@ -7,7 +7,7 @@ import {
   CondoConfig, CondoExpenseItem, CondoExpenseItemsResponse,
   CondoExpensePeriod, CondoFundEntry, CondoFundSummary, CondoOwner, CondoOwnerPaymentHistoryReport, CondoPeriodExpenseItem,
   CondoPeriodFixedFee, MovementImportResult, OcrScanResult, PaymentExtra, ProvisionCatalogItem,
-  OwnerPaymentRequest, ResidentStatement,
+  OwnerPaymentRequest, ResidentStatement, PaymentAgreement, PaymentAgreementEligiblePeriod,
 } from '../models/models';
 
 export interface AliquotEmailJobStatus {
@@ -195,6 +195,20 @@ export class CondominiumService extends ApiService {
   }): Observable<AliquotPaymentTransactionsResponse> {
     return this.get('/condominium/payment-transactions', filters);
   }
+  getAgreements(filters?: { ownerId?: string; status?: 'ACTIVE' | 'COMPLETED' | 'CANCELLED' }): Observable<PaymentAgreement[]> {
+    return this.get('/condominium/agreements', filters);
+  }
+  getAgreement(id: string): Observable<PaymentAgreement> { return this.get(`/condominium/agreements/${id}`); }
+  getAgreementEligiblePeriods(ownerId: string): Observable<PaymentAgreementEligiblePeriod[]> {
+    return this.get(`/condominium/agreements/eligible-periods/${ownerId}`);
+  }
+  createAgreement(data: {
+    ownerId: string; paymentPlanType: 'MONTHLY' | 'CUSTOM'; periodIds: string[];
+    installments: Array<{ dueDate: string; amount: number }>; notarizedAt: string;
+    notaryReference?: string | null; notes?: string | null;
+  }): Observable<{ id: string; agreementNumber: string; totalAmount: number }> {
+    return this.post('/condominium/agreements', data);
+  }
   downloadNoDebtCertificate(ownerId: string): Observable<Blob> {
     return this.http.get(`${this.BASE}/condominium/owners/${ownerId}/no-debt-certificate.pdf`, { responseType: 'blob' });
   }
@@ -310,6 +324,25 @@ export class CondominiumService extends ApiService {
     if (data.sourceReference) formData.append('sourceReference', data.sourceReference);
     if (data.notes) formData.append('notes', data.notes);
     return this.postFormData(`/condominium/owners/${ownerId}/mora/payments`, formData);
+  }
+
+  registerOwnerPayment(ownerId: string, data: { amount: number; paymentDate: string; sourceReference?: string; notes?: string; file?: File | null }): Observable<any> {
+    if (data.file) {
+      const formData = new FormData();
+      formData.append('file', data.file);
+      formData.append('amount', String(data.amount));
+      formData.append('paymentDate', data.paymentDate);
+      if (data.sourceReference) formData.append('sourceReference', data.sourceReference);
+      if (data.notes) formData.append('notes', data.notes);
+      return this.postFormData(`/condominium/owners/${ownerId}/register-payment`, formData);
+    }
+
+    return this.post(`/condominium/owners/${ownerId}/register-payment`, {
+      amount: data.amount,
+      paymentDate: data.paymentDate,
+      sourceReference: data.sourceReference,
+      notes: data.notes,
+    });
   }
 
   scanPaymentProof(file: File, periodId: string): Observable<OcrScanResult> {

@@ -1,0 +1,162 @@
+<p-toast />
+
+<div class="page">
+  <header class="page-header">
+    <div><h2>Convenios</h2><p>Liquidación notariada de cartera vencida y seguimiento de cuotas.</p></div>
+    <button *ngIf="canCreate" pButton icon="pi pi-file-edit" label="Nuevo convenio" (click)="openCreate()"></button>
+  </header>
+
+  <section class="notice"><i class="pi pi-info-circle"></i><span>Al crear un convenio, los períodos seleccionados quedan legalmente liquidados. Las nuevas alícuotas seguirán generándose con normalidad.</span></section>
+
+  <p-table [value]="agreements" [loading]="loading" stripedRows responsiveLayout="scroll">
+    <ng-template pTemplate="header"><tr><th>Convenio</th><th>Propietario</th><th>Notariado</th><th>Plan</th><th class="right">Total</th><th class="right">Pendiente</th><th>Cuotas vencidas</th><th>Estado</th><th class="actions-col"></th></tr></ng-template>
+    <ng-template pTemplate="body" let-agreement><tr>
+      <td><strong>{{ agreement.agreementNumber }}</strong></td><td><strong>{{ agreement.apartmentNumber }}</strong> · {{ agreement.ownerName }}</td>
+      <td>{{ agreement.notarizedAt | date:'dd/MM/yyyy' }}<small *ngIf="agreement.notaryReference">{{ agreement.notaryReference }}</small></td>
+      <td>{{ agreement.paymentPlanType === 'MONTHLY' ? 'Mensual' : 'Personalizado' }}</td>
+      <td class="right">{{ agreement.totalAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td><td class="right">{{ agreement.pendingAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+      <td><span [class.overdue]="agreement.overdueInstallments">{{ agreement.overdueInstallments || 0 }}</span></td>
+      <td><p-tag [value]="agreement.status === 'ACTIVE' ? 'Activo' : agreement.status === 'COMPLETED' ? 'Completado' : 'Cancelado'" [severity]="statusSeverity(agreement.status)" /></td>
+      <td class="actions-col"><button pButton icon="pi pi-eye" label="Ver" [text]="true" size="small" (click)="openDetail(agreement)"></button></td>
+    </tr></ng-template>
+    <ng-template pTemplate="emptymessage"><tr><td colspan="9" class="empty">No existen convenios registrados.</td></tr></ng-template>
+  </p-table>
+</div>
+
+<p-dialog [(visible)]="detailVisible" header="Detalle del convenio" [modal]="true" [style]="{width:'980px', maxWidth:'96vw'}" [draggable]="false">
+  @if (detailAgreement) {
+    <div class="detail-header">
+      <div>
+        <span>Convenio</span>
+        <strong>{{ detailAgreement.agreementNumber }}</strong>
+      </div>
+      <div>
+        <span>Propietario</span>
+        <strong>{{ detailAgreement.apartmentNumber }} · {{ detailAgreement.ownerName }}</strong>
+      </div>
+      <div>
+        <span>Plan</span>
+        <strong>{{ detailAgreement.paymentPlanType === 'MONTHLY' ? 'Mensual' : 'Personalizado' }}</strong>
+      </div>
+      <div>
+        <span>Total</span>
+        <strong>{{ detailAgreement.totalAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+      </div>
+      <div>
+        <span>Pagado</span>
+        <strong>{{ (detailAgreement.paidAmount || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+      </div>
+      <div>
+        <span>Pendiente</span>
+        <strong>{{ (detailAgreement.pendingAmount || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+      </div>
+    </div>
+
+    <div class="detail-meta">
+      <span>Notariado: {{ detailAgreement.notarizedAt | date:'dd/MM/yyyy' }}</span>
+      @if (detailAgreement.notaryReference) { <span>Referencia: {{ detailAgreement.notaryReference }}</span> }
+      <p-tag [value]="detailAgreement.status === 'ACTIVE' ? 'Activo' : detailAgreement.status === 'COMPLETED' ? 'Completado' : 'Cancelado'" [severity]="statusSeverity(detailAgreement.status)" />
+    </div>
+    @if (detailAgreement.notes) { <p class="detail-notes">{{ detailAgreement.notes }}</p> }
+
+    <p-tabView styleClass="agreement-detail-tabs">
+      <p-tabPanel header="Períodos incluidos">
+        <p-table [value]="detailAgreement.periods || []" [loading]="loadingDetail" responsiveLayout="scroll" styleClass="compact-table">
+          <ng-template pTemplate="header"><tr><th>Período</th><th class="right">Monto</th></tr></ng-template>
+          <ng-template pTemplate="body" let-period><tr>
+            <td>{{ agreementPeriodLabel(period) }}</td>
+            <td class="right">{{ period.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+          </tr></ng-template>
+          <ng-template pTemplate="emptymessage"><tr><td colspan="2" class="empty">Sin períodos incluidos.</td></tr></ng-template>
+        </p-table>
+      </p-tabPanel>
+
+      <p-tabPanel header="Cuotas del convenio">
+        <p-table [value]="detailAgreement.installments || []" [loading]="loadingDetail" responsiveLayout="scroll" styleClass="compact-table">
+          <ng-template pTemplate="header"><tr><th>Cuota</th><th>Fecha pago</th><th class="right">Valor</th><th class="right">Pagado</th><th>Estado</th></tr></ng-template>
+          <ng-template pTemplate="body" let-installment><tr>
+            <td>{{ installment.installmentNo }}</td>
+            <td>{{ installment.dueDate | date:'dd/MM/yyyy' }}</td>
+            <td class="right">{{ installment.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+            <td class="right">{{ (installment.paidAmount || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+            <td><p-tag [value]="installmentLabel(installment.computedStatus)" [severity]="installmentSeverity(installment.computedStatus)" /></td>
+          </tr></ng-template>
+          <ng-template pTemplate="emptymessage"><tr><td colspan="5" class="empty">Sin cuotas registradas.</td></tr></ng-template>
+        </p-table>
+      </p-tabPanel>
+    </p-tabView>
+  }
+</p-dialog>
+
+<p-dialog [(visible)]="visible" header="Crear convenio notariado" [modal]="true" [style]="{width:'980px', maxWidth:'96vw', height:'min(720px, 92vh)'}" [contentStyle]="{height:'100%', overflow:'hidden'}" [draggable]="false" styleClass="agreement-dialog">
+  <div class="agreement-wizard-shell">
+    <div class="wizard">
+      <button type="button" class="wizard-step" [class.active]="wizardStep === 0" [class.done]="wizardStep > 0" (click)="goToStep(0)">
+        <span>1</span><strong>Propietario</strong>
+      </button>
+      <button type="button" class="wizard-step" [class.active]="wizardStep === 1" [class.done]="wizardStep > 1" [disabled]="!canGoToPeriods" (click)="goToStep(1)">
+        <span>2</span><strong>Cartera</strong>
+      </button>
+      <button type="button" class="wizard-step" [class.active]="wizardStep === 2" [disabled]="!canGoToSchedule" (click)="goToStep(2)">
+        <span>3</span><strong>Pagos</strong>
+      </button>
+    </div>
+
+    <div class="wizard-content">
+      @if (wizardStep === 0) {
+        <section class="form-section wizard-panel"><h3>Propietario y legalización</h3>
+          <label>Propietario <p-dropdown [options]="ownerOptions" [(ngModel)]="selectedOwnerId" optionLabel="label" optionValue="value" placeholder="Seleccione propietario" [filter]="true" (onChange)="onOwnerChange()" /></label>
+          @if (selectedOwnerId && !eligiblePeriods.length) { <span class="empty-state">No hay períodos vencidos disponibles para este propietario.</span> }
+          <div class="two"><label>Fecha de notarización <input pInputText type="date" [(ngModel)]="notarizedAt" (change)="rebuildMonthly(notarizedAt)" /></label><label>Referencia notaría <input pInputText [(ngModel)]="notaryReference" placeholder="Opcional" /></label></div>
+          <label>Observaciones <textarea pInputTextarea [(ngModel)]="notes" rows="4" placeholder="Datos del instrumento o acuerdo"></textarea></label>
+        </section>
+      }
+
+      @if (wizardStep === 1) {
+        <section class="form-section wizard-panel scroll-panel"><h3>Cartera incluida</h3>
+          <div class="period-summary">
+            <div><span>Períodos seleccionados</span><strong>{{ selectedPeriodCount }} de {{ eligiblePeriodCount }}</strong></div>
+            <div><span>Mora seleccionada</span><strong>{{ selectedTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
+          </div>
+          <label class="select-all"><input type="checkbox" [checked]="selectedPeriodCount === eligiblePeriodCount && eligiblePeriodCount > 0" (change)="toggleAllPeriods($any($event.target).checked)" /> Seleccionar todos los períodos en mora</label>
+          <div class="period-list">
+            @for (period of eligiblePeriods; track period.paymentId) { <label class="period"><input type="checkbox" [checked]="selectedPeriodIds.includes(period.paymentId)" (change)="togglePeriod(period.paymentId, $any($event.target).checked)" /><span>{{ monthLabel(period) }}</span><strong>{{ period.pendingAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></label> }
+          </div>
+        </section>
+      }
+
+      @if (wizardStep === 2) {
+        <section class="form-section wizard-panel schedule scroll-panel">
+          <div class="schedule-header">
+            <h3>Tabla de pagos</h3>
+            <div class="period-summary compact">
+              <div><span>Cartera incluida</span><strong>{{ selectedPeriodCount }} períodos</strong></div>
+              <div><span>Total convenio</span><strong>{{ selectedTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
+            </div>
+          </div>
+          <div class="plan-switch"><button type="button" class="mode-button" [class.active]="planType === 'MONTHLY'" (click)="setMonthly()">Mensual</button><button type="button" class="mode-button" [class.active]="planType === 'CUSTOM'" (click)="setCustom()">Personalizada</button><span>La suma debe cubrir exactamente la mora seleccionada.</span></div>
+          @if (planType === 'MONTHLY') { <div class="monthly-controls"><p-inputNumber styleClass="monthly-count" [(ngModel)]="monthlyCount" [min]="1" [max]="120" [useGrouping]="false" placeholder="Cuotas" (ngModelChange)="rebuildMonthly()" /></div>
+            @if (!monthlyEven) { <small class="monthly-error">El monto no se puede dividir en cuotas iguales a centavos. Use otro número de cuotas o el plan personalizado.</small> } }
+          <div class="installment-list">
+            @for (installment of installments; track $index) { <div class="installment"><span>Cuota {{ $index + 1 }}</span><input pInputText type="date" [(ngModel)]="installment.dueDate" (ngModelChange)="onInstallmentDueDateChange($index)" /><p-inputNumber [(ngModel)]="installment.amount" [min]="0.01" [minFractionDigits]="2" [maxFractionDigits]="2" prefix="$" /><button *ngIf="planType === 'CUSTOM'" pButton icon="pi pi-trash" severity="danger" [text]="true" (click)="removeInstallment($index)"></button></div> }
+          </div>
+          <button *ngIf="planType === 'CUSTOM'" pButton icon="pi pi-plus" label="Agregar cuota" [text]="true" (click)="addInstallment()"></button>
+          <div class="total" [class.invalid]="!totalMatches">Total cuotas <strong>{{ installmentsTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
+          @if (planType === 'CUSTOM' && !totalMatches) {
+            <small class="total-message">
+              @if (installmentDifference > 0) { Falta {{ installmentDifferenceAbs | currency:'USD':'symbol-narrow':'1.2-2' }} para completar el total del convenio de {{ selectedTotal | currency:'USD':'symbol-narrow':'1.2-2' }}. }
+              @else { Las cuotas superan por {{ installmentDifferenceAbs | currency:'USD':'symbol-narrow':'1.2-2' }} el total del convenio de {{ selectedTotal | currency:'USD':'symbol-narrow':'1.2-2' }}. }
+            </small>
+          }
+        </section>
+      }
+    </div>
+
+    <div class="actions">
+      <button pButton label="Cancelar" severity="secondary" [outlined]="true" (click)="visible=false"></button>
+      <button *ngIf="wizardStep > 0" pButton label="Atrás" icon="pi pi-arrow-left" severity="secondary" [text]="true" (click)="previousStep()"></button>
+      <button *ngIf="wizardStep < 2" pButton label="Continuar" icon="pi pi-arrow-right" iconPos="right" [disabled]="wizardStep === 0 ? !canGoToPeriods : !canGoToSchedule" (click)="nextStep()"></button>
+      <button *ngIf="wizardStep === 2" pButton label="Crear convenio" icon="pi pi-check" [loading]="saving" [disabled]="!canCreateAgreement" (click)="save()"></button>
+    </div>
+  </div>
+</p-dialog>

@@ -1104,7 +1104,7 @@ CREATE TABLE IF NOT EXISTS aliquot_payment_transactions (
   proof_public_id    TEXT,
   notes              TEXT,
   source_type        VARCHAR(20)   NOT NULL DEFAULT 'MANUAL'
-                       CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT','OWNER_REQUEST','DIRECT_MORA','IMPORT')),
+                       CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT','OWNER_REQUEST','DIRECT_MORA','IMPORT','AGREEMENT_INITIAL')),
   source_reference   VARCHAR(120),
   data_origin        VARCHAR(20)   NOT NULL DEFAULT 'NUBBIK'
                        CHECK (data_origin IN ('LEGACY','NUBBIK')),
@@ -1339,9 +1339,14 @@ CREATE TABLE IF NOT EXISTS condo_payment_agreements (
   agreement_number VARCHAR(40) NOT NULL UNIQUE,
   payment_plan_type VARCHAR(20) NOT NULL CHECK (payment_plan_type IN ('MONTHLY','CUSTOM')),
   total_amount NUMERIC(12,2) NOT NULL CHECK (total_amount > 0),
+  original_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+  initial_payment_amount NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (initial_payment_amount >= 0),
   status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','COMPLETED','CANCELLED')),
   notarized_at DATE NOT NULL,
-  notary_reference VARCHAR(160), notes TEXT,
+  notary_reference VARCHAR(160),
+  notarized_document_url TEXT,
+  notarized_document_public_id VARCHAR(255),
+  notes TEXT,
   created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
   updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -1371,11 +1376,45 @@ CREATE TABLE IF NOT EXISTS condo_payment_agreement_applications (
   amount NUMERIC(12,2) NOT NULL CHECK (amount > 0), payment_date DATE NOT NULL,
   created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS condo_payment_agreement_initial_balance_applications (
+  id VARCHAR(36) PRIMARY KEY,
+  agreement_id VARCHAR(36) NOT NULL REFERENCES condo_payment_agreements(id) ON DELETE RESTRICT,
+  balance_id VARCHAR(36) NOT NULL REFERENCES condo_owner_balances(id) ON DELETE RESTRICT,
+  amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+  applied_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(agreement_id,balance_id)
+);
+-- Abono inicial recibido al crear un convenio. No es saldo a favor y queda
+-- enlazado a su transacción; su distribución FIFO hacia la mora es auditable.
+CREATE TABLE IF NOT EXISTS condo_payment_agreement_initial_payment_transactions (
+  id VARCHAR(36) PRIMARY KEY,
+  agreement_id VARCHAR(36) NOT NULL UNIQUE REFERENCES condo_payment_agreements(id) ON DELETE RESTRICT,
+  transaction_id VARCHAR(36) NOT NULL UNIQUE REFERENCES aliquot_payment_transactions(id) ON DELETE RESTRICT,
+  amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+  payment_date DATE NOT NULL,
+  created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS condo_payment_agreement_initial_payment_allocations (
+  id VARCHAR(36) PRIMARY KEY,
+  initial_payment_transaction_id VARCHAR(36) NOT NULL REFERENCES condo_payment_agreement_initial_payment_transactions(id) ON DELETE RESTRICT,
+  payment_id VARCHAR(36) NOT NULL REFERENCES aliquot_payments(id) ON DELETE RESTRICT,
+  period_id VARCHAR(36) NOT NULL REFERENCES condo_expense_periods(id) ON DELETE RESTRICT,
+  amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(initial_payment_transaction_id, payment_id)
+);
 CREATE INDEX IF NOT EXISTS idx_payment_agreements_owner_status ON condo_payment_agreements(owner_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_payment_agreement_periods_agreement ON condo_payment_agreement_periods(agreement_id);
 CREATE INDEX IF NOT EXISTS idx_payment_agreement_installments_priority ON condo_payment_agreement_installments(agreement_id, status, due_date, installment_no);
 CREATE INDEX IF NOT EXISTS idx_payment_agreement_applications_transaction ON condo_payment_agreement_applications(transaction_id);
 CREATE INDEX IF NOT EXISTS idx_payment_agreement_applications_installment ON condo_payment_agreement_applications(installment_id);
+CREATE INDEX IF NOT EXISTS idx_agreement_initial_balance_agreement ON condo_payment_agreement_initial_balance_applications(agreement_id);
+CREATE INDEX IF NOT EXISTS idx_agreement_initial_balance_balance ON condo_payment_agreement_initial_balance_applications(balance_id);
+CREATE INDEX IF NOT EXISTS idx_agreement_initial_payment_transaction ON condo_payment_agreement_initial_payment_transactions(transaction_id);
+CREATE INDEX IF NOT EXISTS idx_agreement_initial_payment_allocation_transaction ON condo_payment_agreement_initial_payment_allocations(initial_payment_transaction_id);
+CREATE INDEX IF NOT EXISTS idx_agreement_initial_payment_allocation_period ON condo_payment_agreement_initial_payment_allocations(period_id);
 DO $$ BEGIN
   CREATE TRIGGER trg_condo_payment_agreements_updated_at BEFORE UPDATE ON condo_payment_agreements FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
   CREATE TRIGGER trg_condo_payment_agreement_installments_updated_at BEFORE UPDATE ON condo_payment_agreement_installments FOR EACH ROW EXECUTE PROCEDURE set_updated_at();

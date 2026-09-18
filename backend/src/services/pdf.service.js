@@ -806,6 +806,12 @@ const receiptDetailRows = (record, appliedMoraPeriods = []) => {
       amount: item.amount,
       label: 'Gastos Comunes (Alicuota Ordinaria)',
     })),
+    ...(Number(record.amountForAgreementInitial || 0) > 0.01 ? [{
+      month: null,
+      year: null,
+      amount: Number(record.amountForAgreementInitial || 0),
+      label: `Abono inicial de convenio ${record.initialAgreementNumber || ''}`.trim(),
+    }] : []),
     ...(Number(record.amountForBalance || 0) > 0.01 ? [{
       month: null,
       year: null,

@@ -8,7 +8,7 @@ const AppError   = require('../../utils/AppError');
 const { success } = require('../../utils/response');
 const { authenticate, authorizePermission, authorizeAnyPermission } = require('../../middleware/auth.middleware');
 const { validateParsedInput } = require('../../middleware/input-validation.middleware');
-const { isSafeUploadFilename, uploadSingle, uploadSingleWithXml } = require('../../services/upload.service');
+const { isSafeUploadFilename, uploadSingle, uploadSingleWithXml, uploadAgreementDocuments } = require('../../services/upload.service');
 const { uploadToCloudinary, deleteFromCloudinary } = require('../../services/cloudinary.service');
 const { sendAliquotEmail, sendPaymentRecordEmail } = require('../../services/email.service');
 const { hasPermission } = require('../../services/rbac.service');
@@ -115,6 +115,18 @@ function paymentProofFilename(ownerUnit, originalFilename = 'comprobante') {
   return `predio-${cloudinaryPathPart(ownerUnit, 'sin-predio')}-${cloudinaryPathPart(baseName, 'comprobante')}${extension}`;
 }
 
+function agreementDocumentFolder(ownerUnit, agreementNumber, registeredAt = new Date()) {
+  const registrationDate = registeredAt.toISOString().slice(0, 10);
+  const ownerFolder = `predio-${cloudinaryPathPart(ownerUnit, 'sin-predio')}-${registrationDate}`;
+  return [cloudinaryRootFolder(), 'convenios', ownerFolder, cloudinaryPathPart(agreementNumber, 'convenio')]
+    .filter(Boolean)
+    .join('/');
+}
+
+function agreementDocumentFilename(ownerUnit, agreementNumber) {
+  return `convenio-${cloudinaryPathPart(agreementNumber, 'sin-codigo')}-predio-${cloudinaryPathPart(ownerUnit, 'sin-predio')}.pdf`;
+}
+
 const OCR_IGNORED_NAME_WORDS = new Set(['DEL', 'DE', 'LA', 'LAS', 'LOS', 'Y', 'EL']);
 let condoBrandingConfigSchemaReady = null;
 
@@ -142,9 +154,28 @@ function numericAmount(value) {
   return Number.isFinite(amount) ? amount : null;
 }
 
+// Las salvaguardas de migración se mantienen para instalaciones antiguas,
+// pero sus ALTER/CREATE deben ejecutarse de a uno incluso cuando existen dos
+// procesos Node o dos conexiones atendiendo la primera carga a la vez.
+async function runCondominiumSchemaSafeguard(sql) {
+  const client = await getClient();
+  let locked = false;
+  try {
+    await client.query('SELECT pg_advisory_lock(79420381)');
+    locked = true;
+    return await client.query(sql);
+  } finally {
+    try {
+      if (locked) await client.query('SELECT pg_advisory_unlock(79420381)');
+    } finally {
+      client.release();
+    }
+  }
+}
+
 async function ensureCondoBrandingConfigSchema() {
   if (!condoBrandingConfigSchemaReady) {
-    condoBrandingConfigSchemaReady = query(`
+    condoBrandingConfigSchemaReady = runCondominiumSchemaSafeguard(`
       ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS legal_name VARCHAR(255);
       ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS logo_url TEXT;
       ALTER TABLE condo_config ADD COLUMN IF NOT EXISTS logo_public_id TEXT;
@@ -599,6 +630,7 @@ let paymentTransactionSchemaReady = null;
 let advancePaymentSchemaReady = null;
 let ownerBalanceSchemaReady = null;
 let discountConfigurationSchemaReady = null;
+let agreementInitialPaymentSchemaReady = null;
 const MOVEMENT_COLUMN_WEIGHTS = {
   payer_name: 10,
   payer_token: 3,
@@ -617,7 +649,7 @@ const MOVEMENT_NON_PERSON_WORDS = new Set([
 
 async function ensureBankMovementSchema() {
   if (!bankMovementSchemaReady) {
-    bankMovementSchemaReady = query(`
+    bankMovementSchemaReady = runCondominiumSchemaSafeguard(`
       ALTER TABLE aliquot_payment_records
         DROP CONSTRAINT IF EXISTS aliquot_payment_records_source_type_check;
 
@@ -669,7 +701,7 @@ async function ensureBankMovementSchema() {
 
 async function ensurePaymentTransactionSchema() {
   if (!paymentTransactionSchemaReady) {
-    paymentTransactionSchemaReady = query(`
+    paymentTransactionSchemaReady = runCondominiumSchemaSafeguard(`
       CREATE TABLE IF NOT EXISTS aliquot_payment_transactions (
         id                 VARCHAR(36)   NOT NULL PRIMARY KEY,
         owner_id           VARCHAR(36)   NOT NULL,
@@ -742,7 +774,7 @@ async function ensurePaymentTransactionSchema() {
 // salvaguarda evita que una operación financiera falle por tablas ausentes.
 async function ensureAdvancePaymentSchema() {
   if (!advancePaymentSchemaReady) {
-    advancePaymentSchemaReady = query(`
+    advancePaymentSchemaReady = runCondominiumSchemaSafeguard(`
       CREATE TABLE IF NOT EXISTS condo_advance_payments (
         id VARCHAR(36) PRIMARY KEY,
         owner_id VARCHAR(36) NOT NULL REFERENCES condo_owners(id) ON DELETE RESTRICT,
@@ -801,7 +833,7 @@ async function ensureAdvancePaymentSchema() {
 // ejecutada. La migración mantiene la definición canónica de estos objetos.
 async function ensureOwnerBalanceSchema() {
   if (!ownerBalanceSchemaReady) {
-    ownerBalanceSchemaReady = query(`
+    ownerBalanceSchemaReady = runCondominiumSchemaSafeguard(`
       CREATE TABLE IF NOT EXISTS condo_owner_balances (
         id VARCHAR(36) PRIMARY KEY,
         owner_id VARCHAR(36) NOT NULL REFERENCES condo_owners(id) ON DELETE RESTRICT,
@@ -851,7 +883,7 @@ async function ensureDiscountConfigurationSchema() {
   await ensurePaymentTransactionSchema();
   await ensureOwnerBalanceSchema();
   if (!discountConfigurationSchemaReady) {
-    discountConfigurationSchemaReady = query(`
+    discountConfigurationSchemaReady = runCondominiumSchemaSafeguard(`
       CREATE TABLE IF NOT EXISTS condo_discount_configurations (
         id VARCHAR(36) PRIMARY KEY,
         owner_id VARCHAR(36) NOT NULL REFERENCES condo_owners(id) ON DELETE RESTRICT,
@@ -924,6 +956,77 @@ async function ensureDiscountConfigurationSchema() {
     });
   }
   return discountConfigurationSchemaReady;
+}
+
+async function ensureAgreementInitialPaymentSchema() {
+  await ensurePaymentTransactionSchema();
+  await ensureOwnerBalanceSchema();
+  if (!agreementInitialPaymentSchemaReady) {
+    agreementInitialPaymentSchemaReady = runCondominiumSchemaSafeguard(`
+      ALTER TABLE condo_payment_agreements
+        ADD COLUMN IF NOT EXISTS original_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS initial_payment_amount NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (initial_payment_amount >= 0),
+        ADD COLUMN IF NOT EXISTS notarized_document_url TEXT,
+        ADD COLUMN IF NOT EXISTS notarized_document_public_id VARCHAR(255);
+      UPDATE condo_payment_agreements SET original_amount=total_amount WHERE original_amount=0;
+      CREATE TABLE IF NOT EXISTS condo_payment_agreement_initial_balance_applications (
+        id VARCHAR(36) PRIMARY KEY,
+        agreement_id VARCHAR(36) NOT NULL REFERENCES condo_payment_agreements(id) ON DELETE RESTRICT,
+        balance_id VARCHAR(36) NOT NULL REFERENCES condo_owner_balances(id) ON DELETE RESTRICT,
+        amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+        applied_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(agreement_id,balance_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_agreement_initial_balance_agreement ON condo_payment_agreement_initial_balance_applications(agreement_id);
+      CREATE INDEX IF NOT EXISTS idx_agreement_initial_balance_balance ON condo_payment_agreement_initial_balance_applications(balance_id);
+      ALTER TABLE aliquot_payment_transactions DROP CONSTRAINT IF EXISTS aliquot_payment_transactions_source_type_check;
+      ALTER TABLE aliquot_payment_transactions ADD CONSTRAINT aliquot_payment_transactions_source_type_check
+        CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT','OWNER_REQUEST','DIRECT_MORA','IMPORT','AGREEMENT_INITIAL'));
+      CREATE TABLE IF NOT EXISTS condo_payment_agreement_initial_payment_transactions (
+        id VARCHAR(36) PRIMARY KEY,
+        agreement_id VARCHAR(36) NOT NULL UNIQUE REFERENCES condo_payment_agreements(id) ON DELETE RESTRICT,
+        transaction_id VARCHAR(36) NOT NULL UNIQUE REFERENCES aliquot_payment_transactions(id) ON DELETE RESTRICT,
+        amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+        payment_date DATE NOT NULL,
+        created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_agreement_initial_payment_transaction
+        ON condo_payment_agreement_initial_payment_transactions(transaction_id);
+      CREATE TABLE IF NOT EXISTS condo_payment_agreement_initial_payment_allocations (
+        id VARCHAR(36) PRIMARY KEY,
+        initial_payment_transaction_id VARCHAR(36) NOT NULL REFERENCES condo_payment_agreement_initial_payment_transactions(id) ON DELETE RESTRICT,
+        payment_id VARCHAR(36) NOT NULL REFERENCES aliquot_payments(id) ON DELETE RESTRICT,
+        period_id VARCHAR(36) NOT NULL REFERENCES condo_expense_periods(id) ON DELETE RESTRICT,
+        amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(initial_payment_transaction_id, payment_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_agreement_initial_payment_allocation_transaction
+        ON condo_payment_agreement_initial_payment_allocations(initial_payment_transaction_id);
+      CREATE INDEX IF NOT EXISTS idx_agreement_initial_payment_allocation_period
+        ON condo_payment_agreement_initial_payment_allocations(period_id);
+    `).catch(error => {
+      agreementInitialPaymentSchemaReady = null;
+      throw error;
+    });
+  }
+  return agreementInitialPaymentSchemaReady;
+}
+
+// Las salvaguardas de esquema ejecutan ALTER/CREATE para instalaciones que
+// aún no aplicaron sus migraciones. Las pantallas del residente cargan varias
+// consultas en paralelo; mantener este orden único evita que dos conexiones
+// tomen locks sobre aliquot_payments y aliquot_payment_records en sentido
+// contrario durante una primera carga.
+async function ensureResidentFinancialSchemas() {
+  await ensureCondoBrandingConfigSchema();
+  await ensurePaymentTransactionSchema();
+  await ensureAdvancePaymentSchema();
+  await ensureOwnerBalanceSchema();
+  await ensureDiscountConfigurationSchema();
+  await ensureAgreementInitialPaymentSchema();
 }
 
 function normalizeMovementColumnName(value) {
@@ -4334,20 +4437,35 @@ const agreementInstallmentSchema = z.object({
   amount: z.number().positive(),
 });
 
+function parseMultipartJson(value) {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value); } catch (_) { return value; }
+}
+
 const agreementCreateSchema = z.object({
   ownerId: z.string().min(1).max(36),
+  agreementNumber: z.string().trim().min(1, 'El código del convenio es obligatorio').max(40),
   paymentPlanType: z.enum(['MONTHLY', 'CUSTOM']),
-  periodIds: z.array(z.string().min(1).max(36)).min(1),
-  installments: z.array(agreementInstallmentSchema).min(1),
+  periodIds: z.preprocess(parseMultipartJson, z.array(z.string().min(1).max(36)).min(1)),
+  installments: z.preprocess(parseMultipartJson, z.array(agreementInstallmentSchema).min(1)),
+  initialPaymentAmount: z.coerce.number().min(0).default(0),
   notarizedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   notaryReference: z.string().trim().max(160).optional().nullable(),
   notes: z.string().trim().max(2000).optional().nullable(),
 });
 
+const agreementInitialPaymentSchema = z.object({
+  paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de pago inválida'),
+  sourceReference: z.string().trim().max(120).optional().nullable(),
+  paymentNotes: z.string().trim().max(500).optional().nullable(),
+});
+
 function agreementSelectColumns() {
   return `a.id, a.owner_id AS "ownerId", a.agreement_number AS "agreementNumber",
     a.payment_plan_type AS "paymentPlanType", a.total_amount::float AS "totalAmount",
+    a.original_amount::float AS "originalAmount", a.initial_payment_amount::float AS "initialPaymentAmount",
     a.status, a.notarized_at AS "notarizedAt", a.notary_reference AS "notaryReference",
+    a.notarized_document_url AS "notarizedDocumentUrl",
     a.notes, a.created_at AS "createdAt", a.updated_at AS "updatedAt",
     o.name AS "ownerName", o.unit_number AS "apartmentNumber"`;
 }
@@ -4650,6 +4768,7 @@ router.post('/advance-payments', authorizePermission('condo_advance_payments.cre
 // GET /condominium/agreements. `computedStatus` is intentionally calculated
 // here so a fee becomes expired immediately after its due date.
 router.get('/agreements', authorizePermission('condo_agreements.view'), async (req, res) => {
+  await ensureAgreementInitialPaymentSchema();
   const filters = z.object({ ownerId: z.string().max(36).optional(), status: z.enum(['ACTIVE', 'COMPLETED', 'CANCELLED']).optional() }).parse(req.query);
   const params = [];
   const clauses = [];
@@ -4666,6 +4785,14 @@ router.get('/agreements', authorizePermission('condo_agreements.view'), async (r
      ORDER BY CASE WHEN a.status = 'ACTIVE' THEN 0 ELSE 1 END, a.created_at DESC`, params
   );
   success(res, rows);
+});
+
+// Saldo libre que puede utilizarse como abono inicial del convenio.
+router.get('/agreements/owner-context/:ownerId', authorizePermission('condo_agreements.create'), async (req, res) => {
+  await ensureAgreementInitialPaymentSchema();
+  const owner = await query('SELECT id FROM condo_owners WHERE id=$1', [req.params.ownerId]);
+  if (!owner.rows[0]) throw new AppError('Propietario no encontrado', 404);
+  success(res, { availableBalance: await getOwnerBalanceAvailable({ query }, req.params.ownerId) });
 });
 
 // GET /condominium/agreements/eligible-periods/:ownerId
@@ -4688,52 +4815,156 @@ router.get('/agreements/eligible-periods/:ownerId', authorizePermission('condo_a
 
 // GET /condominium/agreements/:id
 router.get('/agreements/:id', authorizePermission('condo_agreements.view'), async (req, res) => {
+  await ensureAgreementInitialPaymentSchema();
   const header = await query(`SELECT ${agreementSelectColumns()} FROM condo_payment_agreements a JOIN condo_owners o ON o.id = a.owner_id WHERE a.id = $1`, [req.params.id]);
   if (!header.rows[0]) throw new AppError('Convenio no encontrado', 404);
-  const [periods, installments] = await Promise.all([
+  const [periods, installments, initialBalanceApplications, initialPaymentTransaction] = await Promise.all([
     query(`SELECT gap.id, gap.payment_id AS "paymentId", gap.amount::float AS amount, cep.month, cep.year, cep.period_concept AS "periodConcept"
            FROM condo_payment_agreement_periods gap JOIN aliquot_payments ap ON ap.id = gap.payment_id
            JOIN condo_expense_periods cep ON cep.id = ap.period_id WHERE gap.agreement_id = $1 ORDER BY cep.year, cep.month`, [req.params.id]),
     query(`SELECT i.id, i.installment_no AS "installmentNo", i.due_date AS "dueDate", i.amount::float AS amount, i.paid_amount::float AS "paidAmount",
              CASE WHEN i.paid_amount >= i.amount - .01 THEN 'PAID' WHEN i.due_date < CURRENT_DATE THEN 'OVERDUE' WHEN i.paid_amount > 0 THEN 'PARTIAL' ELSE 'PENDING' END AS "computedStatus"
            FROM condo_payment_agreement_installments i WHERE i.agreement_id = $1 ORDER BY i.installment_no`, [req.params.id]),
+    query(`SELECT ia.id, ia.balance_id AS "balanceId", ia.amount::float AS amount, ia.applied_at AS "appliedAt"
+             FROM condo_payment_agreement_initial_balance_applications ia WHERE ia.agreement_id=$1 ORDER BY ia.applied_at,ia.id`, [req.params.id]),
+    query(`SELECT ipt.id,ipt.transaction_id AS "transactionId",ipt.amount::float AS amount,ipt.payment_date AS "paymentDate",
+                  tx.source_reference AS "sourceReference",tx.notes,tx.proof_url AS "proofUrl",tx.proof_public_id AS "proofPublicId",tx.created_at AS "createdAt",
+                  COALESCE(allocations.items, '[]'::json) AS allocations
+             FROM condo_payment_agreement_initial_payment_transactions ipt
+             JOIN aliquot_payment_transactions tx ON tx.id=ipt.transaction_id
+             LEFT JOIN LATERAL (
+               SELECT JSON_AGG(JSON_BUILD_OBJECT(
+                 'id', ipa.id, 'paymentId', ipa.payment_id, 'periodId', ipa.period_id,
+                 'amount', ipa.amount::float, 'month', cep.month, 'year', cep.year,
+                 'periodConcept', cep.period_concept
+               ) ORDER BY cep.year, cep.month, ipa.created_at) AS items
+                 FROM condo_payment_agreement_initial_payment_allocations ipa
+                 JOIN condo_expense_periods cep ON cep.id=ipa.period_id
+                WHERE ipa.initial_payment_transaction_id=ipt.id
+             ) allocations ON TRUE
+            WHERE ipt.agreement_id=$1`, [req.params.id]),
   ]);
-  success(res, { ...header.rows[0], periods: periods.rows, installments: installments.rows });
+  success(res, { ...header.rows[0], periods: periods.rows, installments: installments.rows,
+    initialBalanceApplications: initialBalanceApplications.rows, initialPaymentTransaction: initialPaymentTransaction.rows[0] || null });
 });
 
-// POST /condominium/agreements
-router.post('/agreements', authorizePermission('condo_agreements.create'), async (req, res) => {
+// El alta con abono se conserva en una sola transacción financiera. Los
+// archivos se compensan en Cloudinary si la operación no llega a confirmarse.
+async function createAgreement(req, res, { withInitialPayment = false } = {}) {
+  await ensureAgreementInitialPaymentSchema();
+  const notarizedDocument = req.files?.notarizedDocument?.[0] || req.files?.file?.[0] || null;
+  const initialPaymentProof = req.files?.initialPaymentProof?.[0] || null;
+  if (!notarizedDocument) throw new AppError('El documento notarizado en PDF es obligatorio', 400);
+  const isPdf = notarizedDocument.mimetype === 'application/pdf' ||
+    (notarizedDocument.mimetype === 'application/octet-stream' && /\.pdf$/i.test(notarizedDocument.originalname || ''));
+  if (!isPdf) throw new AppError('El documento notarizado debe ser un archivo PDF', 400);
   const data = agreementCreateSchema.parse(req.body);
-  const installmentTotal = data.installments.reduce((sum, item) => sum + Number(item.amount), 0);
-  if (data.paymentPlanType === 'MONTHLY') {
-    const values = data.installments.map(item => Number(item.amount));
-    if (values.some(value => Math.abs(value - values[0]) > 0.01)) throw new AppError('Las cuotas mensuales deben tener el mismo valor', 400);
+  const initialPayment = withInitialPayment
+    ? agreementInitialPaymentSchema.parse({
+      paymentDate: req.body.initialPaymentDate,
+      sourceReference: req.body.initialPaymentReference,
+      paymentNotes: req.body.initialPaymentNotes,
+    })
+    : null;
+  if (withInitialPayment && Number(data.initialPaymentAmount || 0) <= 0) {
+    throw new AppError('El abono inicial debe ser mayor a cero para usar este registro.', 400);
+  }
+  if (!withInitialPayment && Number(data.initialPaymentAmount || 0) > 0) {
+    throw new AppError('Para registrar un abono inicial usa el endpoint de convenio con abono.', 400);
   }
   if (new Set(data.periodIds).size !== data.periodIds.length) throw new AppError('No repitas períodos en el convenio', 400);
   const client = await getClient();
+  let uploadedDocument = null;
+  let uploadedInitialProof = null;
+  let committed = false;
   try {
     await client.query('BEGIN');
-    const owner = await client.query('SELECT id FROM condo_owners WHERE id = $1 FOR UPDATE', [data.ownerId]);
+    const owner = await client.query('SELECT id, unit_number FROM condo_owners WHERE id = $1 FOR UPDATE', [data.ownerId]);
     if (!owner.rows[0]) throw new AppError('Propietario no encontrado', 404);
     const debts = await client.query(
-      `SELECT ap.id, ap.owner_id, ap.paid_amount, ap.aliquot_amount,
+      `SELECT ap.id, ap.owner_id, ap.period_id, ap.paid_amount, ap.aliquot_amount, cep.month, cep.year,
        (ap.aliquot_amount + COALESCE((SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id), 0))::float AS total_due
        FROM aliquot_payments ap LEFT JOIN condo_payment_agreement_periods gap ON gap.payment_id = ap.id
        JOIN condo_expense_periods cep ON cep.id = ap.period_id
-       WHERE ap.id = ANY($1) AND ap.owner_id = $2 AND (ap.status = 'OVERDUE' OR (ap.status = 'PARTIAL' AND cep.status = 'CLOSED')) AND gap.id IS NULL FOR UPDATE OF ap`,
+       WHERE ap.id = ANY($1) AND ap.owner_id = $2 AND (ap.status = 'OVERDUE' OR (ap.status = 'PARTIAL' AND cep.status = 'CLOSED')) AND gap.id IS NULL
+       ORDER BY cep.year ASC, cep.month ASC FOR UPDATE OF ap`,
       [data.periodIds, data.ownerId]
     );
     if (debts.rows.length !== data.periodIds.length) throw new AppError('Alguno de los períodos ya no está disponible para convenio', 409);
-    const debtTotal = debts.rows.reduce((sum, debt) => sum + Math.max(0, Number(debt.total_due) - Number(debt.paid_amount)), 0);
-    if (Math.abs(debtTotal - installmentTotal) > 0.01) {
-      throw new AppError(`Las cuotas deben sumar exactamente la mora seleccionada ($${debtTotal.toFixed(2)})`, 400);
+    const debtTotal = roundMoney(debts.rows.reduce((sum, debt) => sum + Math.max(0, Number(debt.total_due) - Number(debt.paid_amount)), 0));
+    const initialPaymentAmount = roundMoney(data.initialPaymentAmount);
+    if (initialPaymentAmount >= debtTotal - .01) throw new AppError('El abono inicial debe ser menor que la mora total; si cubre todo, registra el pago desde Historial de residentes.', 400);
+    const agreementTotal = roundMoney(debtTotal - initialPaymentAmount);
+    const installmentTotal = roundMoney(data.installments.reduce((sum, item) => sum + Number(item.amount), 0));
+    if (Math.abs(agreementTotal - installmentTotal) > 0.01) {
+      throw new AppError(`Las cuotas deben sumar exactamente el saldo financiado ($${agreementTotal.toFixed(2)})`, 400);
+    }
+    if (data.paymentPlanType === 'MONTHLY') {
+      const values = data.installments.map(item => Number(item.amount));
+      if (Math.max(...values) - Math.min(...values) > .011) throw new AppError('Las cuotas mensuales sólo pueden diferir en un centavo para cuadrar el total.', 400);
     }
     const agreementId = newId();
-    const agreementNumber = `CV-${new Date().getFullYear()}-${agreementId.slice(0, 8).toUpperCase()}`;
+    const agreementNumber = data.agreementNumber;
+    uploadedDocument = await uploadToCloudinary(
+      notarizedDocument.buffer,
+      agreementDocumentFolder(owner.rows[0].unit_number, agreementNumber),
+      notarizedDocument.mimetype,
+      agreementDocumentFilename(owner.rows[0].unit_number, agreementNumber)
+    );
+    if (withInitialPayment && initialPaymentProof) {
+      uploadedInitialProof = await uploadToCloudinary(
+        initialPaymentProof.buffer,
+        paymentProofFolder('convenios', agreementNumber),
+        initialPaymentProof.mimetype,
+        paymentProofFilename(owner.rows[0].unit_number, initialPaymentProof.originalname)
+      );
+    }
     await client.query(`INSERT INTO condo_payment_agreements
-      (id, owner_id, agreement_number, payment_plan_type, total_amount, notarized_at, notary_reference, notes, created_by, updated_by)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)`,
-      [agreementId, data.ownerId, agreementNumber, data.paymentPlanType, debtTotal, data.notarizedAt, data.notaryReference || null, data.notes || null, req.user.id]);
+      (id, owner_id, agreement_number, payment_plan_type, total_amount, original_amount, initial_payment_amount, notarized_at, notary_reference, notarized_document_url, notarized_document_public_id, notes, created_by, updated_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)`,
+      [agreementId, data.ownerId, agreementNumber, data.paymentPlanType, agreementTotal, debtTotal, initialPaymentAmount, data.notarizedAt, data.notaryReference || null, uploadedDocument.url, uploadedDocument.publicId, data.notes || null, req.user.id]);
+    let initialPaymentTransactionId = null;
+    if (withInitialPayment) {
+      const initialPaymentNotes = [
+        initialPayment.paymentNotes || null,
+        `Abono inicial del convenio ${agreementNumber}: $${initialPaymentAmount.toFixed(2)}`,
+      ].filter(Boolean).join('\n');
+      initialPaymentTransactionId = await createAliquotPaymentTransaction(client, {
+        ownerId: data.ownerId,
+        amount: initialPaymentAmount,
+        paymentDate: initialPayment.paymentDate,
+        proofUrl: uploadedInitialProof?.url || null,
+        proofPublicId: uploadedInitialProof?.publicId || null,
+        notes: initialPaymentNotes,
+        sourceType: 'AGREEMENT_INITIAL',
+        sourceReference: initialPayment.sourceReference || agreementNumber,
+        registeredBy: req.user.id,
+      });
+      const initialPaymentLinkId = newId();
+      await client.query(
+        `INSERT INTO condo_payment_agreement_initial_payment_transactions
+           (id,agreement_id,transaction_id,amount,payment_date,created_by)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [initialPaymentLinkId, agreementId, initialPaymentTransactionId, initialPaymentAmount, initialPayment.paymentDate, req.user.id]
+      );
+      // El abono no vuelve a modificar las alícuotas: el convenio las liquida
+      // en el bloque siguiente. Esta distribución FIFO sólo conserva la
+      // trazabilidad de qué mora financió el pago inicial.
+      let pendingInitialPaymentAllocation = initialPaymentAmount;
+      for (const debt of debts.rows) {
+        if (pendingInitialPaymentAllocation <= 0.01) break;
+        const debtPendingAmount = roundMoney(Math.max(0, Number(debt.total_due) - Number(debt.paid_amount)));
+        const allocatedAmount = roundMoney(Math.min(pendingInitialPaymentAllocation, debtPendingAmount));
+        if (allocatedAmount <= 0.01) continue;
+        await client.query(
+          `INSERT INTO condo_payment_agreement_initial_payment_allocations
+             (id,initial_payment_transaction_id,payment_id,period_id,amount)
+           VALUES ($1,$2,$3,$4,$5)`,
+          [newId(), initialPaymentLinkId, debt.id, debt.period_id, allocatedAmount]
+        );
+        pendingInitialPaymentAllocation = roundMoney(pendingInitialPaymentAllocation - allocatedAmount);
+      }
+    }
     for (const debt of debts.rows) {
       const pending = Math.max(0, Number(debt.total_due) - Number(debt.paid_amount));
       await client.query(`INSERT INTO condo_payment_agreement_periods (id, agreement_id, payment_id, amount) VALUES ($1,$2,$3,$4)`, [newId(), agreementId, debt.id, pending]);
@@ -4749,11 +4980,27 @@ router.post('/agreements', authorizePermission('condo_agreements.create'), async
     // ahora está representada por el convenio.
     await client.query('UPDATE condo_owners SET mora_amount = GREATEST(0, mora_amount - $1), updated_by = $2 WHERE id = $3', [debtTotal, req.user.id, data.ownerId]);
     await client.query('COMMIT');
-    success(res, { id: agreementId, agreementNumber, totalAmount: debtTotal }, 201, 'Convenio notariado creado y cartera original liquidada');
+    committed = true;
+    success(res, { id: agreementId, agreementNumber, totalAmount: agreementTotal, originalAmount: debtTotal, initialPaymentAmount, initialPaymentTransactionId }, 201, 'Convenio notariado creado y cartera original liquidada');
   } catch (error) {
-    await client.query('ROLLBACK'); throw error;
+    try {
+      await client.query('ROLLBACK');
+    } finally {
+      if (!committed) {
+        for (const publicId of [uploadedDocument?.publicId, uploadedInitialProof?.publicId].filter(Boolean)) {
+          try { await deleteFromCloudinary(publicId); } catch (_) { /* limpieza de compensación */ }
+        }
+      }
+    }
+    if (error?.code === '23505') throw new AppError('El código del convenio ya está registrado.', 409);
+    throw error;
   } finally { client.release(); }
-});
+}
+
+router.post('/agreements', authorizePermission('condo_agreements.create'), uploadAgreementDocuments,
+  async (req, res) => createAgreement(req, res));
+router.post('/agreements/with-initial-payment', authorizePermission('condo_agreements.create'), uploadAgreementDocuments,
+  async (req, res) => createAgreement(req, res, { withInitialPayment: true }));
 
 // GET /condominium/owners
 router.get('/owners', authorizePermission('condo_owners.view'), async (req, res) => {
@@ -5023,10 +5270,7 @@ router.get('/owners/payment-history', authorizePermission('condo_reports.view'),
 // GET /condominium/payment-transactions — listado ligero de pagos recibidos.
 // El desglose de destinos se solicita únicamente al abrir el detalle.
 router.get('/payment-transactions', authorizePermission('condo_reports.view'), async (req, res) => {
-  await ensureCondoBrandingConfigSchema();
-  await ensurePaymentTransactionSchema();
-  await ensureOwnerBalanceSchema();
-  await ensureDiscountConfigurationSchema();
+  await ensureResidentFinancialSchemas();
   const filters = z.object({
     ownerId: z.string().optional(),
     dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -5051,13 +5295,15 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
             COALESCE(period_alloc.amount_for_period, 0)::float AS "amountForPeriod",
             COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0)::float AS "amountForMora",
             COALESCE(agreement_alloc.amount_for_agreement, 0)::float AS "amountForAgreement",
+            COALESCE(initial_agreement.amount, 0)::float AS "amountForAgreementInitial",
+            initial_agreement.agreement_number AS "initialAgreementNumber",
             COALESCE(balance_alloc.amount_for_balance, 0)::float AS "amountForBalance",
-            GREATEST(0, tx.amount - COALESCE(period_alloc.amount_for_period, 0) - COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0) - COALESCE(agreement_alloc.amount_for_agreement, 0) - COALESCE(balance_alloc.amount_for_balance, 0))::float AS "unappliedAmount",
+            GREATEST(0, tx.amount - COALESCE(period_alloc.amount_for_period, 0) - COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0) - COALESCE(agreement_alloc.amount_for_agreement, 0) - COALESCE(initial_agreement.amount, 0) - COALESCE(balance_alloc.amount_for_balance, 0))::float AS "unappliedAmount",
             tx.payment_date AS "paymentDate", tx.payment_method AS "paymentMethod", tx.proof_url AS "proofUrl", tx.proof_public_id AS "proofPublicId", tx.notes,
             tx.source_type AS "sourceType", tx.source_reference AS "sourceReference", tx.owner_payment_request_id AS "ownerPaymentRequestId", tx.registered_by AS "registeredBy", u.email AS "registeredByEmail",
             CASE WHEN cfg.operation_start_date IS NOT NULL AND tx.payment_date < cfg.operation_start_date THEN 'LEGACY' WHEN cfg.operation_start_date IS NOT NULL THEN 'NUBBIK' ELSE tx.data_origin END AS "dataOrigin",
             (cfg.operation_start_date IS NOT NULL AND tx.payment_date < cfg.operation_start_date) OR (cfg.operation_start_date IS NULL AND tx.data_origin = 'LEGACY') AS "isLegacy",
-            (COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0) > .01 OR COALESCE(agreement_alloc.amount_for_agreement, 0) > .01 OR COALESCE(balance_alloc.amount_for_balance, 0) > .01) AS "hasDetails",
+            (COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0) > .01 OR COALESCE(agreement_alloc.amount_for_agreement, 0) > .01 OR COALESCE(initial_agreement.amount, 0) > .01 OR COALESCE(balance_alloc.amount_for_balance, 0) > .01) AS "hasDetails",
             COALESCE(balance_alloc.has_applications, FALSE) AS "hasBalanceApplications",
             tx.created_at AS "createdAt", tx.updated_at AS "updatedAt"
        FROM aliquot_payment_transactions tx
@@ -5067,6 +5313,12 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
        LEFT JOIN LATERAL (SELECT SUM(pr.amount_for_period) AS amount_for_period, SUM(pr.amount_for_mora) AS amount_for_mora FROM aliquot_payment_records pr WHERE pr.transaction_id = tx.id AND pr.source_type <> 'BALANCE') period_alloc ON TRUE
        LEFT JOIN LATERAL (SELECT SUM(mr.amount) AS amount_for_mora FROM mora_payment_records mr WHERE mr.transaction_id = tx.id AND NOT EXISTS (SELECT 1 FROM aliquot_payment_records pr WHERE pr.transaction_id = tx.id)) direct_mora ON TRUE
        LEFT JOIN LATERAL (SELECT SUM(aa.amount) AS amount_for_agreement FROM condo_payment_agreement_applications aa WHERE aa.transaction_id = tx.id) agreement_alloc ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT ipt.amount::float AS amount,a.agreement_number
+           FROM condo_payment_agreement_initial_payment_transactions ipt
+           JOIN condo_payment_agreements a ON a.id=ipt.agreement_id
+          WHERE ipt.transaction_id=tx.id
+       ) initial_agreement ON TRUE
        LEFT JOIN LATERAL (SELECT SUM(b.original_amount) AS amount_for_balance, EXISTS(SELECT 1 FROM condo_owner_balance_applications ba WHERE ba.balance_id = b.id) AS has_applications FROM condo_owner_balances b WHERE b.source_transaction_id = tx.id GROUP BY b.id) balance_alloc ON TRUE
        ${where}
        ORDER BY tx.created_at DESC`,
@@ -5075,7 +5327,7 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
   const resultRows = rows.map(row => ({ ...row, legacyNotice: row.isLegacy ? LEGACY_DATA_NOTICE : null }));
   const summary = resultRows.reduce((acc, row) => {
     acc.totalAmount += Number(row.amount || 0); acc.totalForPeriod += Number(row.amountForPeriod || 0);
-    acc.totalForMora += Number(row.amountForMora || 0); acc.totalForAgreement += Number(row.amountForAgreement || 0);
+    acc.totalForMora += Number(row.amountForMora || 0); acc.totalForAgreement += Number(row.amountForAgreement || 0) + Number(row.amountForAgreementInitial || 0);
     acc.totalForBalance += Number(row.amountForBalance || 0); acc.totalUnapplied += Number(row.unappliedAmount || 0);
     return acc;
   }, { totalAmount: 0, totalForPeriod: 0, totalForMora: 0, totalForAgreement: 0, totalForBalance: 0, totalUnapplied: 0 });
@@ -5085,10 +5337,7 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
 // GET /condominium/payment-transactions/:transactionId — desglose bajo demanda
 // de una transacción, incluidas las alícuotas que consumieron su saldo a favor.
 router.get('/payment-transactions/:transactionId', authorizePermission('condo_reports.view'), async (req, res) => {
-  await ensureCondoBrandingConfigSchema();
-  await ensurePaymentTransactionSchema();
-  await ensureOwnerBalanceSchema();
-  await ensureDiscountConfigurationSchema();
+  await ensureResidentFinancialSchemas();
   const filters = z.object({
     ownerId:  z.string().optional(),
     dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -5128,6 +5377,8 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
        COALESCE(period_alloc.amount_for_period, 0)::float AS "amountForPeriod",
        COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0)::float AS "amountForMora",
        COALESCE(agreement_alloc.amount_for_agreement, 0)::float AS "amountForAgreement",
+       COALESCE(initial_agreement.amount, 0)::float AS "amountForAgreementInitial",
+       initial_agreement.agreement_number AS "initialAgreementNumber",
        COALESCE(balance_alloc.amount_for_balance, 0)::float AS "amountForBalance",
        GREATEST(
          0,
@@ -5135,6 +5386,7 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
            - COALESCE(period_alloc.amount_for_period, 0)
            - COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0)
            - COALESCE(agreement_alloc.amount_for_agreement, 0)
+           - COALESCE(initial_agreement.amount, 0)
            - COALESCE(balance_alloc.amount_for_balance, 0)
        )::float AS "unappliedAmount",
        tx.payment_date AS "paymentDate",
@@ -5152,6 +5404,7 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
        COALESCE(period_alloc.items, '[]'::json) AS "periodApplications",
        COALESCE(mora_alloc.items, '[]'::json) AS "moraApplications",
        COALESCE(agreement_alloc.items, '[]'::json) AS "agreementApplications",
+       COALESCE(initial_agreement.items, '[]'::json) AS "initialAgreementApplications",
        COALESCE(balance_alloc.credits, '[]'::json) AS "balanceCredits",
        COALESCE(balance_alloc.applications, '[]'::json) AS "balanceApplications",
        COALESCE(balance_alloc.discount_configuration_reservations, '[]'::json) AS "balanceDiscountConfigurationReservations",
@@ -5256,6 +5509,28 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
        WHERE aa.transaction_id = tx.id
      ) agreement_alloc ON TRUE
      LEFT JOIN LATERAL (
+       SELECT SUM(ipt.amount) AS amount,
+              MAX(a.agreement_number) AS agreement_number,
+              JSON_AGG(JSON_BUILD_OBJECT(
+                'id',ipt.id,'agreementId',a.id,'agreementNumber',a.agreement_number,
+                'amount',ipt.amount::float,'paymentDate',ipt.payment_date,
+                'allocations',COALESCE(allocations.items, '[]'::json)
+              )) AS items
+         FROM condo_payment_agreement_initial_payment_transactions ipt
+         JOIN condo_payment_agreements a ON a.id=ipt.agreement_id
+         LEFT JOIN LATERAL (
+           SELECT JSON_AGG(JSON_BUILD_OBJECT(
+             'id',ipa.id,'paymentId',ipa.payment_id,'periodId',ipa.period_id,
+             'amount',ipa.amount::float,'month',cep.month,'year',cep.year,
+             'periodConcept',cep.period_concept
+           ) ORDER BY cep.year,cep.month,ipa.created_at) AS items
+             FROM condo_payment_agreement_initial_payment_allocations ipa
+             JOIN condo_expense_periods cep ON cep.id=ipa.period_id
+            WHERE ipa.initial_payment_transaction_id=ipt.id
+         ) allocations ON TRUE
+        WHERE ipt.transaction_id=tx.id
+     ) initial_agreement ON TRUE
+     LEFT JOIN LATERAL (
        SELECT
          SUM(b.original_amount) AS amount_for_balance,
          JSON_AGG(JSON_BUILD_OBJECT(
@@ -5316,7 +5591,7 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
     acc.totalAmount += Number(row.amount || 0);
     acc.totalForPeriod += Number(row.amountForPeriod || 0);
     acc.totalForMora += Number(row.amountForMora || 0);
-    acc.totalForAgreement += Number(row.amountForAgreement || 0);
+    acc.totalForAgreement += Number(row.amountForAgreement || 0) + Number(row.amountForAgreementInitial || 0);
     acc.totalForBalance += Number(row.amountForBalance || 0);
     acc.totalUnapplied += Number(row.unappliedAmount || 0);
     return acc;
@@ -5328,11 +5603,7 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
 
 // GET /condominium/owners/:id/statement — ficha integral de residente
 router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), async (req, res) => {
-  await ensureCondoBrandingConfigSchema();
-  await ensurePaymentTransactionSchema();
-  await ensureAdvancePaymentSchema();
-  await ensureOwnerBalanceSchema();
-  await ensureDiscountConfigurationSchema();
+  await ensureResidentFinancialSchemas();
   const filters = z.object({
     dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -5367,6 +5638,9 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
               ap.paid_by_advance AS paid_by_advance,
               ap.paid_by_discount_configuration AS paid_by_discount_configuration,
               EXISTS(SELECT 1 FROM condo_owner_balance_applications oba WHERE oba.payment_id = ap.id) AS paid_by_balance,
+              agreement.agreement_id IS NOT NULL AS paid_by_agreement,
+              agreement.agreement_number,
+              COALESCE(agreement.initial_payment_amount, 0)::float AS agreement_initial_payment_amount,
               COALESCE(apd.discount_amount, 0)::float AS advance_discount_amount,
               COALESCE(apd.covered_amount, 0)::float AS advance_covered_amount,
 	              COALESCE(dcd.discount_amount, 0)::float AS discount_configuration_discount_amount,
@@ -5384,6 +5658,21 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
        JOIN condo_expense_periods cep ON cep.id = ap.period_id
        LEFT JOIN condo_advance_payment_details apd ON apd.payment_id = ap.id AND apd.status = 'COVERED'
        LEFT JOIN condo_discount_configuration_details dcd ON dcd.payment_id = ap.id AND dcd.status = 'COVERED'
+       LEFT JOIN LATERAL (
+         SELECT gap.agreement_id, a.agreement_number,
+                COALESCE((
+                  SELECT SUM(ipa.amount)
+                    FROM condo_payment_agreement_initial_payment_allocations ipa
+                    JOIN condo_payment_agreement_initial_payment_transactions ipt
+                      ON ipt.id = ipa.initial_payment_transaction_id
+                   WHERE ipa.payment_id = ap.id AND ipt.agreement_id = gap.agreement_id
+                ), 0) AS initial_payment_amount
+           FROM condo_payment_agreement_periods gap
+           JOIN condo_payment_agreements a ON a.id = gap.agreement_id
+          WHERE gap.payment_id = ap.id
+          ORDER BY a.created_at DESC
+          LIMIT 1
+       ) agreement ON TRUE
        CROSS JOIN cfg
        WHERE ap.owner_id = $1
 
@@ -5402,6 +5691,9 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
               FALSE AS paid_by_advance,
               FALSE AS paid_by_discount_configuration,
               FALSE AS paid_by_balance,
+              FALSE AS paid_by_agreement,
+              NULL::text AS agreement_number,
+              0::float AS agreement_initial_payment_amount,
               0::float AS advance_discount_amount,
               0::float AS advance_covered_amount,
 	              0::float AS discount_configuration_discount_amount,
@@ -5435,6 +5727,9 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
               FALSE AS paid_by_advance,
               FALSE AS paid_by_discount_configuration,
               FALSE AS paid_by_balance,
+              FALSE AS paid_by_agreement,
+              NULL::text AS agreement_number,
+              0::float AS agreement_initial_payment_amount,
               0::float AS advance_discount_amount,
               0::float AS advance_covered_amount,
 	              0::float AS discount_configuration_discount_amount,
@@ -5457,7 +5752,8 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
             movement_date AS "movementDate", month, year, status,
             charged_amount AS "chargedAmount", paid_amount AS "paidAmount",
 	            amount_for_period AS "amountForPeriod", amount_for_mora AS "amountForMora",
-	            paid_by_advance AS "paidByAdvance", paid_by_discount_configuration AS "paidByDiscountConfiguration", paid_by_balance AS "paidByBalance", advance_discount_amount AS "advanceDiscountAmount",
+	            paid_by_advance AS "paidByAdvance", paid_by_discount_configuration AS "paidByDiscountConfiguration", paid_by_balance AS "paidByBalance",
+	            paid_by_agreement AS "paidByAgreement", agreement_number AS "agreementNumber", agreement_initial_payment_amount AS "agreementInitialPaymentAmount", advance_discount_amount AS "advanceDiscountAmount",
 	            advance_covered_amount AS "advanceCoveredAmount",discount_configuration_discount_amount AS "discountConfigurationDiscountAmount",
 	            discount_configuration_covered_amount AS "discountConfigurationCoveredAmount",
 	            notes, proof_url AS "proofUrl",
@@ -7100,6 +7396,7 @@ const paymentSourceLabel = (sourceType) => (
   sourceType === 'PROOF' ? 'Comprobante' :
   sourceType === 'OWNER_REQUEST' ? 'Solicitud aprobada' :
   sourceType === 'DIRECT_MORA' ? 'Abono directo a mora' :
+  sourceType === 'AGREEMENT_INITIAL' ? 'Abono inicial de convenio' :
   sourceType === 'IMPORT' ? 'Importación' : 'Manual'
 );
 
@@ -7395,6 +7692,7 @@ async function getPaymentRecordReceiptData(recordId) {
 async function getPaymentTransactionReceiptData(transactionId) {
   await ensureCondoBrandingConfigSchema();
   await ensureOwnerBalanceSchema();
+  await ensureAgreementInitialPaymentSchema();
   const { rows } = await query(
     `SELECT tx.id, tx.receipt_number AS "receiptNumber",
             tx.owner_id AS "ownerId",
@@ -7414,6 +7712,8 @@ async function getPaymentTransactionReceiptData(transactionId) {
               WHERE pr.transaction_id = tx.id
             ), 0)::float AS "amountForMora",
             COALESCE((SELECT SUM(b.original_amount) FROM condo_owner_balances b WHERE b.source_transaction_id = tx.id), 0)::float AS "amountForBalance",
+            COALESCE((SELECT ipt.amount FROM condo_payment_agreement_initial_payment_transactions ipt WHERE ipt.transaction_id=tx.id), 0)::float AS "amountForAgreementInitial",
+            (SELECT a.agreement_number FROM condo_payment_agreement_initial_payment_transactions ipt JOIN condo_payment_agreements a ON a.id=ipt.agreement_id WHERE ipt.transaction_id=tx.id) AS "initialAgreementNumber",
             tx.payment_date AS "paymentDate",
             tx.proof_url AS "proofUrl",
             tx.proof_public_id AS "proofPublicId",

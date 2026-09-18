@@ -89,6 +89,17 @@ small {
   margin-bottom: .75rem;
 }
 
+.detail-meta a {
+  color: #2563eb;
+  font-size: .85rem;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.detail-meta a:hover {
+  text-decoration: underline;
+}
+
 .detail-notes {
   margin: 0 0 .85rem;
   padding: .7rem .8rem;
@@ -111,6 +122,7 @@ small {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  box-sizing: border-box;
 }
 
 .wizard {
@@ -185,6 +197,11 @@ small {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding-bottom: 1rem;
 }
 
 .form-section h3 {
@@ -236,6 +253,10 @@ small {
   border-radius: 8px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
+}
+
+.debt-summary {
+  margin-top: -.1rem;
 }
 
 .period-summary span {
@@ -309,6 +330,52 @@ small {
   font-weight: 600;
   margin-top: .35rem;
 }
+
+.initial-payment-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  margin: -.25rem 0 .55rem;
+}
+
+.initial-payment-error .monthly-error {
+  margin: 0;
+}
+
+.initial-payment-form {
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+}
+
+.initial-payment-form label {
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+  color: #334155;
+  font-size: .86rem;
+  font-weight: 600;
+}
+
+.initial-payment-form input,
+.initial-payment-form textarea {
+  width: 100%;
+}
+
+.initial-payment-amount {
+  padding: .8rem;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  background: #eff6ff;
+}
+
+.initial-payment-amount span,
+.initial-payment-amount small { display: block; color: #475569; font-size: .8rem; }
+.initial-payment-amount strong { display: block; margin: .15rem 0; color: #1d4ed8; font-size: 1.2rem; }
+
+.selected-proof { display: flex; align-items: center; gap: .4rem; padding: .4rem .55rem; border-radius: 6px; background: #f8fafc; color: #475569; font-size: .84rem; }
+.selected-proof span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .schedule {
   margin-top: 0;

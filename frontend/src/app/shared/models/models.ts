@@ -288,10 +288,18 @@ export interface PaymentAgreementInstallment {
 export interface PaymentAgreement {
   id: string; ownerId: string; ownerName: string; apartmentNumber: string;
   agreementNumber: string; paymentPlanType: 'MONTHLY' | 'CUSTOM'; totalAmount: number;
+  originalAmount?: number; initialPaymentAmount?: number;
   paidAmount?: number; pendingAmount?: number; installmentsTotal?: number; overdueInstallments?: number;
-  status: AgreementStatus; notarizedAt: string; notaryReference?: string | null; notes?: string | null;
+  status: AgreementStatus; notarizedAt: string; notaryReference?: string | null;
+  notarizedDocumentUrl?: string | null; notes?: string | null;
   periods?: Array<{ id: string; paymentId: string; amount: number; month: number; year: number; periodConcept?: string }>;
   installments?: PaymentAgreementInstallment[]; createdAt: string;
+  initialBalanceApplications?: Array<{ id: string; balanceId: string; amount: number; appliedAt: string }>;
+  initialPaymentTransaction?: {
+    id: string; transactionId: string; amount: number; paymentDate: string; sourceReference?: string | null;
+    notes?: string | null; proofUrl?: string | null; proofPublicId?: string | null; createdAt: string;
+    allocations?: Array<{ id: string; paymentId: string; periodId: string; amount: number; month?: number | null; year?: number | null; periodConcept?: string | null }>;
+  } | null;
 }
 export type AdvancePaymentStatus = 'ACTIVE' | 'PARTIALLY_USED' | 'CONSUMED' | 'CANCELLED';
 export type AdvancePaymentDiscountType = 'NONE' | 'PERCENTAGE' | 'FIXED';
@@ -398,6 +406,9 @@ export interface ResidentStatementHistoryRow {
   paidByAdvance?: boolean;
   paidByDiscountConfiguration?: boolean;
   paidByBalance?: boolean;
+  paidByAgreement?: boolean;
+  agreementNumber?: string | null;
+  agreementInitialPaymentAmount?: number;
   advanceDiscountAmount?: number;
   advanceCoveredAmount?: number;
   discountConfigurationDiscountAmount?: number;
@@ -469,6 +480,7 @@ export interface AliquotPaymentTransaction {
   amountForPeriod: number;
   amountForMora: number;
   amountForAgreement?: number;
+  amountForAgreementInitial?: number;
   amountForBalance?: number;
   unappliedAmount: number;
   paymentDate: string;
@@ -476,7 +488,7 @@ export interface AliquotPaymentTransaction {
   proofUrl?: string | null;
   proofPublicId?: string | null;
   notes?: string | null;
-  sourceType: 'MANUAL' | 'OCR' | 'PROOF' | 'BANK_MOVEMENT' | 'OWNER_REQUEST' | 'DIRECT_MORA' | 'IMPORT' | 'ADVANCE_PAYMENT';
+  sourceType: 'MANUAL' | 'OCR' | 'PROOF' | 'BANK_MOVEMENT' | 'OWNER_REQUEST' | 'DIRECT_MORA' | 'IMPORT' | 'ADVANCE_PAYMENT' | 'AGREEMENT_INITIAL';
   isAdvancePayment?: boolean;
   advancePayment?: AdvancePayment;
   sourceReference?: string | null;
@@ -489,6 +501,11 @@ export interface AliquotPaymentTransaction {
   periodApplications: PaymentTransactionPeriodApplication[];
   moraApplications: PaymentTransactionMoraApplication[];
   agreementApplications?: Array<{ id: string; installmentId: string; agreementId: string; agreementNumber: string; installmentNo: number; dueDate: string; amount: number; pendingAmount?: number | null }>;
+  initialAgreementNumber?: string | null;
+  initialAgreementApplications?: Array<{
+    id: string; agreementId: string; agreementNumber: string; amount: number; paymentDate: string;
+    allocations?: Array<{ id: string; paymentId: string; periodId: string; amount: number; month?: number | null; year?: number | null; periodConcept?: string | null }>;
+  }>;
   balanceCredits?: Array<{ id: string; originalAmount: number; availableAmount: number; status: 'ACTIVE' | 'CONSUMED' | 'REVERSED' }>;
   balanceApplications?: Array<{ id: string; balanceId: string; paymentId: string; periodId: string; paymentRecordId?: string | null; amount: number; month?: number | null; year?: number | null }>;
   balanceDiscountConfigurationReservations?: Array<{

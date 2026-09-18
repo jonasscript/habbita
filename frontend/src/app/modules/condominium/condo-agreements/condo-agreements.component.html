@@ -39,9 +39,16 @@
         <strong>{{ detailAgreement.paymentPlanType === 'MONTHLY' ? 'Mensual' : 'Personalizado' }}</strong>
       </div>
       <div>
-        <span>Total</span>
+        <span>Financiado</span>
         <strong>{{ detailAgreement.totalAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
       </div>
+      <div>
+        <span>Mora original</span>
+        <strong>{{ (detailAgreement.originalAmount || detailAgreement.totalAmount) | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+      </div>
+      @if ((detailAgreement.initialPaymentAmount || 0) > 0) {
+        <div><span>Abono inicial</span><strong>{{ detailAgreement.initialPaymentAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
+      }
       <div>
         <span>Pagado</span>
         <strong>{{ (detailAgreement.paidAmount || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
@@ -55,6 +62,12 @@
     <div class="detail-meta">
       <span>Notariado: {{ detailAgreement.notarizedAt | date:'dd/MM/yyyy' }}</span>
       @if (detailAgreement.notaryReference) { <span>Referencia: {{ detailAgreement.notaryReference }}</span> }
+      @if (detailAgreement.notarizedDocumentUrl) { <a [href]="detailAgreement.notarizedDocumentUrl" target="_blank" rel="noopener noreferrer"><i class="pi pi-file-pdf"></i> Documento notarizado</a> }
+      @if (detailAgreement.initialPaymentTransaction) {
+        <span>Abono inicial registrado: {{ detailAgreement.initialPaymentTransaction.paymentDate | date:'dd/MM/yyyy' }}</span>
+        @if (detailAgreement.initialPaymentTransaction.sourceReference) { <span>Ref. abono: {{ detailAgreement.initialPaymentTransaction.sourceReference }}</span> }
+        @if (detailAgreement.initialPaymentTransaction.proofUrl) { <a [href]="detailAgreement.initialPaymentTransaction.proofUrl" target="_blank" rel="noopener noreferrer"><i class="pi pi-paperclip"></i> Comprobante de abono</a> }
+      }
       <p-tag [value]="detailAgreement.status === 'ACTIVE' ? 'Activo' : detailAgreement.status === 'COMPLETED' ? 'Completado' : 'Cancelado'" [severity]="statusSeverity(detailAgreement.status)" />
     </div>
     @if (detailAgreement.notes) { <p class="detail-notes">{{ detailAgreement.notes }}</p> }
@@ -106,8 +119,15 @@
       @if (wizardStep === 0) {
         <section class="form-section wizard-panel"><h3>Propietario y legalización</h3>
           <label>Propietario <p-dropdown [options]="ownerOptions" [(ngModel)]="selectedOwnerId" optionLabel="label" optionValue="value" placeholder="Seleccione propietario" [filter]="true" (onChange)="onOwnerChange()" /></label>
+          @if (selectedOwnerId) {
+            <div class="period-summary debt-summary">
+              <div><span>Períodos en mora disponibles</span><strong>{{ eligiblePeriodCount }}</strong></div>
+              <div><span>Deuda total en mora</span><strong>{{ totalOverdueDebt | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
+            </div>
+          }
           @if (selectedOwnerId && !eligiblePeriods.length) { <span class="empty-state">No hay períodos vencidos disponibles para este propietario.</span> }
-          <div class="two"><label>Fecha de notarización <input pInputText type="date" [(ngModel)]="notarizedAt" (change)="rebuildMonthly(notarizedAt)" /></label><label>Referencia notaría <input pInputText [(ngModel)]="notaryReference" placeholder="Opcional" /></label></div>
+          <div class="two"><label>Código de convenio <input pInputText [(ngModel)]="agreementNumber" maxlength="40" placeholder="Ej. CN-2026-001" /></label><label>Fecha de notarización <input pInputText type="date" [(ngModel)]="notarizedAt" (change)="rebuildMonthly(notarizedAt)" /></label></div>
+          <div class="two"><label>Documento notarizado (PDF) <input pInputText type="file" accept="application/pdf,.pdf" (change)="onNotarizedDocumentChange($event)" /><small *ngIf="notarizedDocument">{{ notarizedDocument.name }}</small></label><label>Referencia notaría <input pInputText [(ngModel)]="notaryReference" placeholder="Opcional" /></label></div>
           <label>Observaciones <textarea pInputTextarea [(ngModel)]="notes" rows="4" placeholder="Datos del instrumento o acuerdo"></textarea></label>
         </section>
       }
@@ -131,12 +151,32 @@
             <h3>Tabla de pagos</h3>
             <div class="period-summary compact">
               <div><span>Cartera incluida</span><strong>{{ selectedPeriodCount }} períodos</strong></div>
-              <div><span>Total convenio</span><strong>{{ selectedTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
+              <div><span>Mora seleccionada</span><strong>{{ selectedTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
             </div>
           </div>
-          <div class="plan-switch"><button type="button" class="mode-button" [class.active]="planType === 'MONTHLY'" (click)="setMonthly()">Mensual</button><button type="button" class="mode-button" [class.active]="planType === 'CUSTOM'" (click)="setCustom()">Personalizada</button><span>La suma debe cubrir exactamente la mora seleccionada.</span></div>
+          <div class="two">
+            <label>Abono inicial del convenio
+              <p-inputNumber [(ngModel)]="initialPaymentAmount" [min]="0" [max]="selectedTotal - 0.01" mode="currency" currency="USD" (ngModelChange)="onInitialPaymentChange()" />
+              <small>Este valor se registra como un pago exclusivo del abono inicial.</small>
+            </label>
+            <div class="period-summary compact">
+              <div><span>Saldo a financiar</span><strong>{{ agreementTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
+              @if (needsInitialPaymentConfiguration) {
+                <button pButton type="button" label="{{ initialPaymentConfigured ? 'Pago de abono configurado' : 'Registrar pago de abono' }}" [icon]="initialPaymentConfigured ? 'pi pi-check' : 'pi pi-dollar'" [outlined]="!initialPaymentConfigured" size="small" (click)="openInitialPaymentDialog()"></button>
+              }
+            </div>
+          </div>
+          @if (initialPaymentError) {
+            <div class="initial-payment-error">
+              <small class="monthly-error">{{ initialPaymentError }}</small>
+            </div>
+          }
+          @if (needsInitialPaymentConfiguration && !initialPaymentConfigured && !initialPaymentError) {
+            <small class="monthly-error">Configura los datos del pago de abono inicial antes de crear el convenio.</small>
+          }
+          <div class="plan-switch"><button type="button" class="mode-button" [class.active]="planType === 'MONTHLY'" (click)="setMonthly()">Mensual</button><button type="button" class="mode-button" [class.active]="planType === 'CUSTOM'" (click)="setCustom()">Personalizada</button><span>La suma debe cubrir exactamente el saldo financiado.</span></div>
           @if (planType === 'MONTHLY') { <div class="monthly-controls"><p-inputNumber styleClass="monthly-count" [(ngModel)]="monthlyCount" [min]="1" [max]="120" [useGrouping]="false" placeholder="Cuotas" (ngModelChange)="rebuildMonthly()" /></div>
-            @if (!monthlyEven) { <small class="monthly-error">El monto no se puede dividir en cuotas iguales a centavos. Use otro número de cuotas o el plan personalizado.</small> } }
+            <small class="text-color-secondary">Si hay centavos no divisibles, se distribuyen entre las primeras cuotas para cuadrar el total.</small> }
           <div class="installment-list">
             @for (installment of installments; track $index) { <div class="installment"><span>Cuota {{ $index + 1 }}</span><input pInputText type="date" [(ngModel)]="installment.dueDate" (ngModelChange)="onInstallmentDueDateChange($index)" /><p-inputNumber [(ngModel)]="installment.amount" [min]="0.01" [minFractionDigits]="2" [maxFractionDigits]="2" prefix="$" /><button *ngIf="planType === 'CUSTOM'" pButton icon="pi pi-trash" severity="danger" [text]="true" (click)="removeInstallment($index)"></button></div> }
           </div>
@@ -144,8 +184,8 @@
           <div class="total" [class.invalid]="!totalMatches">Total cuotas <strong>{{ installmentsTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
           @if (planType === 'CUSTOM' && !totalMatches) {
             <small class="total-message">
-              @if (installmentDifference > 0) { Falta {{ installmentDifferenceAbs | currency:'USD':'symbol-narrow':'1.2-2' }} para completar el total del convenio de {{ selectedTotal | currency:'USD':'symbol-narrow':'1.2-2' }}. }
-              @else { Las cuotas superan por {{ installmentDifferenceAbs | currency:'USD':'symbol-narrow':'1.2-2' }} el total del convenio de {{ selectedTotal | currency:'USD':'symbol-narrow':'1.2-2' }}. }
+              @if (installmentDifference > 0) { Falta {{ installmentDifferenceAbs | currency:'USD':'symbol-narrow':'1.2-2' }} para completar el saldo financiado de {{ agreementTotal | currency:'USD':'symbol-narrow':'1.2-2' }}. }
+              @else { Las cuotas superan por {{ installmentDifferenceAbs | currency:'USD':'symbol-narrow':'1.2-2' }} el saldo financiado de {{ agreementTotal | currency:'USD':'symbol-narrow':'1.2-2' }}. }
             </small>
           }
         </section>
@@ -159,4 +199,19 @@
       <button *ngIf="wizardStep === 2" pButton label="Crear convenio" icon="pi pi-check" [loading]="saving" [disabled]="!canCreateAgreement" (click)="save()"></button>
     </div>
   </div>
+</p-dialog>
+
+<p-dialog [(visible)]="showInitialPaymentDialog" header="Registrar pago de abono inicial" [modal]="true" [style]="{width:'560px', maxWidth:'96vw'}" [draggable]="false">
+  <div class="initial-payment-form">
+    <div class="initial-payment-amount"><span>Abono inicial</span><strong>{{ initialPaymentAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong><small>Se registrará únicamente al crear el convenio.</small></div>
+    <label>Fecha de pago <input pInputText type="date" [(ngModel)]="initialPaymentDate" /></label>
+    <label>Referencia <input pInputText [(ngModel)]="initialPaymentReference" maxlength="120" placeholder="Opcional" /></label>
+    <label>Observaciones <textarea pInputTextarea [(ngModel)]="initialPaymentNotes" rows="3" maxlength="500" placeholder="Opcional"></textarea></label>
+    <label>Comprobante de pago <input pInputText type="file" accept="image/*,application/pdf,.pdf" (change)="onInitialPaymentProofSelect($event)" /></label>
+    @if (initialPaymentProof) { <div class="selected-proof"><i class="pi pi-paperclip"></i><span>{{ initialPaymentProof.name }}</span><button pButton type="button" icon="pi pi-times" [text]="true" severity="secondary" (click)="clearInitialPaymentProof()"></button></div> }
+  </div>
+  <ng-template pTemplate="footer">
+    <button pButton type="button" label="Cancelar" severity="secondary" [outlined]="true" (click)="showInitialPaymentDialog=false"></button>
+    <button pButton type="button" label="Guardar datos del abono" icon="pi pi-check" [disabled]="!initialPaymentDate" (click)="confirmInitialPaymentDraft()"></button>
+  </ng-template>
 </p-dialog>

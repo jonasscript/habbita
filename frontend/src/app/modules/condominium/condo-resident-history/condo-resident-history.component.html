@@ -128,7 +128,8 @@
 	                      }
 	                    </div>
 	                  </td>
-                  <td><p-tag [value]="aliquotReportStatusLabel(row)" [severity]="aliquotReportStatusSeverity(row)"></p-tag></td>
+                  <td><p-tag [value]="aliquotReportStatusLabel(row)" [severity]="aliquotReportStatusSeverity(row)"
+                    [styleClass]="isAliquotReportAgreement(row) ? 'agreement-status-tag' : ''"></p-tag></td>
                   <td class="text-right">
                     <div class="source-cell">
                       <strong>{{ row.netIssuedAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
@@ -145,6 +146,12 @@
                       @if (row.paidByAdvance) { <small>Pagado por adelanto</small> }
                       @if (row.paidByDiscountConfiguration) { <small>Pagado por configuración de descuento</small> }
                       @if (row.paidByBalance && row.pendingAmount <= 0.01) { <small>Pagado con saldo a favor</small> }
+                      @if (row.paidByAgreement && row.agreementInitialPaymentAmount > 0.01) {
+                        <small>Abono inicial de convenio{{ row.agreementNumber ? ' ' + row.agreementNumber : '' }}</small>
+                      }
+                      @if (row.paidByAgreement && row.pendingAmount > 0.01) {
+                        <small>Pendiente en convenio: {{ row.pendingAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</small>
+                      }
                     </div>
                   </td>
                   <td class="text-right" [class.danger-text]="row.pendingAmount > 0">
@@ -576,6 +583,9 @@
         @if ((selectedMoraTransaction.amountForAgreement || 0) > 0) {
           <div style="display:flex; flex-direction:column; gap:.15rem"><span style="color:#64748b; font-size:.78rem">Aplicado a convenio</span><b>{{ selectedMoraTransaction.amountForAgreement | currency:'USD':'symbol-narrow':'1.2-2' }}</b></div>
         }
+        @if ((selectedMoraTransaction.amountForAgreementInitial || 0) > 0) {
+          <div style="display:flex; flex-direction:column; gap:.15rem"><span style="color:#64748b; font-size:.78rem">Abono inicial de convenio</span><b>{{ selectedMoraTransaction.amountForAgreementInitial | currency:'USD':'symbol-narrow':'1.2-2' }}</b></div>
+        }
         <div style="display:flex; flex-direction:column; gap:.15rem"><span style="color:#64748b; font-size:.78rem">Aplicado a período</span><b>{{ selectedMoraTransaction.amountForPeriod | currency:'USD':'symbol-narrow':'1.2-2' }}</b></div>
         <div style="display:flex; flex-direction:column; gap:.15rem"><span style="color:#64748b; font-size:.78rem">Total aplicado a mora</span><b>{{ selectedMoraTransaction.amountForMora | currency:'USD':'symbol-narrow':'1.2-2' }}</b></div>
         @if ((selectedMoraTransaction.amountForBalance || 0) > 0) {
@@ -607,7 +617,7 @@
                   (click)="openBalanceDiscountConfigurations(detail)"></button>
               }
             </td>
-            <td>{{ detail.application === 'MORA' ? 'Mora' : detail.application === 'AGREEMENT' ? 'Convenio' : detail.application === 'BALANCE' ? 'Saldo a favor' : 'Período' }}</td>
+            <td>{{ detail.application === 'MORA' ? 'Mora' : detail.application === 'AGREEMENT' ? 'Convenio' : detail.application === 'AGREEMENT_INITIAL' ? 'Abono inicial de convenio' : detail.application === 'BALANCE' ? 'Saldo a favor' : 'Período' }}</td>
             <td class="text-right">
               <strong>{{ detail.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
               @if (detail.application === 'BALANCE') {

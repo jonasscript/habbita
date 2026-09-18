@@ -87,6 +87,9 @@ const buildUploader = ({ allowedMimetypes, label, allowExtension, allowXmlExtens
     array: (fieldName, maxCount) => (req, res, next) => {
       upload.array(fieldName, maxCount)(req, res, (err) => handleError(req, res, next, err));
     },
+    fields: (fields) => (req, res, next) => {
+      upload.fields(fields)(req, res, (err) => handleError(req, res, next, err));
+    },
   };
 };
 
@@ -110,11 +113,18 @@ const announcementUploader = buildUploader({
 
 const uploadSingle = paymentUploader.single('file');
 const uploadSingleWithXml = paymentXmlUploader.single('file');
+const uploadAgreementDocuments = paymentUploader.fields([
+  { name: 'notarizedDocument', maxCount: 1 },
+  { name: 'initialPaymentProof', maxCount: 1 },
+  // Compatibilidad temporal para clientes que aún envían el PDF como `file`.
+  { name: 'file', maxCount: 1 },
+]);
 const uploadAnnouncementFiles = announcementUploader.array('attachments', 8);
 
 module.exports = {
   isSafeUploadFilename: isSafeFilename,
   uploadSingle,
   uploadSingleWithXml,
+  uploadAgreementDocuments,
   uploadAnnouncementFiles,
 };

@@ -207,12 +207,35 @@ export class CondominiumService extends ApiService {
   getAgreementEligiblePeriods(ownerId: string): Observable<PaymentAgreementEligiblePeriod[]> {
     return this.get(`/condominium/agreements/eligible-periods/${ownerId}`);
   }
+  getAgreementOwnerContext(ownerId: string): Observable<{ availableBalance: number }> {
+    return this.get(`/condominium/agreements/owner-context/${ownerId}`);
+  }
   createAgreement(data: {
-    ownerId: string; paymentPlanType: 'MONTHLY' | 'CUSTOM'; periodIds: string[];
+    ownerId: string; agreementNumber: string; paymentPlanType: 'MONTHLY' | 'CUSTOM'; periodIds: string[];
     installments: Array<{ dueDate: string; amount: number }>; notarizedAt: string;
+    initialPaymentAmount?: number;
     notaryReference?: string | null; notes?: string | null;
-  }): Observable<{ id: string; agreementNumber: string; totalAmount: number }> {
-    return this.post('/condominium/agreements', data);
+  }, notarizedDocument: File, initialPayment?: {
+    paymentDate: string; sourceReference?: string | null; paymentNotes?: string | null; proof?: File | null;
+  }): Observable<{ id: string; agreementNumber: string; totalAmount: number; initialPaymentTransactionId?: string | null }> {
+    const formData = new FormData();
+    formData.append('notarizedDocument', notarizedDocument);
+    formData.append('ownerId', data.ownerId);
+    formData.append('agreementNumber', data.agreementNumber);
+    formData.append('paymentPlanType', data.paymentPlanType);
+    formData.append('periodIds', JSON.stringify(data.periodIds));
+    formData.append('installments', JSON.stringify(data.installments));
+    formData.append('notarizedAt', data.notarizedAt);
+    formData.append('initialPaymentAmount', String(data.initialPaymentAmount ?? 0));
+    if (data.notaryReference) formData.append('notaryReference', data.notaryReference);
+    if (data.notes) formData.append('notes', data.notes);
+    if (initialPayment) {
+      formData.append('initialPaymentDate', initialPayment.paymentDate);
+      if (initialPayment.sourceReference) formData.append('initialPaymentReference', initialPayment.sourceReference);
+      if (initialPayment.paymentNotes) formData.append('initialPaymentNotes', initialPayment.paymentNotes);
+      if (initialPayment.proof) formData.append('initialPaymentProof', initialPayment.proof);
+    }
+    return this.postFormData(initialPayment ? '/condominium/agreements/with-initial-payment' : '/condominium/agreements', formData);
   }
   getAdvancePaymentOwnerContext(ownerId: string): Observable<AdvancePaymentOwnerContext> {
     return this.get(`/condominium/advance-payments/owner/${ownerId}`);

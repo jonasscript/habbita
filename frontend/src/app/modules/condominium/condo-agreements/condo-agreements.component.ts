@@ -41,6 +41,15 @@ export class CondoAgreementsComponent implements OnInit {
   wizardStep = 0;
   planType: 'MONTHLY' | 'CUSTOM' = 'MONTHLY';
   monthlyCount = 1;
+  initialPaymentAmount: number | null = 0;
+  showInitialPaymentDialog = false;
+  initialPaymentConfigured = false;
+  initialPaymentDate = this.todayIso();
+  initialPaymentReference = '';
+  initialPaymentNotes = '';
+  initialPaymentProof: File | null = null;
+  agreementNumber = '';
+  notarizedDocument: File | null = null;
   notarizedAt = new Date().toISOString().slice(0, 10);
   notaryReference = '';
   notes = '';
@@ -53,15 +62,25 @@ export class CondoAgreementsComponent implements OnInit {
   get selectedPeriods() { return this.eligiblePeriods.filter(p => this.selectedPeriodIds.includes(p.paymentId)); }
   get selectedPeriodCount() { return this.selectedPeriodIds.length; }
   get eligiblePeriodCount() { return this.eligiblePeriods.length; }
+  get totalOverdueDebt() { return this.eligiblePeriods.reduce((sum, period) => sum + Number(period.pendingAmount || 0), 0); }
   get selectedTotal() { return this.selectedPeriods.reduce((sum, period) => sum + Number(period.pendingAmount), 0); }
+  get agreementTotal() { return this.round(Math.max(0, this.selectedTotal - Number(this.initialPaymentAmount || 0))); }
+  get initialPaymentValid() { return Number(this.initialPaymentAmount || 0) >= 0 && Number(this.initialPaymentAmount || 0) < this.selectedTotal - .01; }
+  get initialPaymentError() {
+    const amount = Number(this.initialPaymentAmount || 0);
+    if (amount <= 0) return '';
+    if (amount >= this.selectedTotal - .01) return 'El abono inicial debe ser menor que la mora seleccionada.';
+    return '';
+  }
+  get needsInitialPaymentConfiguration() { return Number(this.initialPaymentAmount || 0) > 0; }
   get installmentsTotal() { return this.installments.reduce((sum, item) => sum + Number(item.amount || 0), 0); }
-  get installmentDifference() { return this.round(this.selectedTotal - this.installmentsTotal); }
+  get installmentDifference() { return this.round(this.agreementTotal - this.installmentsTotal); }
   get installmentDifferenceAbs() { return Math.abs(this.installmentDifference); }
-  get totalMatches() { return Math.abs(this.selectedTotal - this.installmentsTotal) < .01; }
-  get monthlyEven() { return this.planType !== 'MONTHLY' || Math.round(this.selectedTotal * 100) % this.monthlyCount === 0; }
-  get canGoToPeriods() { return !!this.selectedOwnerId && this.eligiblePeriods.length > 0; }
+  get totalMatches() { return Math.abs(this.agreementTotal - this.installmentsTotal) < .01; }
+  get hasLegalizationData() { return !!this.agreementNumber.trim() && !!this.notarizedDocument; }
+  get canGoToPeriods() { return !!this.selectedOwnerId && this.hasLegalizationData && this.eligiblePeriods.length > 0; }
   get canGoToSchedule() { return this.selectedPeriodIds.length > 0 && this.selectedTotal > 0; }
-  get canCreateAgreement() { return !!this.selectedOwnerId && !!this.selectedPeriodIds.length && this.totalMatches && this.monthlyEven && !!this.installments.length; }
+  get canCreateAgreement() { return !!this.selectedOwnerId && this.hasLegalizationData && !!this.selectedPeriodIds.length && this.initialPaymentValid && this.totalMatches && !!this.installments.length && (!this.needsInitialPaymentConfiguration || this.initialPaymentConfigured); }
 
   load() {
     this.loading = true;
@@ -85,15 +104,26 @@ export class CondoAgreementsComponent implements OnInit {
   openCreate() {
     this.selectedOwnerId = ''; this.eligiblePeriods = []; this.selectedPeriodIds = [];
     this.planType = 'MONTHLY'; this.monthlyCount = 1; this.notarizedAt = new Date().toISOString().slice(0, 10);
-    this.notaryReference = ''; this.notes = ''; this.installments = []; this.wizardStep = 0; this.visible = true;
+    this.agreementNumber = ''; this.notarizedDocument = null; this.notaryReference = ''; this.notes = ''; this.installments = []; this.initialPaymentAmount = 0; this.resetInitialPaymentDraft(); this.wizardStep = 0; this.visible = true;
   }
   onOwnerChange() {
-    this.eligiblePeriods = []; this.selectedPeriodIds = []; this.installments = [];
+    this.eligiblePeriods = []; this.selectedPeriodIds = []; this.installments = []; this.initialPaymentAmount = 0; this.resetInitialPaymentDraft();
     if (!this.selectedOwnerId) return;
     this.svc.getAgreementEligiblePeriods(this.selectedOwnerId).subscribe({
       next: periods => { this.eligiblePeriods = periods; this.selectedPeriodIds = periods.map(p => p.paymentId); this.rebuildMonthly(); },
       error: err => this.toast.add({ severity: 'error', summary: 'No se pudo consultar la cartera', detail: err.error?.message || 'Intenta nuevamente.' }),
     });
+  }
+  onNotarizedDocumentChange(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0] || null;
+    if (file && file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) {
+      this.notarizedDocument = null;
+      input.value = '';
+      this.toast.add({ severity: 'warn', summary: 'Archivo no válido', detail: 'Selecciona el documento notarizado en formato PDF.' });
+      return;
+    }
+    this.notarizedDocument = file;
   }
   togglePeriod(paymentId: string, checked: boolean) {
     this.selectedPeriodIds = checked ? [...this.selectedPeriodIds, paymentId] : this.selectedPeriodIds.filter(id => id !== paymentId);
@@ -104,12 +134,14 @@ export class CondoAgreementsComponent implements OnInit {
     if (this.planType === 'MONTHLY') this.rebuildMonthly();
   }
   rebuildMonthly(firstDueDate = this.installments[0]?.dueDate || this.notarizedAt) {
-    if (!this.selectedTotal || !this.monthlyCount) { this.installments = []; return; }
-    const amount = this.round(this.selectedTotal / this.monthlyCount);
+    if (!this.agreementTotal || !this.monthlyCount) { this.installments = []; return; }
+    const totalCents = Math.round(this.agreementTotal * 100);
+    const baseCents = Math.floor(totalCents / this.monthlyCount);
+    const remainderCents = totalCents % this.monthlyCount;
     const initial = new Date(`${firstDueDate}T12:00:00`);
     this.installments = Array.from({ length: this.monthlyCount }, (_, index) => {
       const due = new Date(initial); due.setMonth(due.getMonth() + index);
-      return { dueDate: due.toISOString().slice(0, 10), amount };
+      return { dueDate: due.toISOString().slice(0, 10), amount: (baseCents + (index < remainderCents ? 1 : 0)) / 100 };
     });
   }
   onInstallmentDueDateChange(index: number) {
@@ -119,12 +151,54 @@ export class CondoAgreementsComponent implements OnInit {
   addInstallment() { this.installments = [...this.installments, { dueDate: this.notarizedAt, amount: 0 }]; }
   removeInstallment(index: number) { this.installments = this.installments.filter((_, i) => i !== index); }
   setMonthly() { this.planType = 'MONTHLY'; this.rebuildMonthly(); }
-  setCustom() { this.planType = 'CUSTOM'; if (!this.installments.length) this.installments = [{ dueDate: this.notarizedAt, amount: this.round(this.selectedTotal) }]; }
+  setCustom() { this.planType = 'CUSTOM'; if (!this.installments.length) this.installments = [{ dueDate: this.notarizedAt, amount: this.agreementTotal }]; }
+  onInitialPaymentChange() {
+    this.initialPaymentConfigured = false;
+    if (!this.needsInitialPaymentConfiguration) this.resetInitialPaymentDraft();
+    if (this.planType === 'MONTHLY') this.rebuildMonthly();
+  }
+  openInitialPaymentDialog() {
+    if (!this.needsInitialPaymentConfiguration || !this.initialPaymentValid) return;
+    this.showInitialPaymentDialog = true;
+  }
+  confirmInitialPaymentDraft() {
+    if (!this.initialPaymentDate) return;
+    this.initialPaymentConfigured = true;
+    this.showInitialPaymentDialog = false;
+  }
+  onInitialPaymentProofSelect(event: Event) {
+    const input = event.target as HTMLInputElement;
+    this.initialPaymentProof = input.files?.[0] || null;
+    input.value = '';
+  }
+  clearInitialPaymentProof() { this.initialPaymentProof = null; }
+  private resetInitialPaymentDraft() {
+    this.showInitialPaymentDialog = false;
+    this.initialPaymentConfigured = false;
+    this.initialPaymentDate = this.todayIso();
+    this.initialPaymentReference = '';
+    this.initialPaymentNotes = '';
+    this.initialPaymentProof = null;
+  }
   previousStep() { this.wizardStep = Math.max(0, this.wizardStep - 1); }
   nextStep() {
-    if (this.wizardStep === 0 && !this.canGoToPeriods) {
-      this.toast.add({ severity: 'warn', summary: 'Seleccione propietario', detail: 'El propietario debe tener períodos en mora disponibles para crear un convenio.' });
-      return;
+    if (this.wizardStep === 0) {
+      if (!this.selectedOwnerId) {
+        this.toast.add({ severity: 'warn', summary: 'Seleccione propietario', detail: 'Seleccione el propietario del convenio.' });
+        return;
+      }
+      if (!this.agreementNumber.trim()) {
+        this.toast.add({ severity: 'warn', summary: 'Código requerido', detail: 'Ingresa el código del convenio notariado.' });
+        return;
+      }
+      if (!this.notarizedDocument) {
+        this.toast.add({ severity: 'warn', summary: 'Documento requerido', detail: 'Adjunta el documento notarizado en PDF.' });
+        return;
+      }
+      if (!this.eligiblePeriods.length) {
+        this.toast.add({ severity: 'warn', summary: 'Sin mora disponible', detail: 'El propietario no tiene períodos en mora disponibles para crear un convenio.' });
+        return;
+      }
     }
     if (this.wizardStep === 1 && !this.canGoToSchedule) {
       this.toast.add({ severity: 'warn', summary: 'Seleccione cartera', detail: 'El convenio necesita al menos un período en mora.' });
@@ -136,14 +210,17 @@ export class CondoAgreementsComponent implements OnInit {
     if (step <= this.wizardStep || (step === 1 && this.canGoToPeriods) || (step === 2 && this.canGoToSchedule)) this.wizardStep = step;
   }
   save() {
-    if (!this.canCreateAgreement) return;
-    if (this.planType === 'MONTHLY' && this.installments.some(i => Math.abs(Number(i.amount) - Number(this.installments[0].amount)) > .01)) {
-      this.toast.add({ severity: 'warn', summary: 'Cuotas mensuales', detail: 'Todas las cuotas deben tener el mismo valor.' }); return;
-    }
+    if (!this.canCreateAgreement || !this.notarizedDocument) return;
     this.saving = true;
-    this.svc.createAgreement({ ownerId: this.selectedOwnerId, paymentPlanType: this.planType, periodIds: this.selectedPeriodIds,
+    this.svc.createAgreement({ ownerId: this.selectedOwnerId, agreementNumber: this.agreementNumber.trim(), paymentPlanType: this.planType, periodIds: this.selectedPeriodIds,
       installments: this.installments.map(i => ({ dueDate: i.dueDate, amount: Number(i.amount) })), notarizedAt: this.notarizedAt,
-      notaryReference: this.notaryReference || null, notes: this.notes || null }).subscribe({
+      initialPaymentAmount: Number(this.initialPaymentAmount || 0), notaryReference: this.notaryReference || null, notes: this.notes || null }, this.notarizedDocument,
+      this.needsInitialPaymentConfiguration ? {
+        paymentDate: this.initialPaymentDate,
+        sourceReference: this.initialPaymentReference || null,
+        paymentNotes: this.initialPaymentNotes || null,
+        proof: this.initialPaymentProof,
+      } : undefined).subscribe({
         next: created => { this.saving = false; this.visible = false; this.toast.add({ severity: 'success', summary: 'Convenio creado', detail: `${created.agreementNumber}: la cartera fue liquidada legalmente.` }); this.load(); },
         error: err => { this.saving = false; this.toast.add({ severity: 'error', summary: 'No se creó el convenio', detail: err.error?.message || 'Revisa la información.' }); },
       });
@@ -153,5 +230,12 @@ export class CondoAgreementsComponent implements OnInit {
   installmentLabel(status?: string) { return status === 'PAID' ? 'Pagada' : status === 'OVERDUE' ? 'Vencida' : status === 'PARTIAL' ? 'Parcial' : 'Pendiente'; }
   monthLabel(period: PaymentAgreementEligiblePeriod) { return `${MONTHS[period.month]} ${period.year}`; }
   agreementPeriodLabel(period: { month: number; year: number; periodConcept?: string }) { return period.periodConcept || `${MONTHS[period.month]} ${period.year}`; }
+  private todayIso() {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Guayaquil', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(new Date());
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    return `${values['year']}-${values['month']}-${values['day']}`;
+  }
   private round(value: number) { return Math.round(value * 100) / 100; }
 }

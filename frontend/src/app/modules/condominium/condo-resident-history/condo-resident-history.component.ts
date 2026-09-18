@@ -2,6 +2,7 @@ import { CommonModule } from '@angular/common';
 import { Component, inject, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
+import { ActivatedRoute, Router } from '@angular/router';
 import { ButtonModule } from 'primeng/button';
 import { CalendarModule } from 'primeng/calendar';
 import { DialogModule } from 'primeng/dialog';
@@ -58,6 +59,8 @@ interface AliquotReportRow extends ResidentStatementHistoryRow {
   paidByAdvance: boolean;
   paidByDiscountConfiguration: boolean;
   paidByBalance: boolean;
+  paidByAgreement: boolean;
+  agreementInitialPaymentAmount: number;
 }
 
 interface PaymentMonthDetail {
@@ -68,7 +71,7 @@ interface PaymentMonthDetail {
   agreementNumber?: string | null;
   installmentNo?: number | null;
   balanceId?: string | null;
-  application: 'MORA' | 'PERIOD' | 'AGREEMENT' | 'BALANCE';
+  application: 'MORA' | 'PERIOD' | 'AGREEMENT' | 'AGREEMENT_INITIAL' | 'BALANCE';
 }
 
 @Component({
@@ -88,6 +91,10 @@ export class CondoResidentHistoryComponent implements OnInit {
   private auth = inject(AuthService);
   private msg = inject(MessageService);
   private sanitizer = inject(DomSanitizer);
+  private route = inject(ActivatedRoute);
+  private router = inject(Router);
+  private requestedOwnerId = '';
+  private openPaymentFromNavigation = false;
 
   readonly permissions = {
     view: 'condo_reports.view',
@@ -169,6 +176,8 @@ export class CondoResidentHistoryComponent implements OnInit {
   ];
 
   ngOnInit() {
+    this.requestedOwnerId = this.route.snapshot.queryParamMap.get('ownerId') || '';
+    this.openPaymentFromNavigation = this.route.snapshot.queryParamMap.get('registerPayment') === 'true';
     this.loadOwners();
   }
 
@@ -456,6 +465,24 @@ export class CondoResidentHistoryComponent implements OnInit {
         pendingAmount: item.pendingAmount,
         application: 'AGREEMENT' as const,
       }));
+    const initialAgreementDetails: PaymentMonthDetail[] = (this.selectedMoraTransaction.initialAgreementApplications || [])
+      .filter(item => Number(item.amount || 0) > 0.01)
+      .flatMap(item => {
+        const allocations = (item.allocations || []).filter(allocation => Number(allocation.amount || 0) > 0.01);
+        return allocations.length
+          ? allocations.map(allocation => ({
+            month: allocation.month,
+            year: allocation.year,
+            amount: Number(allocation.amount || 0),
+            agreementNumber: item.agreementNumber,
+            application: 'AGREEMENT_INITIAL' as const,
+          }))
+          : [{
+            amount: Number(item.amount || 0),
+            agreementNumber: item.agreementNumber,
+            application: 'AGREEMENT_INITIAL' as const,
+          }];
+      });
     const balanceDetails: PaymentMonthDetail[] = (this.selectedMoraTransaction.balanceCredits || [])
       .filter(item => Number(item.originalAmount || 0) > 0.01)
       .map(item => ({
@@ -465,7 +492,7 @@ export class CondoResidentHistoryComponent implements OnInit {
         application: 'BALANCE' as const,
       }));
 
-    return [...moraDetails, ...periodDetails, ...agreementDetails, ...balanceDetails].sort((first, second) =>
+    return [...moraDetails, ...periodDetails, ...agreementDetails, ...initialAgreementDetails, ...balanceDetails].sort((first, second) =>
       Number(first.year || 9999) - Number(second.year || 9999) ||
       Number(first.month || 99) - Number(second.month || 99) ||
       first.application.localeCompare(second.application)
@@ -484,11 +511,15 @@ export class CondoResidentHistoryComponent implements OnInit {
         const paidByAdvance = !!row.paidByAdvance;
         const paidByDiscountConfiguration = !!row.paidByDiscountConfiguration;
         const paidByBalance = !!row.paidByBalance;
+        const paidByAgreement = !!row.paidByAgreement;
+        const agreementInitialPaymentAmount = Math.min(netIssuedAmount, Math.max(0, Number(row.agreementInitialPaymentAmount || 0)));
         const paidAmount = paidByAdvance
           ? Number(row.advanceCoveredAmount || netIssuedAmount)
           : paidByDiscountConfiguration
             ? Number(row.discountConfigurationCoveredAmount || 0)
-          : this.aliquotPaidAmount(row.paymentId);
+            : paidByAgreement
+              ? agreementInitialPaymentAmount
+              : this.aliquotPaidAmount(row.paymentId);
         return {
           ...row,
           paidAmount: Math.round(paidAmount * 100) / 100,
@@ -499,6 +530,8 @@ export class CondoResidentHistoryComponent implements OnInit {
           paidByAdvance,
           paidByDiscountConfiguration,
           paidByBalance,
+          paidByAgreement,
+          agreementInitialPaymentAmount,
         };
       })
       .sort((first, second) =>
@@ -520,6 +553,10 @@ export class CondoResidentHistoryComponent implements OnInit {
           first.apartmentNumber.localeCompare(second.apartmentNumber, 'es', { numeric: true, sensitivity: 'base' }),
         );
         this.loadingOwners = false;
+        if (this.requestedOwnerId) {
+          this.selectedOwnerId = this.requestedOwnerId;
+          this.loadStatement();
+        }
       },
       error: () => this.loadingOwners = false,
     });
@@ -549,12 +586,14 @@ export class CondoResidentHistoryComponent implements OnInit {
         this.ownerAgreements = agreements;
         this.loadAgreementDetails(agreements);
         this.loadingStatement = false;
+        this.openPaymentFromResidentNavigation();
       },
       error: err => {
         this.msg.add({ severity: 'error', summary: 'No se cargó la ficha', detail: err.error?.message || 'Intenta nuevamente' });
         this.paymentTransactions = [];
         this.ownerAgreements = [];
         this.loadingStatement = false;
+        this.clearPaymentNavigationRequest();
       },
     });
   }
@@ -709,6 +748,7 @@ export class CondoResidentHistoryComponent implements OnInit {
       DIRECT_MORA: 'Abono directo a mora',
       IMPORT: 'Importación',
       ADVANCE_PAYMENT: 'Pago adelantado',
+      AGREEMENT_INITIAL: 'Abono inicial de convenio',
     };
     return labels[transaction.sourceType] || transaction.sourceType;
   }
@@ -762,18 +802,30 @@ export class CondoResidentHistoryComponent implements OnInit {
   }
 
   aliquotReportStatusLabel(row: AliquotReportRow): string {
+    if (this.isAliquotReportAgreement(row)) return 'Convenio';
     if (row.status === 'OVERDUE') return 'Mora';
     return this.statusLabel(row.status);
   }
 
   aliquotReportStatusSeverity(row: AliquotReportRow): TagSeverity {
+    if (this.isAliquotReportAgreement(row)) return 'info';
     if (row.status === 'OVERDUE') return 'danger';
     return this.statusSeverity(row.status);
+  }
+
+  isAliquotReportAgreement(row: AliquotReportRow): boolean {
+    return !!row.paidByAgreement && (row.pendingAmount > 0.01 || row.paidAmount <= 0.01);
   }
 
   paymentMonthDetailLabel(detail: PaymentMonthDetail): string {
     if (detail.application === 'AGREEMENT') {
       return `Convenio ${detail.agreementNumber || '—'} - cuota ${detail.installmentNo || '—'}`;
+    }
+    if (detail.application === 'AGREEMENT_INITIAL') {
+      const agreement = detail.agreementNumber || '—';
+      return detail.month && detail.year
+        ? `Abono inicial · ${MONTHS[detail.month]} ${detail.year} · convenio ${agreement}`
+        : `Abono inicial del convenio ${agreement}`;
     }
     if (detail.application === 'BALANCE') return 'Saldo a favor';
     return detail.month && detail.year ? `${MONTHS[detail.month]} ${detail.year}` : 'Mora sin período asociado';
@@ -818,6 +870,24 @@ export class CondoResidentHistoryComponent implements OnInit {
     this.residentPaymentNotes = '';
     this.residentPaymentFile = null;
     this.showResidentPaymentDialog = true;
+  }
+
+  private openPaymentFromResidentNavigation() {
+    if (!this.openPaymentFromNavigation) return;
+    this.openPaymentFromNavigation = false;
+    this.clearPaymentNavigationRequest();
+    if (this.canShowResidentPaymentAction) this.openResidentPaymentDialog();
+    else this.msg.add({ severity: 'warn', summary: 'Sin permiso', detail: 'No tienes permiso para registrar pagos de residentes.' });
+  }
+
+  private clearPaymentNavigationRequest() {
+    if (this.route.snapshot.queryParamMap.get('registerPayment') !== 'true') return;
+    this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { registerPayment: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
   }
 
   onResidentPaymentFileSelect(event: Event) {

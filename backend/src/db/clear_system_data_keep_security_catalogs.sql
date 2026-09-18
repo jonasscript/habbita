@@ -21,6 +21,7 @@
 --   - empleados, departamentos, nomina, vacaciones, turnos, prestamos
 --   - comunicados y adjuntos
 --   - propietarios/residentes, periodos, alicuotas, pagos, comprobantes
+--   - adelantos históricos, configuraciones de descuento y reservas de saldo
 --   - gastos, fondos, provisiones, movimientos bancarios entrenados
 --   - auditoria de intentos de login y bloqueos/rate-limit
 --
@@ -36,15 +37,31 @@
 
 BEGIN;
 
-DROP TABLE IF EXISTS _clear_system_keep_security_summary;
-
-CREATE TEMP TABLE _clear_system_keep_security_summary (
-  table_name TEXT PRIMARY KEY,
-  rows_before BIGINT NOT NULL DEFAULT 0
-);
+-- Evita el NOTICE de DROP TABLE IF EXISTS cuando el script se ejecuta por
+-- primera vez y, si se reutiliza la misma sesión, limpia el resumen anterior.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM pg_class c
+    WHERE c.relnamespace = pg_my_temp_schema()
+      AND c.relname = '_clear_system_keep_security_summary'
+  ) THEN
+    EXECUTE 'TRUNCATE TABLE _clear_system_keep_security_summary';
+  ELSE
+    CREATE TEMP TABLE _clear_system_keep_security_summary (
+      table_name TEXT PRIMARY KEY,
+      rows_before BIGINT NOT NULL DEFAULT 0
+    );
+  END IF;
+END $$;
 
 DO $$
 DECLARE
+  -- Todo catálogo de seguridad se preserva. Las tablas operativas se obtienen
+  -- dinámicamente del esquema; por eso nuevas entidades como
+  -- condo_discount_configurations y sus reservas se incluyen en la
+  -- limpieza sin tener que mantener una lista manual propensa a omisiones.
   protected_tables CONSTANT TEXT[] := ARRAY[
     'users',
     'roles',

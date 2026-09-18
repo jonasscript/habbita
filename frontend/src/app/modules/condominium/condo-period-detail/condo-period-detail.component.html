@@ -190,6 +190,15 @@
                 <div class="flex flex-column gap-1 align-items-start">
                   <p-tag [value]="paymentStatusLabel(payment.status)"
                     [severity]="paymentStatusSeverity(payment.status)" />
+	                  @if (payment.paidByAdvance) {
+	                    <p-tag value="Pagado por adelanto" severity="info" pTooltip="Esta alícuota fue cubierta mediante un pago adelantado." tooltipPosition="left" [appendTo]="'body'" />
+	                  }
+	                  @if (payment.paidByDiscountConfiguration) {
+	                    <p-tag value="Pagado por configuración de descuento" severity="info" pTooltip="Esta alícuota fue cubierta mediante saldo reservado en una configuración de descuento." tooltipPosition="left" [appendTo]="'body'" />
+	                  }
+	                  @if (payment.paidByBalance && payment.status === 'PAID') {
+	                    <p-tag value="Pagado con saldo a favor" severity="success" pTooltip="Esta alícuota fue cubierta automáticamente con el saldo a favor disponible." tooltipPosition="left" [appendTo]="'body'" />
+	                  }
 	                  @if (isOverduePaymentSettled(payment)) {
 	                    <p-tag value="Mora saldada" severity="warning" pTooltip="Esta cuota estuvo en mora y fue pagada posteriormente." tooltipPosition="left" [appendTo]="'body'" />
 	                  }
@@ -604,6 +613,7 @@
           <div class="field">
             <label>Monto pagado *</label>
             <input pInputText type="number" formControlName="amountPaid" min="0.01" step="0.01" class="w-full" />
+            <small class="text-color-secondary">El excedente se acreditará como saldo a favor del propietario.</small>
           </div>
           @if (hasMoraPriority) {
             <div class="mora-application">
@@ -621,13 +631,6 @@
                     <span>El remanente de ${{ amountForCurrentPeriod | number:'1.2-2' }} se registrará en el período actual.</span>
                   } @else if (!isSelectedPeriodClosed) {
                     <span>Con este monto todavía no se abonará al período actual.</span>
-                  }
-                  @if (!paymentAmountAllowed) {
-                    <small>
-                      {{ isSelectedPeriodClosed
-                        ? 'El monto supera la mora disponible. Reduce el valor para continuar.'
-                        : 'El monto supera la suma de la mora y el saldo pendiente de este período. Reduce el valor para continuar.' }}
-                    </small>
                   }
                 }
               </div>

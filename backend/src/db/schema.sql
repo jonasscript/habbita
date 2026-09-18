@@ -930,6 +930,69 @@ CREATE TABLE IF NOT EXISTS aliquot_payments (
   UNIQUE (period_id, owner_id)
 );
 
+-- Pagos adelantados. La versión incremental está en 045_advance_payments.sql.
+CREATE TABLE IF NOT EXISTS condo_advance_payments (
+  id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL REFERENCES condo_owners(id) ON DELETE RESTRICT,
+  payment_date DATE NOT NULL, periods_total INTEGER NOT NULL CHECK (periods_total > 0), periods_used INTEGER NOT NULL DEFAULT 0 CHECK (periods_used BETWEEN 0 AND periods_total),
+  base_amount NUMERIC(12,2) NOT NULL CHECK (base_amount > 0), gross_amount NUMERIC(12,2) NOT NULL CHECK (gross_amount > 0),
+  discount_type VARCHAR(20) NOT NULL DEFAULT 'NONE' CHECK (discount_type IN ('NONE','PERCENTAGE','FIXED')), discount_value NUMERIC(12,4) NOT NULL DEFAULT 0,
+  discount_total NUMERIC(12,2) NOT NULL DEFAULT 0, final_amount NUMERIC(12,2) NOT NULL, available_amount NUMERIC(12,2) NOT NULL,
+  proof_url TEXT, proof_public_id TEXT, source_reference VARCHAR(120), notes TEXT,
+  status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','PARTIALLY_USED','CONSUMED','CANCELLED')),
+  registered_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL, created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL, updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CHECK (discount_total <= base_amount), CHECK (final_amount = gross_amount - discount_total), CHECK (available_amount >= 0)
+);
+CREATE TABLE IF NOT EXISTS condo_advance_payment_details (
+  id VARCHAR(36) PRIMARY KEY, advance_payment_id VARCHAR(36) NOT NULL REFERENCES condo_advance_payments(id) ON DELETE RESTRICT,
+  payment_id VARCHAR(36) NOT NULL REFERENCES aliquot_payments(id) ON DELETE RESTRICT, period_id VARCHAR(36) NOT NULL REFERENCES condo_expense_periods(id) ON DELETE RESTRICT,
+  original_amount NUMERIC(12,2) NOT NULL, discount_amount NUMERIC(12,2) NOT NULL DEFAULT 0, covered_amount NUMERIC(12,2) NOT NULL,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), status VARCHAR(20) NOT NULL DEFAULT 'COVERED' CHECK (status IN ('COVERED','REVERSED')),
+  created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL, updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(payment_id), UNIQUE(advance_payment_id, period_id), CHECK (discount_amount <= original_amount), CHECK (covered_amount = original_amount - discount_amount)
+);
+ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS paid_by_advance BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS advance_payment_id VARCHAR(36) REFERENCES condo_advance_payments(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_advance_payments_owner_status ON condo_advance_payments(owner_id, status, payment_date DESC);
+CREATE INDEX IF NOT EXISTS idx_advance_payment_details_advance ON condo_advance_payment_details(advance_payment_id);
+CREATE INDEX IF NOT EXISTS idx_aliquot_payments_advance ON aliquot_payments(advance_payment_id) WHERE paid_by_advance = TRUE;
+DO $$ BEGIN
+  CREATE TRIGGER trg_condo_advance_payments_updated_at BEFORE UPDATE ON condo_advance_payments FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+  CREATE TRIGGER trg_condo_advance_payment_details_updated_at BEFORE UPDATE ON condo_advance_payment_details FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- Configuración de descuentos respaldada por saldo a favor (migración 047).
+CREATE TABLE IF NOT EXISTS condo_discount_configurations (
+  id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL REFERENCES condo_owners(id) ON DELETE RESTRICT,
+  periods_total INTEGER NOT NULL CHECK (periods_total > 0), periods_used INTEGER NOT NULL DEFAULT 0 CHECK (periods_used BETWEEN 0 AND periods_total),
+  base_amount NUMERIC(12,2) NOT NULL CHECK (base_amount > 0), gross_amount NUMERIC(12,2) NOT NULL CHECK (gross_amount > 0),
+  discount_type VARCHAR(20) NOT NULL DEFAULT 'NONE' CHECK (discount_type IN ('NONE','PERCENTAGE','FIXED')), discount_value NUMERIC(12,4) NOT NULL DEFAULT 0,
+  discount_total NUMERIC(12,2) NOT NULL DEFAULT 0, reserved_amount NUMERIC(12,2) NOT NULL, available_reserved_amount NUMERIC(12,2) NOT NULL,
+  notes TEXT, status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','PARTIALLY_USED','CONSUMED','CANCELLED')),
+  created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL, updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CHECK (discount_total <= base_amount), CHECK (reserved_amount = gross_amount - discount_total), CHECK (available_reserved_amount BETWEEN 0 AND reserved_amount)
+);
+CREATE TABLE IF NOT EXISTS condo_discount_configuration_details (
+  id VARCHAR(36) PRIMARY KEY, configuration_id VARCHAR(36) NOT NULL REFERENCES condo_discount_configurations(id) ON DELETE RESTRICT,
+  payment_id VARCHAR(36) NOT NULL REFERENCES aliquot_payments(id) ON DELETE RESTRICT, period_id VARCHAR(36) NOT NULL REFERENCES condo_expense_periods(id) ON DELETE RESTRICT,
+  original_amount NUMERIC(12,2) NOT NULL, discount_amount NUMERIC(12,2) NOT NULL DEFAULT 0, covered_amount NUMERIC(12,2) NOT NULL,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), status VARCHAR(20) NOT NULL DEFAULT 'COVERED' CHECK (status IN ('COVERED','REVERSED')),
+  created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL, updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(payment_id), UNIQUE(configuration_id,period_id), CHECK (discount_amount <= original_amount)
+);
+ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS paid_by_discount_configuration BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS discount_configuration_id VARCHAR(36) REFERENCES condo_discount_configurations(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_discount_configurations_owner_status ON condo_discount_configurations(owner_id,status,created_at);
+CREATE INDEX IF NOT EXISTS idx_discount_configuration_details_config ON condo_discount_configuration_details(configuration_id,applied_at DESC);
+CREATE INDEX IF NOT EXISTS idx_aliquot_payments_discount_configuration ON aliquot_payments(discount_configuration_id) WHERE paid_by_discount_configuration=TRUE;
+DO $$ BEGIN
+  CREATE TRIGGER trg_condo_discount_configurations_updated_at BEFORE UPDATE ON condo_discount_configurations FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+  CREATE TRIGGER trg_condo_discount_configuration_reservations_updated_at BEFORE UPDATE ON condo_discount_configuration_reservations FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+  CREATE TRIGGER trg_condo_discount_configuration_details_updated_at BEFORE UPDATE ON condo_discount_configuration_details FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='aliquot_payments' AND column_name='extra_amount') THEN
     ALTER TABLE aliquot_payments DROP COLUMN extra_amount;
@@ -1073,6 +1136,53 @@ DO $$ BEGIN
     WHERE source_type = 'IMPORT';
 EXCEPTION WHEN OTHERS THEN NULL; END $$;
 
+-- Saldos a favor: excedentes de pagos que no se aplicaron a convenio, mora ni
+-- alícuota. Se consumen en períodos futuros y mantienen su transacción origen.
+CREATE TABLE IF NOT EXISTS condo_owner_balances (
+  id VARCHAR(36) PRIMARY KEY,
+  owner_id VARCHAR(36) NOT NULL REFERENCES condo_owners(id) ON DELETE RESTRICT,
+  source_transaction_id VARCHAR(36) NOT NULL UNIQUE REFERENCES aliquot_payment_transactions(id) ON DELETE RESTRICT,
+  original_amount NUMERIC(12,2) NOT NULL CHECK (original_amount > 0),
+  available_amount NUMERIC(12,2) NOT NULL CHECK (available_amount >= 0 AND available_amount <= original_amount),
+  status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','CONSUMED','REVERSED')),
+  created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS condo_owner_balance_applications (
+  id VARCHAR(36) PRIMARY KEY,
+  balance_id VARCHAR(36) NOT NULL REFERENCES condo_owner_balances(id) ON DELETE RESTRICT,
+  payment_id VARCHAR(36) NOT NULL REFERENCES aliquot_payments(id) ON DELETE RESTRICT,
+  period_id VARCHAR(36) NOT NULL REFERENCES condo_expense_periods(id) ON DELETE RESTRICT,
+  payment_record_id VARCHAR(36) UNIQUE,
+  amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+  applied_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_condo_owner_balances_available ON condo_owner_balances(owner_id, status, created_at) WHERE available_amount > 0;
+CREATE INDEX IF NOT EXISTS idx_condo_owner_balance_applications_balance ON condo_owner_balance_applications(balance_id, applied_at DESC);
+CREATE INDEX IF NOT EXISTS idx_condo_owner_balance_applications_payment ON condo_owner_balance_applications(payment_id, applied_at DESC);
+DO $$ BEGIN
+  CREATE TRIGGER trg_condo_owner_balances_updated_at BEFORE UPDATE ON condo_owner_balances FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- Las reservas se declaran después de condo_owner_balances para que el schema
+-- completo también pueda instalarse desde una base vacía.
+CREATE TABLE IF NOT EXISTS condo_discount_configuration_reservations (
+  id VARCHAR(36) PRIMARY KEY, configuration_id VARCHAR(36) NOT NULL REFERENCES condo_discount_configurations(id) ON DELETE RESTRICT,
+  balance_id VARCHAR(36) NOT NULL REFERENCES condo_owner_balances(id) ON DELETE RESTRICT, reserved_amount NUMERIC(12,2) NOT NULL CHECK (reserved_amount > 0),
+  consumed_amount NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (consumed_amount BETWEEN 0 AND reserved_amount), status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','CONSUMED','REVERSED')),
+  created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL, updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(configuration_id,balance_id)
+);
+CREATE TABLE IF NOT EXISTS condo_discount_configuration_reservation_applications (
+  id VARCHAR(36) PRIMARY KEY, detail_id VARCHAR(36) NOT NULL REFERENCES condo_discount_configuration_details(id) ON DELETE RESTRICT,
+  reservation_id VARCHAR(36) NOT NULL REFERENCES condo_discount_configuration_reservations(id) ON DELETE RESTRICT,
+  amount NUMERIC(12,2) NOT NULL CHECK (amount > 0), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(detail_id,reservation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_discount_configuration_reservations_config ON condo_discount_configuration_reservations(configuration_id,status);
+
 DO $$ BEGIN
   CREATE TRIGGER trg_aliquot_payment_transactions_updated_at
     BEFORE UPDATE ON aliquot_payment_transactions FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
@@ -1095,7 +1205,7 @@ CREATE TABLE IF NOT EXISTS aliquot_payment_records (
   proof_public_id    TEXT,
   notes              TEXT,
   source_type        VARCHAR(20)   NOT NULL DEFAULT 'MANUAL'
-                       CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT')),
+                       CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT','OWNER_REQUEST','DIRECT_MORA','IMPORT','BALANCE')),
   source_reference   VARCHAR(120),
   data_origin        VARCHAR(20)   NOT NULL DEFAULT 'NUBBIK'
                        CHECK (data_origin IN ('LEGACY','NUBBIK')),
@@ -1104,6 +1214,14 @@ CREATE TABLE IF NOT EXISTS aliquot_payment_records (
   updated_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
   created_at         TIMESTAMPTZ   NOT NULL DEFAULT NOW()
 );
+
+-- Esta referencia se declara después de crear los registros de pago para que
+-- el esquema también pueda inicializarse desde una base vacía.
+DO $$ BEGIN
+  ALTER TABLE condo_owner_balance_applications
+    ADD CONSTRAINT fk_owner_balance_application_payment_record
+    FOREIGN KEY (payment_record_id) REFERENCES aliquot_payment_records(id) ON DELETE SET NULL;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DO $$ BEGIN
   ALTER TABLE aliquot_payment_records ADD COLUMN IF NOT EXISTS transaction_id VARCHAR(36);
@@ -2282,3 +2400,56 @@ WHERE r.code IN ('ADMIN','ADMINISTRADOR') AND c.code = 'condo_agreements' ON CON
 INSERT INTO role_menu_options (role_id, menu_option_id)
 SELECT r.id, mo.id FROM roles r JOIN menu_options mo ON mo.name = 'condominium_agreements'
 WHERE r.code IN ('ADMIN','ADMINISTRADOR') ON CONFLICT DO NOTHING;
+
+-- Pagos adelantados (también se replica en la migración 045 para bases ya existentes).
+INSERT INTO permission_actions (id, code, name, description)
+VALUES ('c7899c43-5607-4d02-879a-d9feab2158b5', 'detail', 'Ver detalle', 'Consultar el detalle de una operación')
+ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, is_active = TRUE;
+INSERT INTO permission_components (id, code, name, description)
+VALUES ('2398d358-1e7f-4aa5-bf22-9486c5652853', 'condo_advance_payments', 'Pagos adelantados', 'Registro y aplicación de pagos adelantados')
+ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, is_active = TRUE;
+INSERT INTO permissions (id, key, name, description, component_id, action_id)
+SELECT substr(md5('permission:condo_advance_payments.' || a.code), 1, 8) || '-' || substr(md5('permission:condo_advance_payments.' || a.code), 9, 4) || '-' || substr(md5('permission:condo_advance_payments.' || a.code), 13, 4) || '-' || substr(md5('permission:condo_advance_payments.' || a.code), 17, 4) || '-' || substr(md5('permission:condo_advance_payments.' || a.code), 21, 12),
+  'condo_advance_payments.' || a.code, c.name || ' - ' || a.name, a.description || ' en ' || c.name, c.id, a.id
+FROM permission_components c CROSS JOIN permission_actions a
+WHERE c.code = 'condo_advance_payments' AND a.code IN ('view','create','detail','upload')
+ON CONFLICT (key) DO NOTHING;
+INSERT INTO menu_options (id, name, label, path, icon, parent_id, sort_order, is_navigation)
+SELECT '770d173d-7e79-4098-9022-4702e6e0e927', 'condominium_advance_payments', 'Pagos adelantados', '/condominium/pagos-adelantados', 'pi-wallet', mo.id, 88, TRUE
+FROM menu_options mo WHERE mo.name = 'condominium'
+ON CONFLICT (name) DO UPDATE SET is_active = TRUE, is_navigation = TRUE;
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM roles r JOIN permissions p ON TRUE JOIN permission_components c ON c.id = p.component_id
+WHERE r.code IN ('ADMIN','ADMINISTRADOR') AND c.code = 'condo_advance_payments' ON CONFLICT DO NOTHING;
+INSERT INTO role_menu_options (role_id, menu_option_id)
+SELECT r.id, mo.id FROM roles r JOIN menu_options mo ON mo.name = 'condominium_advance_payments'
+WHERE r.code IN ('ADMIN','ADMINISTRADOR') ON CONFLICT DO NOTHING;
+
+-- Configuración de descuentos: reemplaza la navegación de pagos adelantados.
+INSERT INTO permission_components (id,code,name,description)
+VALUES ('6ab3cf52-d2d9-45fe-aab9-d6c6a02b7933','condo_discount_configurations','Configuración de descuentos','Reserva de saldo a favor para períodos futuros con descuento')
+ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name,description=EXCLUDED.description,is_active=TRUE;
+INSERT INTO permissions (id,key,name,description,component_id,action_id)
+SELECT substr(md5('permission:condo_discount_configurations.'||a.code),1,8)||'-'||substr(md5('permission:condo_discount_configurations.'||a.code),9,4)||'-'||substr(md5('permission:condo_discount_configurations.'||a.code),13,4)||'-'||substr(md5('permission:condo_discount_configurations.'||a.code),17,4)||'-'||substr(md5('permission:condo_discount_configurations.'||a.code),21,12),
+       'condo_discount_configurations.'||a.code,c.name||' - '||a.name,a.description||' en '||c.name,c.id,a.id
+FROM permission_components c CROSS JOIN permission_actions a
+WHERE c.code='condo_discount_configurations' AND a.code IN ('view','create','detail')
+ON CONFLICT (key) DO UPDATE SET name=EXCLUDED.name,description=EXCLUDED.description,component_id=EXCLUDED.component_id,action_id=EXCLUDED.action_id,is_active=TRUE;
+INSERT INTO menu_options (id,name,label,path,icon,parent_id,sort_order,is_navigation)
+SELECT '7dbd72c2-f154-4a6d-a572-e16d548a8527','condominium_discount_configurations','Configuración de descuentos','/condominium/configuracion-descuentos','pi-percentage',mo.id,88,TRUE
+FROM menu_options mo WHERE mo.name='condominium'
+ON CONFLICT (name) DO UPDATE SET label=EXCLUDED.label,path=EXCLUDED.path,icon=EXCLUDED.icon,parent_id=EXCLUDED.parent_id,sort_order=EXCLUDED.sort_order,is_navigation=TRUE,is_active=TRUE;
+INSERT INTO role_permissions(role_id,permission_id)
+SELECT rp.role_id,target.id FROM role_permissions rp JOIN permissions legacy ON legacy.id=rp.permission_id
+JOIN permissions target ON target.key='condo_discount_configurations.'||split_part(legacy.key,'.',2)
+WHERE legacy.key IN ('condo_advance_payments.view','condo_advance_payments.create','condo_advance_payments.detail') ON CONFLICT DO NOTHING;
+INSERT INTO role_menu_options(role_id,menu_option_id)
+SELECT rmo.role_id,target.id FROM role_menu_options rmo JOIN menu_options legacy ON legacy.id=rmo.menu_option_id AND legacy.name='condominium_advance_payments'
+JOIN menu_options target ON target.name='condominium_discount_configurations' ON CONFLICT DO NOTHING;
+INSERT INTO role_permissions(role_id,permission_id)
+SELECT r.id,p.id FROM roles r JOIN permissions p ON p.key IN ('condo_discount_configurations.view','condo_discount_configurations.create','condo_discount_configurations.detail')
+WHERE r.code IN ('ADMIN','ADMINISTRADOR') ON CONFLICT DO NOTHING;
+INSERT INTO role_menu_options(role_id,menu_option_id)
+SELECT r.id,m.id FROM roles r JOIN menu_options m ON m.name='condominium_discount_configurations'
+WHERE r.code IN ('ADMIN','ADMINISTRADOR') ON CONFLICT DO NOTHING;
+UPDATE menu_options SET is_active=FALSE WHERE name='condominium_advance_payments';

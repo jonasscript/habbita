@@ -406,12 +406,15 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     return this.ownerMoraAvailable > 0;
   }
 
-  get paymentAmountAllowed(): boolean {
-    if (!this.selectedPayment) return false;
-    const maxAllowed = this.isSelectedPeriodClosed
+  get paymentMaxAmount(): number {
+    if (!this.selectedPayment) return 0;
+    return this.isSelectedPeriodClosed
       ? this.ownerMoraAvailable
       : this.periodPending(this.selectedPayment) + this.ownerMoraAvailable;
-    return this.enteredPaymentAmount <= maxAllowed + 0.01;
+  }
+
+  get paymentAmountAllowed(): boolean {
+    return !!this.selectedPayment && this.enteredPaymentAmount > 0;
   }
 
   get isEmailJobActive(): boolean {
@@ -1319,10 +1322,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   }
 
   receiptPaymentAmountAllowed(receipt: BulkReceipt): boolean {
-    const maxAllowed = this.receiptTargetPeriodClosed(receipt)
-      ? this.receiptOwnerMoraAvailable(receipt)
-      : this.pendingAmount(receipt) + this.receiptOwnerMoraAvailable(receipt);
-    return this.receiptEnteredPaymentAmount(receipt) <= maxAllowed + 0.01;
+    return this.receiptEnteredPaymentAmount(receipt) > 0;
   }
 
   periodLabel(period: CondoExpensePeriod): string {

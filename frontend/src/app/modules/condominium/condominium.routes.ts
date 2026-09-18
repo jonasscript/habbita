@@ -1,5 +1,5 @@
 import { Routes } from '@angular/router';
-import { permissionGuard } from '../../core/guards/auth.guard';
+import { anyPermissionGuard, permissionGuard } from '../../core/guards/auth.guard';
 
 export const CONDOMINIUM_ROUTES: Routes = [
   {
@@ -46,6 +46,16 @@ export const CONDOMINIUM_ROUTES: Routes = [
     path: 'convenios',
     canActivate: [permissionGuard('condo_agreements.view')],
     loadComponent: () => import('./condo-agreements/condo-agreements.component').then(m => m.CondoAgreementsComponent),
+  },
+  {
+    path: 'configuracion-descuentos',
+    canActivate: [anyPermissionGuard('condo_discount_configurations.view', 'condo_advance_payments.view')],
+    loadComponent: () => import('./condo-advance-payments/condo-advance-payments.component').then(m => m.CondoAdvancePaymentsComponent),
+  },
+  {
+    path: 'pagos-adelantados',
+    pathMatch: 'full',
+    redirectTo: 'configuracion-descuentos',
   },
   {
     path: 'resident-history',

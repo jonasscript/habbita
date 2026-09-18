@@ -293,6 +293,44 @@ export interface PaymentAgreement {
   periods?: Array<{ id: string; paymentId: string; amount: number; month: number; year: number; periodConcept?: string }>;
   installments?: PaymentAgreementInstallment[]; createdAt: string;
 }
+export type AdvancePaymentStatus = 'ACTIVE' | 'PARTIALLY_USED' | 'CONSUMED' | 'CANCELLED';
+export type AdvancePaymentDiscountType = 'NONE' | 'PERCENTAGE' | 'FIXED';
+export interface AdvancePaymentDetail {
+  id: string; paymentId: string; periodId: string; originalAmount: number; discountAmount: number;
+  coveredAmount: number; appliedAt: string; status: 'COVERED' | 'REVERSED'; month: number; year: number; periodConcept?: string;
+}
+export interface AdvancePayment {
+  id: string; ownerId: string; ownerName: string; apartmentNumber: string; paymentDate: string;
+  periodsTotal: number; periodsUsed: number; periodsPending: number; baseAmount: number; grossAmount?: number;
+  discountType: AdvancePaymentDiscountType; discountValue?: number; discountTotal: number; finalAmount: number;
+  availableAmount: number; proofUrl?: string | null; proofPublicId?: string | null; sourceReference?: string | null;
+  notes?: string | null; status: AdvancePaymentStatus; registeredByEmail?: string | null; createdAt: string; updatedAt?: string;
+  details?: AdvancePaymentDetail[];
+}
+export interface AdvancePaymentOwnerContext {
+  owner: CondoOwner; hasMora: boolean; hasActiveAgreement: boolean; activeAgreements: Array<{ id: string; agreementNumber: string }>;
+  billingMode: CondoBillingMode; fixedFeeValue: number; advances: AdvancePayment[];
+}
+export type DiscountConfigurationStatus = 'ACTIVE' | 'PARTIALLY_USED' | 'CONSUMED' | 'CANCELLED';
+export type DiscountConfigurationDiscountType = 'NONE' | 'PERCENTAGE' | 'FIXED';
+export interface DiscountConfigurationDetail {
+  id: string; paymentId: string; periodId: string; originalAmount: number; discountAmount: number;
+  coveredAmount: number; appliedAt: string; status: 'COVERED' | 'REVERSED'; month: number; year: number; periodConcept?: string;
+}
+export interface DiscountConfiguration {
+  id: string; ownerId: string; ownerName: string; apartmentNumber: string;
+  periodsTotal: number; periodsUsed: number; periodsPending: number; baseAmount: number; grossAmount?: number;
+  discountType: DiscountConfigurationDiscountType; discountValue?: number; discountTotal: number;
+  reservedAmount: number; availableReservedAmount: number; notes?: string | null; status: DiscountConfigurationStatus;
+  createdAt: string; updatedAt?: string;
+  details?: DiscountConfigurationDetail[];
+  reservations?: Array<{ id: string; balanceId: string; reservedAmount: number; consumedAmount: number; availableAmount: number; status: string; sourceTransactionId?: string; createdAt: string }>;
+}
+export interface DiscountConfigurationOwnerContext {
+  owner: CondoOwner; hasMora: boolean; hasActiveAgreement: boolean;
+  activeAgreements: Array<{ id: string; agreementNumber: string }>;
+  billingMode: CondoBillingMode; fixedFeeValue: number; availableBalance: number; configurations: DiscountConfiguration[];
+}
 export type AliquotEmailSendStatus = 'NOT_SENT' | 'QUEUED' | 'SENDING' | 'SENT' | 'FAILED' | 'SKIPPED_NO_EMAIL';
 
 export interface PaymentExtra {
@@ -357,6 +395,13 @@ export interface ResidentStatementHistoryRow {
   paidAmount: number;
   amountForPeriod: number;
   amountForMora: number;
+  paidByAdvance?: boolean;
+  paidByDiscountConfiguration?: boolean;
+  paidByBalance?: boolean;
+  advanceDiscountAmount?: number;
+  advanceCoveredAmount?: number;
+  discountConfigurationDiscountAmount?: number;
+  discountConfigurationCoveredAmount?: number;
   notes?: string | null;
   proofUrl?: string | null;
   dataOrigin?: CondoDataOrigin;
@@ -377,6 +422,7 @@ export interface ResidentStatement {
     periodPending?: number;
     overduePeriodPending?: number;
     unassignedMoraAmount?: number;
+    creditBalance?: number;
   };
   debtPeriods: CondoMoraPeriod[];
   isDebtFree: boolean;
@@ -423,13 +469,16 @@ export interface AliquotPaymentTransaction {
   amountForPeriod: number;
   amountForMora: number;
   amountForAgreement?: number;
+  amountForBalance?: number;
   unappliedAmount: number;
   paymentDate: string;
   paymentMethod?: string;
   proofUrl?: string | null;
   proofPublicId?: string | null;
   notes?: string | null;
-  sourceType: 'MANUAL' | 'OCR' | 'PROOF' | 'BANK_MOVEMENT' | 'OWNER_REQUEST' | 'DIRECT_MORA' | 'IMPORT';
+  sourceType: 'MANUAL' | 'OCR' | 'PROOF' | 'BANK_MOVEMENT' | 'OWNER_REQUEST' | 'DIRECT_MORA' | 'IMPORT' | 'ADVANCE_PAYMENT';
+  isAdvancePayment?: boolean;
+  advancePayment?: AdvancePayment;
   sourceReference?: string | null;
   ownerPaymentRequestId?: string | null;
   registeredBy?: string | null;
@@ -440,6 +489,15 @@ export interface AliquotPaymentTransaction {
   periodApplications: PaymentTransactionPeriodApplication[];
   moraApplications: PaymentTransactionMoraApplication[];
   agreementApplications?: Array<{ id: string; installmentId: string; agreementId: string; agreementNumber: string; installmentNo: number; dueDate: string; amount: number; pendingAmount?: number | null }>;
+  balanceCredits?: Array<{ id: string; originalAmount: number; availableAmount: number; status: 'ACTIVE' | 'CONSUMED' | 'REVERSED' }>;
+  balanceApplications?: Array<{ id: string; balanceId: string; paymentId: string; periodId: string; paymentRecordId?: string | null; amount: number; month?: number | null; year?: number | null }>;
+  balanceDiscountConfigurationReservations?: Array<{
+    id: string; balanceId: string; configurationId: string; periodsTotal: number; periodsUsed: number;
+    discountType: DiscountConfigurationDiscountType; discountTotal: number; reservedAmount: number;
+    consumedAmount: number; availableAmount: number; status: DiscountConfigurationStatus; createdAt: string;
+  }>;
+  hasDetails?: boolean;
+  hasBalanceApplications?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -451,6 +509,7 @@ export interface AliquotPaymentTransactionsResponse {
     totalForPeriod: number;
     totalForMora: number;
     totalForAgreement?: number;
+    totalForBalance?: number;
     totalUnapplied: number;
   };
 }
@@ -488,6 +547,11 @@ export interface AliquotPayment {
   totalDue: number;
   amountPaid: number; paymentDate?: string;
   proofUrl?: string; proofPublicId?: string;
+  paidByAdvance?: boolean;
+  paidByDiscountConfiguration?: boolean;
+  paidByBalance?: boolean;
+  advancePaymentId?: string | null;
+  discountConfigurationId?: string | null;
   dataOrigin?: CondoDataOrigin;
   isLegacy?: boolean;
   legacyNotice?: string | null;

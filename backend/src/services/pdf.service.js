@@ -806,6 +806,12 @@ const receiptDetailRows = (record, appliedMoraPeriods = []) => {
       amount: item.amount,
       label: 'Gastos Comunes (Alicuota Ordinaria)',
     })),
+    ...(Number(record.amountForBalance || 0) > 0.01 ? [{
+      month: null,
+      year: null,
+      amount: Number(record.amountForBalance || 0),
+      label: 'Saldo a favor',
+    }] : []),
   ];
   if (!periods.length) {
     periods.push({
@@ -830,6 +836,12 @@ const receiptDetailRows = (record, appliedMoraPeriods = []) => {
       Number(period.amount || 0).toFixed(2),
     ]);
 };
+
+const receiptNotes = (notes) => String(notes || '')
+  .split(/\r?\n/)
+  .filter(line => !/^(Pago aplicado a cuotas de convenio:|Pago aplicado a mora|Pago aplicado a alícuota actual:|Saldo a favor acreditado:|Pago aprobado aplicado a cuotas de convenio:|Pago aprobado aplicado a mora)/i.test(line.trim()))
+  .join(' ')
+  .trim();
 
 /**
  * Genera un PDF del Libro de Ingresos y Egresos (Balance General).
@@ -1397,10 +1409,11 @@ const generatePaymentRecordReceiptPdf = ({ condoName, unitLabel = 'Unidad', reco
         ['Comprobante No.', paymentDocumentNumber(record)],
         ['Descripción', paymentDescription(record)],
       ]);
-      if (record.notes) {
+      const notes = receiptNotes(record.notes);
+      if (notes) {
         doc.moveDown(0.2);
         doc.font('Helvetica').fontSize(10).fillColor('#000000')
-          .text(String(record.notes).replace(/\s+/g, ' '), 205, doc.y, { width: 330, lineGap: 2, height: 34, ellipsis: true });
+          .text(notes.replace(/\s+/g, ' '), 205, doc.y, { width: 330, lineGap: 2, height: 34, ellipsis: true });
       }
       doc.moveDown(1.1);
 
@@ -1408,7 +1421,7 @@ const generatePaymentRecordReceiptPdf = ({ condoName, unitLabel = 'Unidad', reco
         ? receiptDetailRows(record, appliedMoraPeriods)
         : receiptDetailRows(record, []);
       drawFormalTable(doc, [
-        { label: 'Detalle de las alícuotas pagadas', width: 280 },
+        { label: 'Detalle de aplicaciones del pago', width: 280 },
         { label: 'Mes', width: 70 },
         { label: 'Año', width: 55, align: 'right' },
         { label: 'Valor', width: 65, align: 'right' },

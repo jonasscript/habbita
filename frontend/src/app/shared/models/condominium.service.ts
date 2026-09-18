@@ -2,12 +2,14 @@ import { Injectable } from '@angular/core';
 import { Observable, of, shareReplay, tap } from 'rxjs';
 import { ApiService } from '../../core/services/api.service';
 import {
-  AliquotPayment, AliquotPaymentTransactionsResponse, BalanceReport, CondoAdminExpense, CondoAdminExpenseListResponse, CondoAdminExpenseSummary,
+  AliquotPayment, AliquotPaymentTransaction, AliquotPaymentTransactionsResponse, BalanceReport, CondoAdminExpense, CondoAdminExpenseListResponse, CondoAdminExpenseSummary,
   CondoAdminExpenseCategory, CondoAdminExpenseType, CondoAdminPaymentMethod,
   CondoConfig, CondoExpenseItem, CondoExpenseItemsResponse,
   CondoExpensePeriod, CondoFundEntry, CondoFundSummary, CondoOwner, CondoOwnerPaymentHistoryReport, CondoPeriodExpenseItem,
   CondoPeriodFixedFee, MovementImportResult, OcrScanResult, PaymentExtra, ProvisionCatalogItem,
   OwnerPaymentRequest, ResidentStatement, PaymentAgreement, PaymentAgreementEligiblePeriod,
+  AdvancePayment, AdvancePaymentOwnerContext, AdvancePaymentDiscountType,
+  DiscountConfiguration, DiscountConfigurationOwnerContext, DiscountConfigurationDiscountType,
 } from '../models/models';
 
 export interface AliquotEmailJobStatus {
@@ -195,6 +197,9 @@ export class CondominiumService extends ApiService {
   }): Observable<AliquotPaymentTransactionsResponse> {
     return this.get('/condominium/payment-transactions', filters);
   }
+  getPaymentTransaction(id: string): Observable<AliquotPaymentTransaction> {
+    return this.get(`/condominium/payment-transactions/${id}`);
+  }
   getAgreements(filters?: { ownerId?: string; status?: 'ACTIVE' | 'COMPLETED' | 'CANCELLED' }): Observable<PaymentAgreement[]> {
     return this.get('/condominium/agreements', filters);
   }
@@ -208,6 +213,37 @@ export class CondominiumService extends ApiService {
     notaryReference?: string | null; notes?: string | null;
   }): Observable<{ id: string; agreementNumber: string; totalAmount: number }> {
     return this.post('/condominium/agreements', data);
+  }
+  getAdvancePaymentOwnerContext(ownerId: string): Observable<AdvancePaymentOwnerContext> {
+    return this.get(`/condominium/advance-payments/owner/${ownerId}`);
+  }
+  getAdvancePayments(ownerId?: string): Observable<AdvancePayment[]> {
+    return this.get('/condominium/advance-payments', ownerId ? { ownerId } : undefined);
+  }
+  getAdvancePayment(id: string): Observable<AdvancePayment> { return this.get(`/condominium/advance-payments/${id}`); }
+  createAdvancePayment(data: {
+    ownerId: string; paymentDate: string; periods: number; baseAmount?: number; discountType: AdvancePaymentDiscountType; amountPaid: number;
+    discountValue?: number; sourceReference?: string; notes?: string; file?: File | null;
+  }): Observable<AdvancePayment> {
+    const formData = new FormData();
+    Object.entries(data).forEach(([key, value]) => {
+      if (key !== 'file' && value !== undefined && value !== null) formData.append(key, String(value));
+    });
+    if (data.file) formData.append('file', data.file);
+    return this.postFormData('/condominium/advance-payments', formData);
+  }
+  getDiscountConfigurationOwnerContext(ownerId: string): Observable<DiscountConfigurationOwnerContext> {
+    return this.get(`/condominium/discount-configurations/owner/${ownerId}`);
+  }
+  getDiscountConfigurations(ownerId?: string): Observable<DiscountConfiguration[]> {
+    return this.get('/condominium/discount-configurations', ownerId ? { ownerId } : undefined);
+  }
+  getDiscountConfiguration(id: string): Observable<DiscountConfiguration> { return this.get(`/condominium/discount-configurations/${id}`); }
+  createDiscountConfiguration(data: {
+    ownerId: string; periods: number; baseAmount?: number; discountType: DiscountConfigurationDiscountType;
+    discountValue?: number; notes?: string;
+  }): Observable<DiscountConfiguration> {
+    return this.post('/condominium/discount-configurations', data);
   }
   downloadNoDebtCertificate(ownerId: string): Observable<Blob> {
     return this.http.get(`${this.BASE}/condominium/owners/${ownerId}/no-debt-certificate.pdf`, { responseType: 'blob' });

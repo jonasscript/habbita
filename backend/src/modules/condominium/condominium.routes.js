@@ -596,6 +596,9 @@ const MAX_MOVEMENT_EXCEL_COLUMNS = 80;
 const MOVEMENT_REQUIRED_COLUMNS = ['Fecha', 'Tipo', 'Monto'];
 let bankMovementSchemaReady = null;
 let paymentTransactionSchemaReady = null;
+let advancePaymentSchemaReady = null;
+let ownerBalanceSchemaReady = null;
+let discountConfigurationSchemaReady = null;
 const MOVEMENT_COLUMN_WEIGHTS = {
   payer_name: 10,
   payer_token: 3,
@@ -620,7 +623,7 @@ async function ensureBankMovementSchema() {
 
       ALTER TABLE aliquot_payment_records
         ADD CONSTRAINT aliquot_payment_records_source_type_check
-        CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT'));
+        CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT','OWNER_REQUEST','DIRECT_MORA','IMPORT','BALANCE'));
 
       ALTER TABLE aliquot_payment_records
         ADD COLUMN IF NOT EXISTS source_reference VARCHAR(120);
@@ -732,6 +735,195 @@ async function ensurePaymentTransactionSchema() {
     });
   }
   return paymentTransactionSchemaReady;
+}
+
+// Compatibilidad para instalaciones existentes que todavía no han ejecutado
+// la migración 045. La migración sigue siendo la fuente de verdad; esta
+// salvaguarda evita que una operación financiera falle por tablas ausentes.
+async function ensureAdvancePaymentSchema() {
+  if (!advancePaymentSchemaReady) {
+    advancePaymentSchemaReady = query(`
+      CREATE TABLE IF NOT EXISTS condo_advance_payments (
+        id VARCHAR(36) PRIMARY KEY,
+        owner_id VARCHAR(36) NOT NULL REFERENCES condo_owners(id) ON DELETE RESTRICT,
+        payment_date DATE NOT NULL,
+        periods_total INTEGER NOT NULL CHECK (periods_total > 0),
+        periods_used INTEGER NOT NULL DEFAULT 0 CHECK (periods_used >= 0 AND periods_used <= periods_total),
+        base_amount NUMERIC(12,2) NOT NULL CHECK (base_amount > 0),
+        gross_amount NUMERIC(12,2) NOT NULL CHECK (gross_amount > 0),
+        discount_type VARCHAR(20) NOT NULL DEFAULT 'NONE' CHECK (discount_type IN ('NONE','PERCENTAGE','FIXED')),
+        discount_value NUMERIC(12,4) NOT NULL DEFAULT 0 CHECK (discount_value >= 0),
+        discount_total NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (discount_total >= 0),
+        final_amount NUMERIC(12,2) NOT NULL CHECK (final_amount >= 0),
+        available_amount NUMERIC(12,2) NOT NULL CHECK (available_amount >= 0),
+        proof_url TEXT, proof_public_id TEXT, source_reference VARCHAR(120), notes TEXT,
+        status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','PARTIALLY_USED','CONSUMED','CANCELLED')),
+        registered_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK (discount_total <= base_amount), CHECK (final_amount = gross_amount - discount_total)
+      );
+      CREATE TABLE IF NOT EXISTS condo_advance_payment_details (
+        id VARCHAR(36) PRIMARY KEY,
+        advance_payment_id VARCHAR(36) NOT NULL REFERENCES condo_advance_payments(id) ON DELETE RESTRICT,
+        payment_id VARCHAR(36) NOT NULL REFERENCES aliquot_payments(id) ON DELETE RESTRICT,
+        period_id VARCHAR(36) NOT NULL REFERENCES condo_expense_periods(id) ON DELETE RESTRICT,
+        original_amount NUMERIC(12,2) NOT NULL CHECK (original_amount >= 0),
+        discount_amount NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
+        covered_amount NUMERIC(12,2) NOT NULL CHECK (covered_amount >= 0),
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        status VARCHAR(20) NOT NULL DEFAULT 'COVERED' CHECK (status IN ('COVERED','REVERSED')),
+        created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(payment_id), UNIQUE(advance_payment_id, period_id),
+        CHECK (discount_amount <= original_amount)
+      );
+      ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS paid_by_advance BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS advance_payment_id VARCHAR(36) REFERENCES condo_advance_payments(id) ON DELETE SET NULL;
+      CREATE INDEX IF NOT EXISTS idx_advance_payments_owner_status ON condo_advance_payments(owner_id, status, payment_date DESC);
+      CREATE INDEX IF NOT EXISTS idx_advance_payment_details_advance ON condo_advance_payment_details(advance_payment_id);
+      CREATE INDEX IF NOT EXISTS idx_aliquot_payments_advance ON aliquot_payments(advance_payment_id) WHERE paid_by_advance = TRUE;
+      DO $$ BEGIN
+        CREATE TRIGGER trg_condo_advance_payments_updated_at BEFORE UPDATE ON condo_advance_payments FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+        CREATE TRIGGER trg_condo_advance_payment_details_updated_at BEFORE UPDATE ON condo_advance_payment_details FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+    `).catch((err) => {
+      advancePaymentSchemaReady = null;
+      throw err;
+    });
+  }
+  return advancePaymentSchemaReady;
+}
+
+// Compatibilidad para instalaciones donde la migración 046 aún no fue
+// ejecutada. La migración mantiene la definición canónica de estos objetos.
+async function ensureOwnerBalanceSchema() {
+  if (!ownerBalanceSchemaReady) {
+    ownerBalanceSchemaReady = query(`
+      CREATE TABLE IF NOT EXISTS condo_owner_balances (
+        id VARCHAR(36) PRIMARY KEY,
+        owner_id VARCHAR(36) NOT NULL REFERENCES condo_owners(id) ON DELETE RESTRICT,
+        source_transaction_id VARCHAR(36) NOT NULL UNIQUE REFERENCES aliquot_payment_transactions(id) ON DELETE RESTRICT,
+        original_amount NUMERIC(12,2) NOT NULL CHECK (original_amount > 0),
+        available_amount NUMERIC(12,2) NOT NULL CHECK (available_amount >= 0 AND available_amount <= original_amount),
+        status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','CONSUMED','REVERSED')),
+        created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS condo_owner_balance_applications (
+        id VARCHAR(36) PRIMARY KEY,
+        balance_id VARCHAR(36) NOT NULL REFERENCES condo_owner_balances(id) ON DELETE RESTRICT,
+        payment_id VARCHAR(36) NOT NULL REFERENCES aliquot_payments(id) ON DELETE RESTRICT,
+        period_id VARCHAR(36) NOT NULL REFERENCES condo_expense_periods(id) ON DELETE RESTRICT,
+        payment_record_id VARCHAR(36) UNIQUE REFERENCES aliquot_payment_records(id) ON DELETE SET NULL,
+        amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+        applied_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_condo_owner_balances_available
+        ON condo_owner_balances(owner_id, status, created_at) WHERE available_amount > 0;
+      CREATE INDEX IF NOT EXISTS idx_condo_owner_balance_applications_balance
+        ON condo_owner_balance_applications(balance_id, applied_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_condo_owner_balance_applications_payment
+        ON condo_owner_balance_applications(payment_id, applied_at DESC);
+      ALTER TABLE aliquot_payment_records DROP CONSTRAINT IF EXISTS aliquot_payment_records_source_type_check;
+      ALTER TABLE aliquot_payment_records ADD CONSTRAINT aliquot_payment_records_source_type_check
+        CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT','OWNER_REQUEST','DIRECT_MORA','IMPORT','BALANCE'));
+      DO $$ BEGIN
+        CREATE TRIGGER trg_condo_owner_balances_updated_at
+          BEFORE UPDATE ON condo_owner_balances FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+    `).catch((err) => {
+      ownerBalanceSchemaReady = null;
+      throw err;
+    });
+  }
+  return ownerBalanceSchemaReady;
+}
+
+// Salvaguarda para instalaciones que aún no han ejecutado la migración 047.
+// Una configuración no crea dinero: inmoviliza créditos existentes de saldo a
+// favor hasta que se usen en los períodos ordinarios futuros.
+async function ensureDiscountConfigurationSchema() {
+  await ensurePaymentTransactionSchema();
+  await ensureOwnerBalanceSchema();
+  if (!discountConfigurationSchemaReady) {
+    discountConfigurationSchemaReady = query(`
+      CREATE TABLE IF NOT EXISTS condo_discount_configurations (
+        id VARCHAR(36) PRIMARY KEY,
+        owner_id VARCHAR(36) NOT NULL REFERENCES condo_owners(id) ON DELETE RESTRICT,
+        periods_total INTEGER NOT NULL CHECK (periods_total > 0),
+        periods_used INTEGER NOT NULL DEFAULT 0 CHECK (periods_used >= 0 AND periods_used <= periods_total),
+        base_amount NUMERIC(12,2) NOT NULL CHECK (base_amount > 0),
+        gross_amount NUMERIC(12,2) NOT NULL CHECK (gross_amount > 0),
+        discount_type VARCHAR(20) NOT NULL DEFAULT 'NONE' CHECK (discount_type IN ('NONE','PERCENTAGE','FIXED')),
+        discount_value NUMERIC(12,4) NOT NULL DEFAULT 0 CHECK (discount_value >= 0),
+        discount_total NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (discount_total >= 0),
+        reserved_amount NUMERIC(12,2) NOT NULL CHECK (reserved_amount >= 0),
+        available_reserved_amount NUMERIC(12,2) NOT NULL CHECK (available_reserved_amount >= 0 AND available_reserved_amount <= reserved_amount),
+        notes TEXT,
+        status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','PARTIALLY_USED','CONSUMED','CANCELLED')),
+        created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CHECK (discount_total <= base_amount), CHECK (reserved_amount = gross_amount - discount_total)
+      );
+      CREATE TABLE IF NOT EXISTS condo_discount_configuration_reservations (
+        id VARCHAR(36) PRIMARY KEY,
+        configuration_id VARCHAR(36) NOT NULL REFERENCES condo_discount_configurations(id) ON DELETE RESTRICT,
+        balance_id VARCHAR(36) NOT NULL REFERENCES condo_owner_balances(id) ON DELETE RESTRICT,
+        reserved_amount NUMERIC(12,2) NOT NULL CHECK (reserved_amount > 0),
+        consumed_amount NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (consumed_amount >= 0 AND consumed_amount <= reserved_amount),
+        status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','CONSUMED','REVERSED')),
+        created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(configuration_id, balance_id)
+      );
+      CREATE TABLE IF NOT EXISTS condo_discount_configuration_details (
+        id VARCHAR(36) PRIMARY KEY,
+        configuration_id VARCHAR(36) NOT NULL REFERENCES condo_discount_configurations(id) ON DELETE RESTRICT,
+        payment_id VARCHAR(36) NOT NULL REFERENCES aliquot_payments(id) ON DELETE RESTRICT,
+        period_id VARCHAR(36) NOT NULL REFERENCES condo_expense_periods(id) ON DELETE RESTRICT,
+        original_amount NUMERIC(12,2) NOT NULL CHECK (original_amount >= 0),
+        discount_amount NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
+        covered_amount NUMERIC(12,2) NOT NULL CHECK (covered_amount >= 0),
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        status VARCHAR(20) NOT NULL DEFAULT 'COVERED' CHECK (status IN ('COVERED','REVERSED')),
+        created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        updated_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(payment_id), UNIQUE(configuration_id, period_id),
+        CHECK (discount_amount <= original_amount)
+      );
+      CREATE TABLE IF NOT EXISTS condo_discount_configuration_reservation_applications (
+        id VARCHAR(36) PRIMARY KEY,
+        detail_id VARCHAR(36) NOT NULL REFERENCES condo_discount_configuration_details(id) ON DELETE RESTRICT,
+        reservation_id VARCHAR(36) NOT NULL REFERENCES condo_discount_configuration_reservations(id) ON DELETE RESTRICT,
+        amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(detail_id, reservation_id)
+      );
+      ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS paid_by_discount_configuration BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS discount_configuration_id VARCHAR(36) REFERENCES condo_discount_configurations(id) ON DELETE SET NULL;
+      CREATE INDEX IF NOT EXISTS idx_discount_configurations_owner_status ON condo_discount_configurations(owner_id, status, created_at);
+      CREATE INDEX IF NOT EXISTS idx_discount_configuration_reservations_config ON condo_discount_configuration_reservations(configuration_id, status);
+      CREATE INDEX IF NOT EXISTS idx_discount_configuration_details_config ON condo_discount_configuration_details(configuration_id, applied_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_aliquot_payments_discount_configuration ON aliquot_payments(discount_configuration_id) WHERE paid_by_discount_configuration = TRUE;
+      DO $$ BEGIN
+        CREATE TRIGGER trg_condo_discount_configurations_updated_at BEFORE UPDATE ON condo_discount_configurations FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+        CREATE TRIGGER trg_condo_discount_configuration_reservations_updated_at BEFORE UPDATE ON condo_discount_configuration_reservations FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+        CREATE TRIGGER trg_condo_discount_configuration_details_updated_at BEFORE UPDATE ON condo_discount_configuration_details FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+    `).catch((err) => {
+      discountConfigurationSchemaReady = null;
+      throw err;
+    });
+  }
+  return discountConfigurationSchemaReady;
 }
 
 function normalizeMovementColumnName(value) {
@@ -1539,6 +1731,209 @@ async function createAliquotPaymentRecord(client, {
   return recordId;
 }
 
+async function createOwnerBalance(client, { ownerId, sourceTransactionId, amount, userId }) {
+  const creditAmount = roundMoney(amount);
+  if (creditAmount <= 0.01) return null;
+  await ensureOwnerBalanceSchema();
+  const id = newId();
+  await client.query(
+    `INSERT INTO condo_owner_balances
+       (id, owner_id, source_transaction_id, original_amount, available_amount, created_by, updated_by)
+     VALUES ($1,$2,$3,$4,$4,$5,$5)`,
+    [id, ownerId, sourceTransactionId, creditAmount, userId]
+  );
+  return { id, amount: creditAmount };
+}
+
+async function getOwnerBalanceAvailable(db, ownerId) {
+  await ensureOwnerBalanceSchema();
+  const { rows } = await db.query(
+    `SELECT COALESCE(SUM(available_amount), 0)::float AS amount
+       FROM condo_owner_balances
+      WHERE owner_id = $1 AND status = 'ACTIVE' AND available_amount > .01`,
+    [ownerId]
+  );
+  return Number(rows[0]?.amount || 0);
+}
+
+// Consume créditos de saldo a favor por antigüedad y deja tanto el abono a la
+// alícuota como el vínculo de auditoría con el crédito de origen.
+async function applyOwnerBalancesToPeriod(client, { periodId, userId }) {
+  await ensureOwnerBalanceSchema();
+  const payments = await client.query(
+    `SELECT ap.id, ap.owner_id, ap.paid_amount::float AS paid_amount,
+            (ap.aliquot_amount + COALESCE((SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id), 0))::float AS total_due
+       FROM aliquot_payments ap
+      WHERE ap.period_id = $1 AND ap.status IN ('PENDING', 'PARTIAL')
+      ORDER BY ap.owner_id
+      FOR UPDATE OF ap`,
+    [periodId]
+  );
+  const paymentDate = new Date().toISOString().slice(0, 10);
+  let applications = 0;
+  for (const payment of payments.rows) {
+    let pending = Math.max(0, Number(payment.total_due) - Number(payment.paid_amount));
+    if (pending <= 0.01) continue;
+    const balances = await client.query(
+      `SELECT * FROM condo_owner_balances
+        WHERE owner_id = $1 AND status = 'ACTIVE' AND available_amount > .01
+        ORDER BY created_at, id
+        FOR UPDATE`,
+      [payment.owner_id]
+    );
+    for (const balance of balances.rows) {
+      if (pending <= 0.01) break;
+      const amount = roundMoney(Math.min(pending, Number(balance.available_amount || 0)));
+      if (amount <= 0.01) continue;
+      const paidAmount = roundMoney(Number(payment.paid_amount) + amount);
+      const status = paidAmount >= Number(payment.total_due) - 0.01 ? 'PAID' : 'PARTIAL';
+      const nextAvailable = roundMoney(Number(balance.available_amount) - amount);
+      await client.query(
+        `UPDATE aliquot_payments
+            SET paid_amount = $1, payment_date = $2, status = $3,
+                notes = CONCAT_WS(E'\\n', notes, 'Aplicado automáticamente desde saldo a favor'),
+                updated_by = $4
+          WHERE id = $5`,
+        [paidAmount, paymentDate, status, userId, payment.id]
+      );
+      await client.query(
+        `UPDATE condo_owner_balances
+            SET available_amount = $1, status = $2, updated_by = $3
+          WHERE id = $4`,
+        [Math.max(0, nextAvailable), nextAvailable <= 0.01 ? 'CONSUMED' : 'ACTIVE', userId, balance.id]
+      );
+      const recordId = await createAliquotPaymentRecord(client, {
+        paymentId: payment.id,
+        ownerId: payment.owner_id,
+        periodId,
+        amount,
+        amountForPeriod: amount,
+        paymentDate,
+        notes: 'Aplicación automática de saldo a favor.',
+        sourceType: 'BALANCE',
+        transactionId: balance.source_transaction_id,
+        registeredBy: userId,
+      });
+      await client.query(
+        `INSERT INTO condo_owner_balance_applications
+           (id, balance_id, payment_id, period_id, payment_record_id, amount, applied_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [newId(), balance.id, payment.id, periodId, recordId, amount, userId]
+      );
+      payment.paid_amount = paidAmount;
+      pending = Math.max(0, Number(payment.total_due) - paidAmount);
+      applications += 1;
+    }
+  }
+  return applications;
+}
+
+// Aplica primero las configuraciones activas. El dinero ya fue apartado de
+// condo_owner_balances al crear la configuración, por lo que esta operación
+// sólo consume las reservas y nunca mezcla saldo reservado con saldo libre.
+async function applyDiscountConfigurationsToPeriod(client, { periodId, userId }) {
+  await ensureDiscountConfigurationSchema();
+  const payments = await client.query(
+    `SELECT ap.id, ap.owner_id, ap.paid_amount::float AS paid_amount,
+            (ap.aliquot_amount + COALESCE((SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id), 0))::float AS total_due
+       FROM aliquot_payments ap
+      WHERE ap.period_id = $1 AND ap.status IN ('PENDING', 'PARTIAL')
+        AND ap.paid_by_discount_configuration = FALSE
+      ORDER BY ap.owner_id
+      FOR UPDATE OF ap`,
+    [periodId]
+  );
+  const paymentDate = new Date().toISOString().slice(0, 10);
+  let applications = 0;
+  for (const payment of payments.rows) {
+    const configRes = await client.query(
+      `SELECT * FROM condo_discount_configurations
+        WHERE owner_id=$1 AND status IN ('ACTIVE','PARTIALLY_USED')
+          AND periods_used < periods_total AND available_reserved_amount > .01
+        ORDER BY created_at, id
+        LIMIT 1 FOR UPDATE`, [payment.owner_id]
+    );
+    const config = configRes.rows[0];
+    if (!config) continue;
+    const original = roundMoney(Number(payment.total_due) - Number(payment.paid_amount || 0));
+    if (original <= 0.01) continue;
+    const alreadyDiscounted = await client.query(
+      `SELECT COALESCE(SUM(discount_amount), 0)::float AS total
+         FROM condo_discount_configuration_details
+        WHERE configuration_id=$1 AND status='COVERED'`, [config.id]
+    );
+    const remainingSlots = Number(config.periods_total) - Number(config.periods_used);
+    const remainingDiscount = Math.max(0, roundMoney(Number(config.discount_total) - Number(alreadyDiscounted.rows[0]?.total || 0)));
+    const plannedDiscount = remainingSlots === 1
+      ? Math.min(original, remainingDiscount)
+      : Math.min(original, roundMoney(remainingDiscount / remainingSlots));
+    const plannedReserved = Math.max(0, roundMoney(original - plannedDiscount));
+    const reservedUsed = Math.min(plannedReserved, Number(config.available_reserved_amount || 0));
+    if (reservedUsed <= 0.01) continue;
+    // Si una cuota real es mayor a la proyección, el descuento se prorratea a
+    // la parte realmente cubierta. El saldo libre podrá completar el remanente.
+    const discountApplied = plannedReserved <= 0.01
+      ? Math.min(original, plannedDiscount)
+      : Math.min(plannedDiscount, roundMoney(plannedDiscount * reservedUsed / plannedReserved));
+    const debtCovered = roundMoney(Math.min(original, reservedUsed + discountApplied));
+    const detailId = newId();
+    try {
+      await client.query(
+        `INSERT INTO condo_discount_configuration_details
+           (id,configuration_id,payment_id,period_id,original_amount,discount_amount,covered_amount,created_by,updated_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8)`,
+        [detailId, config.id, payment.id, periodId, original, discountApplied, reservedUsed, userId]
+      );
+    } catch (error) {
+      if (error.code === '23505') continue;
+      throw error;
+    }
+    let pendingReserve = reservedUsed;
+    const reservations = await client.query(
+      `SELECT * FROM condo_discount_configuration_reservations
+        WHERE configuration_id=$1 AND status='ACTIVE' AND reserved_amount-consumed_amount > .01
+        ORDER BY created_at, id FOR UPDATE`, [config.id]
+    );
+    for (const reservation of reservations.rows) {
+      if (pendingReserve <= 0.01) break;
+      const remaining = Math.max(0, Number(reservation.reserved_amount) - Number(reservation.consumed_amount));
+      const amount = roundMoney(Math.min(pendingReserve, remaining));
+      if (amount <= 0.01) continue;
+      const consumed = roundMoney(Number(reservation.consumed_amount) + amount);
+      await client.query(
+        `UPDATE condo_discount_configuration_reservations
+            SET consumed_amount=$1,status=$2,updated_by=$3 WHERE id=$4`,
+        [consumed, consumed >= Number(reservation.reserved_amount) - .01 ? 'CONSUMED' : 'ACTIVE', userId, reservation.id]
+      );
+      await client.query(
+        `INSERT INTO condo_discount_configuration_reservation_applications (id,detail_id,reservation_id,amount)
+         VALUES ($1,$2,$3,$4)`, [newId(), detailId, reservation.id, amount]
+      );
+      pendingReserve = roundMoney(pendingReserve - amount);
+    }
+    const nextUsed = Number(config.periods_used) + 1;
+    const nextAvailable = Math.max(0, roundMoney(Number(config.available_reserved_amount) - reservedUsed));
+    const nextStatus = nextUsed >= Number(config.periods_total) || nextAvailable <= .01
+      ? 'CONSUMED' : 'PARTIALLY_USED';
+    await client.query(
+      `UPDATE condo_discount_configurations
+          SET periods_used=$1, available_reserved_amount=$2, status=$3, updated_by=$4
+        WHERE id=$5`, [nextUsed, nextAvailable, nextStatus, userId, config.id]
+    );
+    const paidAmount = roundMoney(Number(payment.paid_amount || 0) + debtCovered);
+    const paymentStatus = paidAmount >= Number(payment.total_due) - .01 ? 'PAID' : 'PARTIAL';
+    await client.query(
+      `UPDATE aliquot_payments
+          SET paid_amount=$1,payment_date=$2,status=$3,paid_by_discount_configuration=TRUE,
+              discount_configuration_id=$4,
+              notes=CONCAT_WS(E'\\n',notes,'Pagado por configuración de descuento'),updated_by=$5
+        WHERE id=$6`, [paidAmount, paymentDate, paymentStatus, config.id, userId, payment.id]
+    );
+    applications += 1;
+  }
+  return applications;
+}
+
 async function getPaymentTotalDue(client, paymentId) {
   const { rows } = await client.query(
     `SELECT (ap.aliquot_amount + COALESCE((
@@ -1862,6 +2257,79 @@ async function upsertAliquotPaymentsByParticipation(client, { periodId, baseAmou
     [periodId, baseAmount, userId]
   );
   return rowCount;
+}
+
+const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+
+// Aplica como máximo un adelanto a cada alícuota. El UNIQUE(payment_id) de
+// detalle, el bloqueo de la cabecera y la transacción de generación hacen el
+// proceso idempotente incluso si dos solicitudes intentan generar el período.
+async function applyAdvancePaymentsToPeriod(client, { periodId, userId }) {
+  await ensureAdvancePaymentSchema();
+  const payments = await client.query(
+    `SELECT ap.id, ap.owner_id, ap.aliquot_amount,
+            COALESCE((SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id), 0)::numeric AS extras
+       FROM aliquot_payments ap
+      WHERE ap.period_id = $1 AND ap.status = 'PENDING' AND ap.paid_by_advance = FALSE
+      ORDER BY ap.owner_id`, [periodId]
+  );
+  let applied = 0;
+  for (const payment of payments.rows) {
+    // Sólo alícuotas ordinarias pueden consumir meses adelantados. El cobro
+    // extraordinario no representa un mes prepagado.
+    const advanceRes = await client.query(
+      `SELECT * FROM condo_advance_payments
+        WHERE owner_id = $1 AND status IN ('ACTIVE','PARTIALLY_USED')
+          AND periods_used < periods_total AND available_amount > 0
+        ORDER BY payment_date, created_at
+        LIMIT 1 FOR UPDATE`, [payment.owner_id]
+    );
+    const advance = advanceRes.rows[0];
+    if (!advance) continue;
+    const original = roundMoney(Number(payment.aliquot_amount) + Number(payment.extras || 0));
+    const remainingSlots = Number(advance.periods_total) - Number(advance.periods_used);
+    const alreadyDiscounted = await client.query(
+      `SELECT COALESCE(SUM(discount_amount), 0)::numeric AS total
+         FROM condo_advance_payment_details WHERE advance_payment_id = $1 AND status = 'COVERED'`, [advance.id]
+    );
+    const remainingDiscount = roundMoney(Number(advance.discount_total) - Number(alreadyDiscounted.rows[0]?.total || 0));
+    // División determinística: todas las aplicaciones salvo la última se
+    // redondean a 2 decimales; la última absorbe la diferencia.
+    const discount = remainingSlots === 1
+      ? remainingDiscount
+      : Math.min(original, roundMoney(remainingDiscount / remainingSlots));
+    const covered = roundMoney(original - discount);
+    if (covered < 0 || Number(advance.available_amount) + 0.01 < covered) continue;
+
+    try {
+      await client.query(
+        `INSERT INTO condo_advance_payment_details
+           (id, advance_payment_id, payment_id, period_id, original_amount, discount_amount, covered_amount, created_by, updated_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8)`,
+        [newId(), advance.id, payment.id, periodId, original, discount, covered, userId]
+      );
+    } catch (error) {
+      // La restricción única ya consumió esa alícuota por otra ejecución.
+      if (error.code === '23505') continue;
+      throw error;
+    }
+    const nextUsed = Number(advance.periods_used) + 1;
+    const nextAvailable = roundMoney(Number(advance.available_amount) - covered);
+    const nextStatus = nextUsed >= Number(advance.periods_total) ? 'CONSUMED' : 'PARTIALLY_USED';
+    await client.query(
+      `UPDATE condo_advance_payments
+          SET periods_used=$1, available_amount=$2, status=$3, updated_by=$4
+        WHERE id=$5`, [nextUsed, Math.max(0, nextAvailable), nextStatus, userId, advance.id]
+    );
+    await client.query(
+      `UPDATE aliquot_payments
+          SET paid_amount = $1, payment_date = $2, status = 'PAID', paid_by_advance = TRUE,
+              advance_payment_id = $3, notes = CONCAT_WS(E'\\n', notes, 'Pagado por adelanto'), updated_by = $4
+        WHERE id = $5`, [original, advance.payment_date, advance.id, userId, payment.id]
+    );
+    applied += 1;
+  }
+  return applied;
 }
 
 async function getFixedFeesForPeriod(periodId) {
@@ -3884,6 +4352,301 @@ function agreementSelectColumns() {
     o.name AS "ownerName", o.unit_number AS "apartmentNumber"`;
 }
 
+const advancePaymentPayloadSchema = z.object({
+  ownerId: z.string().min(1).max(36),
+  paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  periods: z.preprocess(value => Number(value), z.number().int().min(1).max(120)),
+  // Para cuota variable el valor se declara expresamente; no se proyecta un
+  // valor futuro que el sistema todavía no conoce.
+  baseAmount: z.preprocess(value => value === undefined || value === '' ? undefined : Number(value), z.number().positive().optional()),
+  discountType: z.enum(['NONE', 'PERCENTAGE', 'FIXED']).default('NONE'),
+  discountValue: z.preprocess(value => value === '' || value === undefined ? 0 : Number(value), z.number().min(0)).default(0),
+  amountPaid: z.preprocess(value => Number(value), z.number().nonnegative()),
+  sourceReference: z.string().trim().max(120).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+const discountConfigurationPayloadSchema = z.object({
+  ownerId: z.string().min(1).max(36),
+  periods: z.coerce.number().int().min(1).max(120),
+  baseAmount: z.preprocess(value => value === undefined || value === '' ? undefined : Number(value), z.number().positive().optional()),
+  discountType: z.enum(['NONE', 'PERCENTAGE', 'FIXED']).default('NONE'),
+  discountValue: z.preprocess(value => value === '' || value === undefined ? 0 : Number(value), z.number().min(0)).default(0),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+async function getAdvancePaymentDetail(advanceId) {
+  await ensureAdvancePaymentSchema();
+  const header = await query(
+    `SELECT ap.id, ap.owner_id AS "ownerId", ap.payment_date AS "paymentDate", ap.periods_total AS "periodsTotal",
+            ap.periods_used AS "periodsUsed", (ap.periods_total-ap.periods_used)::int AS "periodsPending",
+            ap.base_amount::float AS "baseAmount", ap.gross_amount::float AS "grossAmount", ap.discount_type AS "discountType",
+            ap.discount_value::float AS "discountValue", ap.discount_total::float AS "discountTotal", ap.final_amount::float AS "finalAmount",
+            ap.available_amount::float AS "availableAmount", ap.proof_url AS "proofUrl", ap.proof_public_id AS "proofPublicId",
+            ap.source_reference AS "sourceReference", ap.notes, ap.status, ap.created_at AS "createdAt", ap.updated_at AS "updatedAt",
+            o.name AS "ownerName", o.unit_number AS "apartmentNumber", u.email AS "registeredByEmail"
+       FROM condo_advance_payments ap JOIN condo_owners o ON o.id=ap.owner_id
+       LEFT JOIN users u ON u.id=ap.registered_by WHERE ap.id=$1`, [advanceId]
+  );
+  if (!header.rows[0]) return null;
+  const details = await query(
+    `SELECT d.id, d.payment_id AS "paymentId", d.period_id AS "periodId", d.original_amount::float AS "originalAmount",
+            d.discount_amount::float AS "discountAmount", d.covered_amount::float AS "coveredAmount",
+            d.applied_at AS "appliedAt", d.status, cep.month, cep.year, cep.period_concept AS "periodConcept"
+       FROM condo_advance_payment_details d JOIN condo_expense_periods cep ON cep.id=d.period_id
+      WHERE d.advance_payment_id=$1 ORDER BY cep.year, cep.month, d.created_at`, [advanceId]
+  );
+  return { ...header.rows[0], details: details.rows };
+}
+
+async function getDiscountConfigurationDetail(configurationId) {
+  await ensureDiscountConfigurationSchema();
+  const header = await query(
+    `SELECT dc.id,dc.owner_id AS "ownerId",dc.periods_total AS "periodsTotal",dc.periods_used AS "periodsUsed",
+            (dc.periods_total-dc.periods_used)::int AS "periodsPending",dc.base_amount::float AS "baseAmount",
+            dc.gross_amount::float AS "grossAmount",dc.discount_type AS "discountType",dc.discount_value::float AS "discountValue",
+            dc.discount_total::float AS "discountTotal",dc.reserved_amount::float AS "reservedAmount",
+            dc.available_reserved_amount::float AS "availableReservedAmount",dc.notes,dc.status,
+            dc.created_at AS "createdAt",dc.updated_at AS "updatedAt",o.name AS "ownerName",o.unit_number AS "apartmentNumber"
+       FROM condo_discount_configurations dc JOIN condo_owners o ON o.id=dc.owner_id WHERE dc.id=$1`,
+    [configurationId]
+  );
+  if (!header.rows[0]) return null;
+  const [details, reservations] = await Promise.all([
+    query(
+      `SELECT d.id,d.payment_id AS "paymentId",d.period_id AS "periodId",d.original_amount::float AS "originalAmount",
+              d.discount_amount::float AS "discountAmount",d.covered_amount::float AS "coveredAmount",d.applied_at AS "appliedAt",d.status,
+              cep.month,cep.year,cep.period_concept AS "periodConcept"
+         FROM condo_discount_configuration_details d JOIN condo_expense_periods cep ON cep.id=d.period_id
+        WHERE d.configuration_id=$1 ORDER BY cep.year,cep.month,d.created_at`, [configurationId]
+    ),
+    query(
+      `SELECT r.id,r.balance_id AS "balanceId",r.reserved_amount::float AS "reservedAmount",r.consumed_amount::float AS "consumedAmount",
+              (r.reserved_amount-r.consumed_amount)::float AS "availableAmount",r.status,b.source_transaction_id AS "sourceTransactionId",r.created_at AS "createdAt"
+         FROM condo_discount_configuration_reservations r JOIN condo_owner_balances b ON b.id=r.balance_id
+        WHERE r.configuration_id=$1 ORDER BY r.created_at,r.id`, [configurationId]
+    ),
+  ]);
+  return { ...header.rows[0], details: details.rows, reservations: reservations.rows };
+}
+
+router.get('/discount-configurations/owner/:ownerId', authorizePermission('condo_discount_configurations.view'), async (req, res) => {
+  await ensureDiscountConfigurationSchema();
+  const ownerRes = await query(`SELECT ${OWNER_COLS} FROM condo_owners WHERE id=$1`, [req.params.ownerId]);
+  const owner = ownerRes.rows[0];
+  if (!owner) throw new AppError('Propietario no encontrado', 404);
+  const [agreements, configRow, configurations, availableBalance] = await Promise.all([
+    query(`SELECT id,agreement_number AS "agreementNumber" FROM condo_payment_agreements WHERE owner_id=$1 AND status='ACTIVE' ORDER BY created_at DESC`, [owner.id]),
+    query('SELECT billing_mode,default_fixed_fee FROM condo_config LIMIT 1'),
+    query(
+      `SELECT id,periods_total AS "periodsTotal",periods_used AS "periodsUsed",(periods_total-periods_used)::int AS "periodsPending",
+              base_amount::float AS "baseAmount",discount_type AS "discountType",discount_value::float AS "discountValue",
+              discount_total::float AS "discountTotal",reserved_amount::float AS "reservedAmount",
+              available_reserved_amount::float AS "availableReservedAmount",status,created_at AS "createdAt"
+         FROM condo_discount_configurations WHERE owner_id=$1 ORDER BY created_at DESC`, [owner.id]
+    ),
+    getOwnerBalanceAvailable({ query }, owner.id),
+  ]);
+  const cfg = configRow.rows[0] || {};
+  success(res, {
+    owner, hasMora: Number(owner.moraAmount || 0) > .01, hasActiveAgreement: agreements.rows.length > 0,
+    activeAgreements: agreements.rows, billingMode: effectiveBillingMode(cfg),
+    fixedFeeValue: Number(owner.fixedFeeOverride ?? cfg.default_fixed_fee ?? 0),
+    availableBalance, configurations: configurations.rows,
+  });
+});
+
+router.get('/discount-configurations', authorizePermission('condo_discount_configurations.view'), async (req, res) => {
+  await ensureDiscountConfigurationSchema();
+  const filters = z.object({ ownerId: z.string().max(36).optional() }).parse(req.query);
+  const values = filters.ownerId ? [filters.ownerId] : [];
+  const rows = await query(
+    `SELECT dc.id,dc.owner_id AS "ownerId",dc.periods_total AS "periodsTotal",dc.periods_used AS "periodsUsed",
+            (dc.periods_total-dc.periods_used)::int AS "periodsPending",dc.base_amount::float AS "baseAmount",
+            dc.discount_type AS "discountType",dc.discount_total::float AS "discountTotal",dc.reserved_amount::float AS "reservedAmount",
+            dc.available_reserved_amount::float AS "availableReservedAmount",dc.status,dc.created_at AS "createdAt",
+            o.name AS "ownerName",o.unit_number AS "apartmentNumber"
+       FROM condo_discount_configurations dc JOIN condo_owners o ON o.id=dc.owner_id
+       ${filters.ownerId ? 'WHERE dc.owner_id=$1' : ''} ORDER BY dc.created_at DESC`, values
+  );
+  success(res, rows.rows);
+});
+
+router.get('/discount-configurations/:id', authorizePermission('condo_discount_configurations.detail'), async (req, res) => {
+  const detail = await getDiscountConfigurationDetail(req.params.id);
+  if (!detail) throw new AppError('Configuración de descuento no encontrada', 404);
+  success(res, detail);
+});
+
+router.post('/discount-configurations', authorizePermission('condo_discount_configurations.create'), async (req, res) => {
+  await ensureDiscountConfigurationSchema();
+  const data = discountConfigurationPayloadSchema.parse(req.body);
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    const ownerRes = await client.query(`SELECT * FROM condo_owners WHERE id=$1 FOR UPDATE`, [data.ownerId]);
+    const owner = ownerRes.rows[0];
+    if (!owner) throw new AppError('Propietario no encontrado', 404);
+    if (Number(owner.mora_amount || 0) > .01) throw new AppError('El propietario tiene valores en mora y no puede configurar descuentos.', 400);
+    const agreement = await client.query(`SELECT id FROM condo_payment_agreements WHERE owner_id=$1 AND status='ACTIVE' LIMIT 1 FOR UPDATE`, [owner.id]);
+    if (agreement.rows[0]) throw new AppError('El propietario posee un convenio de pago vigente y no puede configurar descuentos.', 400);
+    const configRes = await client.query('SELECT billing_mode,default_fixed_fee FROM condo_config LIMIT 1');
+    const billing = configRes.rows[0] || {};
+    const fixedMode = effectiveBillingMode(billing) === 'FIXED_FEE';
+    const unitFee = Number(owner.fixed_fee_override ?? billing.default_fixed_fee ?? 0);
+    const baseAmount = fixedMode ? roundMoney(unitFee * data.periods) : roundMoney(Number(data.baseAmount || 0));
+    if (baseAmount <= 0) throw new AppError(fixedMode ? 'La cuota fija del propietario debe ser mayor a cero.' : 'Para alícuota variable ingresa el monto base de la configuración.', 400);
+    if (fixedMode && data.baseAmount !== undefined && Math.abs(Number(data.baseAmount) - baseAmount) > .01) throw new AppError(`El monto base debe coincidir con la cuota fija ($${baseAmount.toFixed(2)}).`, 400);
+    if (data.discountType === 'NONE' && data.discountValue > 0) throw new AppError('No puede indicar descuento cuando selecciona Sin descuento.', 400);
+    if (data.discountType === 'PERCENTAGE' && data.discountValue > 100) throw new AppError('El porcentaje de descuento debe estar entre 0 y 100.', 400);
+    const discountTotal = data.discountType === 'PERCENTAGE' ? roundMoney(baseAmount * data.discountValue / 100) : data.discountType === 'FIXED' ? roundMoney(data.discountValue) : 0;
+    if (discountTotal > baseAmount) throw new AppError('El descuento no puede superar el monto base.', 400);
+    const reservedAmount = roundMoney(baseAmount - discountTotal);
+    const balances = await client.query(
+      `SELECT * FROM condo_owner_balances WHERE owner_id=$1 AND status='ACTIVE' AND available_amount > .01
+       ORDER BY created_at,id FOR UPDATE`, [owner.id]
+    );
+    const available = roundMoney(balances.rows.reduce((total, balance) => total + Number(balance.available_amount || 0), 0));
+    if (available + .01 < reservedAmount) throw new AppError(`El saldo a favor disponible ($${available.toFixed(2)}) no cubre el total a reservar ($${reservedAmount.toFixed(2)}).`, 400);
+    const id = newId();
+    await client.query(
+      `INSERT INTO condo_discount_configurations
+         (id,owner_id,periods_total,base_amount,gross_amount,discount_type,discount_value,discount_total,reserved_amount,available_reserved_amount,notes,created_by,updated_by)
+       VALUES ($1,$2,$3,$4,$4,$5,$6,$7,$8,$8,$9,$10,$10)`,
+      [id,owner.id,data.periods,baseAmount,data.discountType,data.discountValue,discountTotal,reservedAmount,data.notes || null,req.user.id]
+    );
+    let pending = reservedAmount;
+    for (const balance of balances.rows) {
+      if (pending <= .01) break;
+      const amount = roundMoney(Math.min(pending, Number(balance.available_amount)));
+      if (amount <= .01) continue;
+      const nextAvailable = roundMoney(Number(balance.available_amount) - amount);
+      await client.query(`UPDATE condo_owner_balances SET available_amount=$1,status=$2,updated_by=$3 WHERE id=$4`, [Math.max(0,nextAvailable),nextAvailable <= .01 ? 'CONSUMED' : 'ACTIVE',req.user.id,balance.id]);
+      await client.query(
+        `INSERT INTO condo_discount_configuration_reservations (id,configuration_id,balance_id,reserved_amount,created_by,updated_by)
+         VALUES ($1,$2,$3,$4,$5,$5)`, [newId(),id,balance.id,amount,req.user.id]
+      );
+      pending = roundMoney(pending - amount);
+    }
+    await client.query('COMMIT');
+    success(res, await getDiscountConfigurationDetail(id), 201, 'Configuración de descuento guardada y saldo reservado');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally { client.release(); }
+});
+
+// Compatibilidad controlada: los adelantos históricos no participan en la UI
+// ni en nuevos períodos. La creación queda clausurada para evitar que entren
+// nuevos movimientos financieros por la ruta reemplazada.
+router.get('/advance-payments', authorizePermission('condo_advance_payments.view'), async (_req, res) => {
+  success(res, []);
+});
+router.post('/advance-payments', authorizePermission('condo_advance_payments.create'), async () => {
+  throw new AppError('Los pagos adelantados fueron reemplazados por Configuración de descuentos.', 410);
+});
+router.get('/advance-payments/owner/:ownerId', authorizePermission('condo_advance_payments.view'), async () => {
+  throw new AppError('Los adelantos históricos no están disponibles en la interfaz.', 410);
+});
+router.get('/advance-payments/:id', authorizePermission('condo_advance_payments.detail'), async () => {
+  throw new AppError('Los adelantos históricos no están disponibles en la interfaz.', 410);
+});
+
+// GET /condominium/advance-payments/owner/:ownerId — ruta histórica.
+router.get('/advance-payments/owner/:ownerId', authorizePermission('condo_advance_payments.view'), async (req, res) => {
+  await ensureAdvancePaymentSchema();
+  const ownerRes = await query(`SELECT ${OWNER_COLS} FROM condo_owners WHERE id=$1`, [req.params.ownerId]);
+  const owner = ownerRes.rows[0];
+  if (!owner) throw new AppError('Propietario no encontrado', 404);
+  const [agreements, configRow, advances] = await Promise.all([
+    query(`SELECT id, agreement_number AS "agreementNumber" FROM condo_payment_agreements WHERE owner_id=$1 AND status='ACTIVE' ORDER BY created_at DESC`, [owner.id]),
+    query('SELECT billing_mode, default_fixed_fee FROM condo_config LIMIT 1'),
+    query(`SELECT id, payment_date AS "paymentDate", periods_total AS "periodsTotal", periods_used AS "periodsUsed",
+                  (periods_total-periods_used)::int AS "periodsPending", base_amount::float AS "baseAmount",
+                  discount_total::float AS "discountTotal", final_amount::float AS "finalAmount", available_amount::float AS "availableAmount", status
+             FROM condo_advance_payments WHERE owner_id=$1 ORDER BY payment_date DESC, created_at DESC`, [owner.id]),
+  ]);
+  const cfg = configRow.rows[0] || {};
+  const fixedValue = Number(owner.fixedFeeOverride ?? cfg.default_fixed_fee ?? 0);
+  success(res, {
+    owner, hasMora: Number(owner.moraAmount || 0) > 0.01, hasActiveAgreement: agreements.rows.length > 0,
+    activeAgreements: agreements.rows, billingMode: effectiveBillingMode(cfg), fixedFeeValue: fixedValue, advances: advances.rows,
+  });
+});
+
+router.get('/advance-payments', authorizePermission('condo_advance_payments.view'), async (req, res) => {
+  await ensureAdvancePaymentSchema();
+  const filters = z.object({ ownerId: z.string().max(36).optional() }).parse(req.query);
+  const rows = await query(
+    `SELECT ap.id, ap.owner_id AS "ownerId", ap.payment_date AS "paymentDate", ap.periods_total AS "periodsTotal", ap.periods_used AS "periodsUsed",
+            (ap.periods_total-ap.periods_used)::int AS "periodsPending", ap.base_amount::float AS "baseAmount", ap.discount_type AS "discountType",
+            ap.discount_total::float AS "discountTotal", ap.final_amount::float AS "finalAmount", ap.available_amount::float AS "availableAmount", ap.status,
+            o.name AS "ownerName", o.unit_number AS "apartmentNumber" FROM condo_advance_payments ap JOIN condo_owners o ON o.id=ap.owner_id
+       ${filters.ownerId ? 'WHERE ap.owner_id=$1' : ''} ORDER BY ap.payment_date DESC, ap.created_at DESC`, filters.ownerId ? [filters.ownerId] : []
+  );
+  success(res, rows.rows);
+});
+
+router.get('/advance-payments/:id', authorizePermission('condo_advance_payments.detail'), async (req, res) => {
+  const detail = await getAdvancePaymentDetail(req.params.id);
+  if (!detail) throw new AppError('Pago adelantado no encontrado', 404);
+  success(res, detail);
+});
+
+router.post('/advance-payments', authorizePermission('condo_advance_payments.create'), uploadSingle, async (req, res) => {
+  await ensureAdvancePaymentSchema();
+  if (req.file && !await hasPermission(req.user, 'condo_advance_payments.upload')) {
+    throw new AppError('No tienes permisos para subir comprobantes de pagos adelantados', 403);
+  }
+  const data = advancePaymentPayloadSchema.parse(req.body);
+  const client = await getClient();
+  let uploadedProof = null;
+  try {
+    await client.query('BEGIN');
+    const ownerRes = await client.query(
+      `SELECT o.*, COALESCE(c.billing_mode,'EXPENSE_PERCENTAGE') AS billing_mode, COALESCE(c.default_fixed_fee,0) AS default_fixed_fee
+         FROM condo_owners o LEFT JOIN condo_config c ON TRUE WHERE o.id=$1 FOR UPDATE OF o`, [data.ownerId]
+    );
+    const owner = ownerRes.rows[0];
+    if (!owner) throw new AppError('Propietario no encontrado', 404);
+    if (Number(owner.mora_amount || 0) > 0.01) throw new AppError('El propietario mantiene valores en mora y no puede registrar pagos adelantados.', 400);
+    const agreement = await client.query(`SELECT id FROM condo_payment_agreements WHERE owner_id=$1 AND status='ACTIVE' LIMIT 1 FOR UPDATE`, [owner.id]);
+    if (agreement.rows[0]) throw new AppError('El propietario posee un convenio de pago vigente y no puede registrar pagos adelantados.', 400);
+
+    const fixedMode = effectiveBillingMode(owner) === 'FIXED_FEE';
+    const unitFee = Number(owner.fixed_fee_override ?? owner.default_fixed_fee ?? 0);
+    const baseAmount = fixedMode ? roundMoney(unitFee * data.periods) : roundMoney(Number(data.baseAmount || 0));
+    if (baseAmount <= 0) throw new AppError(fixedMode ? 'La cuota fija del propietario debe ser mayor a cero.' : 'Para alícuota variable ingresa el monto base del adelanto.', 400);
+    if (fixedMode && data.baseAmount !== undefined && Math.abs(Number(data.baseAmount) - baseAmount) > 0.01) {
+      throw new AppError(`El monto base debe coincidir con la cuota fija ($${baseAmount.toFixed(2)}).`, 400);
+    }
+    if (data.discountType === 'NONE' && data.discountValue > 0) throw new AppError('No puede indicar descuento cuando selecciona Sin descuento.', 400);
+    if (data.discountType === 'PERCENTAGE' && data.discountValue > 100) throw new AppError('El porcentaje de descuento debe estar entre 0 y 100.', 400);
+    const discountTotal = data.discountType === 'PERCENTAGE'
+      ? roundMoney(baseAmount * data.discountValue / 100)
+      : data.discountType === 'FIXED' ? roundMoney(data.discountValue) : 0;
+    if (discountTotal > baseAmount) throw new AppError('El descuento no puede superar el monto base.', 400);
+    const finalAmount = roundMoney(baseAmount - discountTotal);
+    if (Math.abs(Number(data.amountPaid) - finalAmount) > 0.01) {
+      throw new AppError(`El monto a pagar debe coincidir con el total calculado ($${finalAmount.toFixed(2)}).`, 400);
+    }
+    if (req.file) uploadedProof = await uploadToCloudinary(req.file.buffer, paymentProofFolder('adelantados', data.paymentDate.slice(0, 7)), req.file.mimetype, paymentProofFilename(owner.unit_number, req.file.originalname));
+    const id = newId();
+    await client.query(
+      `INSERT INTO condo_advance_payments (id,owner_id,payment_date,periods_total,base_amount,gross_amount,discount_type,discount_value,discount_total,final_amount,available_amount,proof_url,proof_public_id,source_reference,notes,registered_by,created_by,updated_by)
+       VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$9,$10,$11,$12,$13,$14,$14,$14)`,
+      [id, owner.id, data.paymentDate, data.periods, baseAmount, data.discountType, data.discountValue, discountTotal, finalAmount,
+       uploadedProof?.url || null, uploadedProof?.publicId || null, data.sourceReference || null, data.notes || null, req.user.id]
+    );
+    await client.query('COMMIT');
+    success(res, await getAdvancePaymentDetail(id), 201, 'Pago adelantado registrado');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (uploadedProof?.publicId) await deleteFromCloudinary(uploadedProof.publicId);
+    throw err;
+  } finally { client.release(); }
+});
+
 // GET /condominium/agreements. `computedStatus` is intentionally calculated
 // here so a fee becomes expired immediately after its due date.
 router.get('/agreements', authorizePermission('condo_agreements.view'), async (req, res) => {
@@ -4059,7 +4822,7 @@ router.get('/owners/payment-history', authorizePermission('condo_reports.view'),
   }).parse(req.query);
 
   const params = [];
-  const conditions = [];
+  const conditions = ["((cfg.operation_start_date IS NOT NULL AND tx.payment_date >= cfg.operation_start_date) OR (cfg.operation_start_date IS NULL AND tx.data_origin <> 'LEGACY'))"];
   if (filters.ownerId) {
     params.push(filters.ownerId);
     conditions.push(`movement.owner_id = $${params.length}`);
@@ -4257,18 +5020,87 @@ router.get('/owners/payment-history', authorizePermission('condo_reports.view'),
   success(res, { rows: reportRows, summary });
 });
 
-// GET /condominium/payment-transactions — pagos reales recibidos y sus aplicaciones
+// GET /condominium/payment-transactions — listado ligero de pagos recibidos.
+// El desglose de destinos se solicita únicamente al abrir el detalle.
 router.get('/payment-transactions', authorizePermission('condo_reports.view'), async (req, res) => {
   await ensureCondoBrandingConfigSchema();
   await ensurePaymentTransactionSchema();
+  await ensureOwnerBalanceSchema();
+  await ensureDiscountConfigurationSchema();
+  const filters = z.object({
+    ownerId: z.string().optional(),
+    dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  }).parse(req.query);
+  const params = [];
+  const conditions = [];
+  if (filters.ownerId) { params.push(filters.ownerId); conditions.push(`tx.owner_id = $${params.length}`); }
+  if (filters.dateFrom) { params.push(filters.dateFrom); conditions.push(`tx.payment_date >= $${params.length}`); }
+  if (filters.dateTo) { params.push(filters.dateTo); conditions.push(`tx.payment_date <= $${params.length}`); }
+  // Los pagos importados/anteriores al inicio operativo son únicamente
+  // históricos y no deben alimentar el listado de pagos registrados.
+  conditions.push(`(
+    (cfg.operation_start_date IS NOT NULL AND tx.payment_date >= cfg.operation_start_date)
+    OR (cfg.operation_start_date IS NULL AND tx.data_origin <> 'LEGACY')
+  )`);
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+  const { rows } = await query(
+    `WITH cfg AS (SELECT (SELECT operation_start_date FROM condo_config LIMIT 1) AS operation_start_date)
+     SELECT tx.id, tx.owner_id AS "ownerId", o.name AS "ownerName", o.unit_number AS "apartmentNumber",
+            tx.amount::float AS amount,
+            COALESCE(period_alloc.amount_for_period, 0)::float AS "amountForPeriod",
+            COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0)::float AS "amountForMora",
+            COALESCE(agreement_alloc.amount_for_agreement, 0)::float AS "amountForAgreement",
+            COALESCE(balance_alloc.amount_for_balance, 0)::float AS "amountForBalance",
+            GREATEST(0, tx.amount - COALESCE(period_alloc.amount_for_period, 0) - COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0) - COALESCE(agreement_alloc.amount_for_agreement, 0) - COALESCE(balance_alloc.amount_for_balance, 0))::float AS "unappliedAmount",
+            tx.payment_date AS "paymentDate", tx.payment_method AS "paymentMethod", tx.proof_url AS "proofUrl", tx.proof_public_id AS "proofPublicId", tx.notes,
+            tx.source_type AS "sourceType", tx.source_reference AS "sourceReference", tx.owner_payment_request_id AS "ownerPaymentRequestId", tx.registered_by AS "registeredBy", u.email AS "registeredByEmail",
+            CASE WHEN cfg.operation_start_date IS NOT NULL AND tx.payment_date < cfg.operation_start_date THEN 'LEGACY' WHEN cfg.operation_start_date IS NOT NULL THEN 'NUBBIK' ELSE tx.data_origin END AS "dataOrigin",
+            (cfg.operation_start_date IS NOT NULL AND tx.payment_date < cfg.operation_start_date) OR (cfg.operation_start_date IS NULL AND tx.data_origin = 'LEGACY') AS "isLegacy",
+            (COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0) > .01 OR COALESCE(agreement_alloc.amount_for_agreement, 0) > .01 OR COALESCE(balance_alloc.amount_for_balance, 0) > .01) AS "hasDetails",
+            COALESCE(balance_alloc.has_applications, FALSE) AS "hasBalanceApplications",
+            tx.created_at AS "createdAt", tx.updated_at AS "updatedAt"
+       FROM aliquot_payment_transactions tx
+       JOIN condo_owners o ON o.id = tx.owner_id
+       CROSS JOIN cfg
+       LEFT JOIN users u ON u.id = tx.registered_by
+       LEFT JOIN LATERAL (SELECT SUM(pr.amount_for_period) AS amount_for_period, SUM(pr.amount_for_mora) AS amount_for_mora FROM aliquot_payment_records pr WHERE pr.transaction_id = tx.id AND pr.source_type <> 'BALANCE') period_alloc ON TRUE
+       LEFT JOIN LATERAL (SELECT SUM(mr.amount) AS amount_for_mora FROM mora_payment_records mr WHERE mr.transaction_id = tx.id AND NOT EXISTS (SELECT 1 FROM aliquot_payment_records pr WHERE pr.transaction_id = tx.id)) direct_mora ON TRUE
+       LEFT JOIN LATERAL (SELECT SUM(aa.amount) AS amount_for_agreement FROM condo_payment_agreement_applications aa WHERE aa.transaction_id = tx.id) agreement_alloc ON TRUE
+       LEFT JOIN LATERAL (SELECT SUM(b.original_amount) AS amount_for_balance, EXISTS(SELECT 1 FROM condo_owner_balance_applications ba WHERE ba.balance_id = b.id) AS has_applications FROM condo_owner_balances b WHERE b.source_transaction_id = tx.id GROUP BY b.id) balance_alloc ON TRUE
+       ${where}
+       ORDER BY tx.created_at DESC`,
+    params
+  );
+  const resultRows = rows.map(row => ({ ...row, legacyNotice: row.isLegacy ? LEGACY_DATA_NOTICE : null }));
+  const summary = resultRows.reduce((acc, row) => {
+    acc.totalAmount += Number(row.amount || 0); acc.totalForPeriod += Number(row.amountForPeriod || 0);
+    acc.totalForMora += Number(row.amountForMora || 0); acc.totalForAgreement += Number(row.amountForAgreement || 0);
+    acc.totalForBalance += Number(row.amountForBalance || 0); acc.totalUnapplied += Number(row.unappliedAmount || 0);
+    return acc;
+  }, { totalAmount: 0, totalForPeriod: 0, totalForMora: 0, totalForAgreement: 0, totalForBalance: 0, totalUnapplied: 0 });
+  success(res, { rows: resultRows, summary });
+});
+
+// GET /condominium/payment-transactions/:transactionId — desglose bajo demanda
+// de una transacción, incluidas las alícuotas que consumieron su saldo a favor.
+router.get('/payment-transactions/:transactionId', authorizePermission('condo_reports.view'), async (req, res) => {
+  await ensureCondoBrandingConfigSchema();
+  await ensurePaymentTransactionSchema();
+  await ensureOwnerBalanceSchema();
+  await ensureDiscountConfigurationSchema();
   const filters = z.object({
     ownerId:  z.string().optional(),
     dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     dateTo:   z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   }).parse(req.query);
 
-  const params = [];
-  const conditions = [];
+  const params = [req.params.transactionId];
+  const conditions = ['tx.id = $1'];
+  conditions.push(`(
+    (cfg.operation_start_date IS NOT NULL AND tx.payment_date >= cfg.operation_start_date)
+    OR (cfg.operation_start_date IS NULL AND tx.data_origin <> 'LEGACY')
+  )`);
   if (filters.ownerId) {
     params.push(filters.ownerId);
     conditions.push(`tx.owner_id = $${params.length}`);
@@ -4296,12 +5128,14 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
        COALESCE(period_alloc.amount_for_period, 0)::float AS "amountForPeriod",
        COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0)::float AS "amountForMora",
        COALESCE(agreement_alloc.amount_for_agreement, 0)::float AS "amountForAgreement",
+       COALESCE(balance_alloc.amount_for_balance, 0)::float AS "amountForBalance",
        GREATEST(
          0,
          tx.amount
            - COALESCE(period_alloc.amount_for_period, 0)
            - COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0)
            - COALESCE(agreement_alloc.amount_for_agreement, 0)
+           - COALESCE(balance_alloc.amount_for_balance, 0)
        )::float AS "unappliedAmount",
        tx.payment_date AS "paymentDate",
        tx.payment_method AS "paymentMethod",
@@ -4318,6 +5152,9 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
        COALESCE(period_alloc.items, '[]'::json) AS "periodApplications",
        COALESCE(mora_alloc.items, '[]'::json) AS "moraApplications",
        COALESCE(agreement_alloc.items, '[]'::json) AS "agreementApplications",
+       COALESCE(balance_alloc.credits, '[]'::json) AS "balanceCredits",
+       COALESCE(balance_alloc.applications, '[]'::json) AS "balanceApplications",
+       COALESCE(balance_alloc.discount_configuration_reservations, '[]'::json) AS "balanceDiscountConfigurationReservations",
        tx.created_at AS "createdAt",
        tx.updated_at AS "updatedAt"
      FROM aliquot_payment_transactions tx
@@ -4362,7 +5199,7 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
        FROM aliquot_payment_records pr
        JOIN aliquot_payments applied_payment ON applied_payment.id = pr.payment_id
        JOIN condo_expense_periods cep ON cep.id = pr.period_id
-       WHERE pr.transaction_id = tx.id
+       WHERE pr.transaction_id = tx.id AND pr.source_type <> 'BALANCE'
      ) period_alloc ON TRUE
      LEFT JOIN LATERAL (
        SELECT
@@ -4418,6 +5255,53 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
        JOIN condo_payment_agreements a ON a.id = i.agreement_id
        WHERE aa.transaction_id = tx.id
      ) agreement_alloc ON TRUE
+     LEFT JOIN LATERAL (
+       SELECT
+         SUM(b.original_amount) AS amount_for_balance,
+         JSON_AGG(JSON_BUILD_OBJECT(
+           'id', b.id,
+           'originalAmount', b.original_amount::float,
+           'availableAmount', b.available_amount::float,
+           'status', b.status
+         ) ORDER BY b.created_at, b.id) AS credits,
+         COALESCE((
+           SELECT JSON_AGG(JSON_BUILD_OBJECT(
+             'id', ba.id,
+             'balanceId', ba.balance_id,
+             'paymentId', ba.payment_id,
+             'periodId', ba.period_id,
+             'paymentRecordId', ba.payment_record_id,
+             'amount', ba.amount::float,
+             'month', cep.month,
+             'year', cep.year
+           ) ORDER BY cep.year, cep.month, ba.created_at)
+           FROM condo_owner_balance_applications ba
+           JOIN condo_expense_periods cep ON cep.id = ba.period_id
+           WHERE ba.balance_id = b.id
+         ), '[]'::json) AS applications
+         ,COALESCE((
+           SELECT JSON_AGG(JSON_BUILD_OBJECT(
+             'id', r.id,
+             'balanceId', r.balance_id,
+             'configurationId', dc.id,
+             'periodsTotal', dc.periods_total,
+             'periodsUsed', dc.periods_used,
+             'discountType', dc.discount_type,
+             'discountTotal', dc.discount_total::float,
+             'reservedAmount', r.reserved_amount::float,
+             'consumedAmount', r.consumed_amount::float,
+             'availableAmount', (r.reserved_amount-r.consumed_amount)::float,
+             'status', dc.status,
+             'createdAt', dc.created_at
+           ) ORDER BY dc.created_at DESC, r.created_at DESC)
+           FROM condo_discount_configuration_reservations r
+           JOIN condo_discount_configurations dc ON dc.id=r.configuration_id
+           WHERE r.balance_id=b.id
+         ), '[]'::json) AS discount_configuration_reservations
+       FROM condo_owner_balances b
+       WHERE b.source_transaction_id = tx.id
+       GROUP BY b.id, b.created_at
+     ) balance_alloc ON TRUE
      ${where}
      ORDER BY tx.payment_date DESC, tx.created_at DESC`,
     params
@@ -4433,17 +5317,22 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
     acc.totalForPeriod += Number(row.amountForPeriod || 0);
     acc.totalForMora += Number(row.amountForMora || 0);
     acc.totalForAgreement += Number(row.amountForAgreement || 0);
+    acc.totalForBalance += Number(row.amountForBalance || 0);
     acc.totalUnapplied += Number(row.unappliedAmount || 0);
     return acc;
-  }, { totalAmount: 0, totalForPeriod: 0, totalForMora: 0, totalForAgreement: 0, totalUnapplied: 0 });
+  }, { totalAmount: 0, totalForPeriod: 0, totalForMora: 0, totalForAgreement: 0, totalForBalance: 0, totalUnapplied: 0 });
 
-  success(res, { rows: rowsWithOriginNotice, summary });
+  if (!rowsWithOriginNotice[0]) throw new AppError('Pago no encontrado', 404);
+  success(res, rowsWithOriginNotice[0]);
 });
 
 // GET /condominium/owners/:id/statement — ficha integral de residente
 router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), async (req, res) => {
   await ensureCondoBrandingConfigSchema();
   await ensurePaymentTransactionSchema();
+  await ensureAdvancePaymentSchema();
+  await ensureOwnerBalanceSchema();
+  await ensureDiscountConfigurationSchema();
   const filters = z.object({
     dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -4457,6 +5346,7 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
   if (!owner) throw new AppError('Propietario no encontrado', 404);
 
   const debtStatus = await getOwnerDebtStatus(owner.id);
+  const creditBalance = await getOwnerBalanceAvailable({ query }, owner.id);
   const historyRes = await query(
     `WITH cfg AS (
        SELECT (SELECT operation_start_date FROM condo_config LIMIT 1) AS operation_start_date
@@ -4474,6 +5364,13 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
               0::float AS paid_amount,
               0::float AS amount_for_period,
               0::float AS amount_for_mora,
+              ap.paid_by_advance AS paid_by_advance,
+              ap.paid_by_discount_configuration AS paid_by_discount_configuration,
+              EXISTS(SELECT 1 FROM condo_owner_balance_applications oba WHERE oba.payment_id = ap.id) AS paid_by_balance,
+              COALESCE(apd.discount_amount, 0)::float AS advance_discount_amount,
+              COALESCE(apd.covered_amount, 0)::float AS advance_covered_amount,
+	              COALESCE(dcd.discount_amount, 0)::float AS discount_configuration_discount_amount,
+	              COALESCE(dcd.covered_amount, 0)::float AS discount_configuration_covered_amount,
 	              ap.notes AS notes,
 	              ap.proof_url AS proof_url,
               CASE
@@ -4485,6 +5382,8 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
 	              ap.created_at AS created_at
        FROM aliquot_payments ap
        JOIN condo_expense_periods cep ON cep.id = ap.period_id
+       LEFT JOIN condo_advance_payment_details apd ON apd.payment_id = ap.id AND apd.status = 'COVERED'
+       LEFT JOIN condo_discount_configuration_details dcd ON dcd.payment_id = ap.id AND dcd.status = 'COVERED'
        CROSS JOIN cfg
        WHERE ap.owner_id = $1
 
@@ -4493,13 +5392,20 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
        SELECT 'PAYMENT'::text AS movement_type,
               pr.payment_id,
               pr.id AS record_id,
-              pr.payment_date AS movement_date,
+              pr.created_at AS movement_date,
               cep.month, cep.year,
               ap.status::text AS status,
               0::float AS charged_amount,
               pr.amount::float AS paid_amount,
               pr.amount_for_period::float AS amount_for_period,
               pr.amount_for_mora::float AS amount_for_mora,
+              FALSE AS paid_by_advance,
+              FALSE AS paid_by_discount_configuration,
+              FALSE AS paid_by_balance,
+              0::float AS advance_discount_amount,
+              0::float AS advance_covered_amount,
+	              0::float AS discount_configuration_discount_amount,
+	              0::float AS discount_configuration_covered_amount,
 	              pr.notes AS notes,
 	              pr.proof_url AS proof_url,
               CASE
@@ -4519,13 +5425,20 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
        SELECT 'MORA'::text AS movement_type,
               mr.aliquot_payment_id AS payment_id,
               mr.id AS record_id,
-              mr.payment_date AS movement_date,
+              mr.created_at AS movement_date,
               debt_period.month, debt_period.year,
               NULL::text AS status,
               0::float AS charged_amount,
               mr.amount::float AS paid_amount,
               0::float AS amount_for_period,
               mr.amount::float AS amount_for_mora,
+              FALSE AS paid_by_advance,
+              FALSE AS paid_by_discount_configuration,
+              FALSE AS paid_by_balance,
+              0::float AS advance_discount_amount,
+              0::float AS advance_covered_amount,
+	              0::float AS discount_configuration_discount_amount,
+	              0::float AS discount_configuration_covered_amount,
 	              mr.notes AS notes,
 	              mr.proof_url AS proof_url,
               CASE
@@ -4544,6 +5457,9 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
             movement_date AS "movementDate", month, year, status,
             charged_amount AS "chargedAmount", paid_amount AS "paidAmount",
 	            amount_for_period AS "amountForPeriod", amount_for_mora AS "amountForMora",
+	            paid_by_advance AS "paidByAdvance", paid_by_discount_configuration AS "paidByDiscountConfiguration", paid_by_balance AS "paidByBalance", advance_discount_amount AS "advanceDiscountAmount",
+	            advance_covered_amount AS "advanceCoveredAmount",discount_configuration_discount_amount AS "discountConfigurationDiscountAmount",
+	            discount_configuration_covered_amount AS "discountConfigurationCoveredAmount",
 	            notes, proof_url AS "proofUrl",
 	            data_origin AS "dataOrigin",
 	            data_origin = 'LEGACY' AS "isLegacy",
@@ -4583,6 +5499,7 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
             pr.payment_id AS "paymentId", pr.owner_id AS "ownerId", pr.period_id AS "periodId",
             pr.amount::float AS amount, pr.amount_for_period::float AS "amountForPeriod",
             pr.amount_for_mora::float AS "amountForMora", pr.payment_date AS "paymentDate",
+            COALESCE((SELECT SUM(b.original_amount) FROM condo_owner_balances b WHERE b.source_transaction_id = pr.transaction_id), 0)::float AS "amountForBalance",
 	            pr.proof_url AS "proofUrl", pr.proof_public_id AS "proofPublicId",
 	            pr.notes, pr.source_type AS "sourceType", pr.source_reference AS "sourceReference",
             pr_origin.data_origin AS "dataOrigin",
@@ -4669,6 +5586,7 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
     periodPending: debtStatus.periodPending,
     overduePeriodPending: debtStatus.overduePeriodPending,
     unassignedMoraAmount: debtStatus.unassignedMoraAmount,
+    creditBalance,
   });
 
   success(res, {
@@ -4749,16 +5667,11 @@ router.post('/owners/:id/register-payment', authorizeAnyPermission('condo_period
   const currentPeriodPending = currentPayment
     ? Math.max(0, Number(currentPayment.total_due || 0) - Number(currentPayment.paid_amount || 0))
     : 0;
-  const maxAllowed = agreementAvailable + moraAvailable + currentPeriodPending;
-  if (data.amount > maxAllowed + 0.01) {
-    throw new AppError(`El valor excede el saldo automático disponible ($${maxAllowed.toFixed(2)})`, 400);
-  }
-
   const amountForAgreement = Math.min(data.amount, agreementAvailable);
   const afterAgreement = Math.max(0, data.amount - amountForAgreement);
   const amountForMora = Math.min(afterAgreement, moraAvailable);
   const amountForPeriod = Math.min(Math.max(0, afterAgreement - amountForMora), currentPeriodPending);
-  if (amountForPeriod > 0.01 && !currentPayment) throw new AppError('No existe alícuota actual pendiente para aplicar el remanente', 400);
+  const amountForBalance = roundMoney(Math.max(0, data.amount - amountForAgreement - amountForMora - amountForPeriod));
 
   let uploadedProof = null;
   if (req.file) {
@@ -4775,6 +5688,7 @@ router.post('/owners/:id/register-payment', authorizeAnyPermission('condo_period
     amountForAgreement > 0 ? `Pago aplicado a cuotas de convenio: $${amountForAgreement.toFixed(2)}` : null,
     amountForMora > 0 ? `Pago aplicado a mora de períodos nuevos: $${amountForMora.toFixed(2)}` : null,
     amountForPeriod > 0 ? `Pago aplicado a alícuota actual: $${amountForPeriod.toFixed(2)}` : null,
+    amountForBalance > 0 ? `Saldo a favor acreditado: $${amountForBalance.toFixed(2)}` : null,
   ].filter(Boolean).join('\n') || null;
 
   const client = await getClient();
@@ -4845,11 +5759,16 @@ router.post('/owners/:id/register-payment', authorizeAnyPermission('condo_period
         notes: 'Pago general aplicado prioritariamente a mora.', registeredBy: req.user.id,
       });
     }
+    const balance = await createOwnerBalance(client, {
+      ownerId: owner.id, sourceTransactionId: paymentTransactionId,
+      amount: amountForBalance, userId: req.user.id,
+    });
 
     await client.query('COMMIT');
     success(res, {
       paymentTransactionId, paymentRecordId, moraPaymentRecordIds, agreementApplications,
-      applied: { amountForAgreement, amountForMora, amountForPeriod },
+      balance,
+      applied: { amountForAgreement, amountForMora, amountForPeriod, amountForBalance },
     }, 201, 'Pago registrado con prioridad automática');
   } catch (err) {
     await client.query('ROLLBACK');
@@ -5670,9 +6589,24 @@ router.post('/owners/:id/mora/payments', authorizePermission('condo_morosidad.re
   const owner = ownerRes.rows[0];
   if (!owner) throw new AppError('Propietario no encontrado', 404);
   const currentMora = parseFloat(owner.mora_amount);
-  if (data.amount > currentMora + 0.01) {
-    throw new AppError(`El abono excede la mora disponible de $${currentMora.toFixed(2)}`, 400);
-  }
+  const currentPaymentRes = await query(
+    `SELECT ap.id, ap.period_id, ap.paid_amount::float AS paid_amount,
+            (ap.aliquot_amount + COALESCE((SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id), 0))::float AS total_due
+       FROM aliquot_payments ap
+       JOIN condo_expense_periods cep ON cep.id = ap.period_id
+      WHERE ap.owner_id = $1 AND ap.status IN ('PENDING', 'PARTIAL') AND cep.status <> 'CLOSED'
+      ORDER BY cep.year DESC, cep.month DESC LIMIT 1`,
+    [owner.id]
+  );
+  const currentPayment = currentPaymentRes.rows[0] || null;
+  const agreementAvailable = await getPayableAgreementBalance({ query }, owner.id);
+  const periodPending = currentPayment
+    ? Math.max(0, Number(currentPayment.total_due || 0) - Number(currentPayment.paid_amount || 0)) : 0;
+  const amountForAgreement = Math.min(data.amount, agreementAvailable);
+  const afterAgreement = Math.max(0, data.amount - amountForAgreement);
+  const amountForMora = Math.min(afterAgreement, Math.max(0, currentMora));
+  const amountForPeriod = Math.min(Math.max(0, afterAgreement - amountForMora), periodPending);
+  const amountForBalance = roundMoney(Math.max(0, data.amount - amountForAgreement - amountForMora - amountForPeriod));
 
   const folder = paymentProofFolder('mora', data.paymentDate.slice(0, 7));
   const { url, publicId } = await uploadToCloudinary(
@@ -5687,22 +6621,53 @@ router.post('/owners/:id/mora/payments', authorizePermission('condo_morosidad.re
       paymentDate: data.paymentDate,
       proofUrl: url,
       proofPublicId: publicId,
-      notes: data.notes || null,
+      notes: [
+        data.notes || null,
+        amountForAgreement > 0 ? `Pago aplicado a cuotas de convenio: $${amountForAgreement.toFixed(2)}` : null,
+        amountForMora > 0 ? `Pago aplicado a mora: $${amountForMora.toFixed(2)}` : null,
+        amountForPeriod > 0 ? `Pago aplicado a alícuota actual: $${amountForPeriod.toFixed(2)}` : null,
+        amountForBalance > 0 ? `Saldo a favor acreditado: $${amountForBalance.toFixed(2)}` : null,
+      ].filter(Boolean).join('\n') || null,
       sourceType: 'DIRECT_MORA',
       sourceReference: data.sourceReference || null,
       registeredBy: req.user.id,
     });
+    const agreementApplications = await applyAgreementPayment(client, {
+      ownerId: owner.id, amount: amountForAgreement, paymentDate: data.paymentDate,
+      transactionId: paymentTransactionId, registeredBy: req.user.id,
+    });
+    let paymentRecordId = null;
+    if (currentPayment && amountForPeriod > 0.01) {
+      const newPaid = Number(currentPayment.paid_amount || 0) + amountForPeriod;
+      const status = newPaid >= Number(currentPayment.total_due || 0) - 0.01 ? 'PAID' : 'PARTIAL';
+      await client.query(
+        `UPDATE aliquot_payments SET paid_amount = $1, payment_date = $2, status = $3, updated_by = $4 WHERE id = $5`,
+        [newPaid, data.paymentDate, status, req.user.id, currentPayment.id]
+      );
+      paymentRecordId = await createAliquotPaymentRecord(client, {
+        paymentId: currentPayment.id, ownerId: owner.id, periodId: currentPayment.period_id,
+        amount: data.amount, amountForPeriod, amountForMora, paymentDate: data.paymentDate,
+        proofUrl: url, proofPublicId: publicId, notes: data.notes || null,
+        sourceType: 'DIRECT_MORA', sourceReference: data.sourceReference || null,
+        transactionId: paymentTransactionId, registeredBy: req.user.id,
+      });
+    }
     const recordIds = await applyMoraPayment(client, {
-      ownerId: owner.id, amount: data.amount, paymentDate: data.paymentDate,
+      ownerId: owner.id, amount: amountForMora, paymentDate: data.paymentDate,
       transactionId: paymentTransactionId,
-      paymentType: 'DIRECT', proofUrl: url, proofPublicId: publicId,
+      paymentType: paymentRecordId ? 'ALIQUOT_EXCESS' : 'DIRECT', sourceAliquotPaymentId: currentPayment?.id || null,
+      aliquotPaymentRecordId: paymentRecordId, proofUrl: url, proofPublicId: publicId,
       notes: data.notes || null, registeredBy: req.user.id,
+    });
+    const balance = await createOwnerBalance(client, {
+      ownerId: owner.id, sourceTransactionId: paymentTransactionId,
+      amount: amountForBalance, userId: req.user.id,
     });
     const ownerUpdate = await client.query(
       `SELECT ${OWNER_COLS} FROM condo_owners WHERE id = $1`, [owner.id]
     );
     await client.query('COMMIT');
-    success(res, { owner: ownerUpdate.rows[0], recordIds, paymentTransactionId }, 201, 'Abono a mora registrado');
+    success(res, { owner: ownerUpdate.rows[0], recordIds, paymentRecordId, paymentTransactionId, agreementApplications, balance, amountForBalance }, 201, 'Pago registrado con prioridad automática');
   } catch (err) {
     await client.query('ROLLBACK');
     try { await deleteFromCloudinary(publicId); } catch (_) { /* best-effort */ }
@@ -6202,6 +7167,8 @@ async function getOwnerDebtStatus(ownerId) {
 }
 
 async function getAliquotPaymentDetail(paymentId) {
+  await ensureOwnerBalanceSchema();
+  await ensureDiscountConfigurationSchema();
   await ensureCondoBrandingConfigSchema();
   const { rows } = await query(
     `WITH extras AS (
@@ -6304,9 +7271,14 @@ async function getAliquotPaymentDetail(paymentId) {
        (ap.aliquot_amount + COALESCE(ex.extras_total, 0))::float AS "totalDue",
        ap.paid_amount::float     AS "amountPaid",
 	       ap.payment_date           AS "paymentDate",
-	       ap.proof_url              AS "proofUrl",
-	       ap.proof_public_id        AS "proofPublicId",
-	       ap.data_origin            AS "dataOrigin",
+       ap.proof_url              AS "proofUrl",
+       ap.proof_public_id        AS "proofPublicId",
+	       ap.paid_by_advance       AS "paidByAdvance",
+	       ap.advance_payment_id    AS "advancePaymentId",
+	       ap.paid_by_discount_configuration AS "paidByDiscountConfiguration",
+	       ap.discount_configuration_id AS "discountConfigurationId",
+       EXISTS(SELECT 1 FROM condo_owner_balance_applications oba WHERE oba.payment_id = ap.id) AS "paidByBalance",
+       ap.data_origin            AS "dataOrigin",
 	       ap.data_origin = 'LEGACY' AS "isLegacy",
 	       CASE WHEN ap.data_origin = 'LEGACY' THEN $2 ELSE NULL END AS "legacyNotice",
 	       COALESCE(mpp.count, 0)::int AS "moraPaymentProofsCount",
@@ -6358,11 +7330,13 @@ async function getAliquotPaymentDetail(paymentId) {
 
 async function getPaymentRecordReceiptData(recordId) {
   await ensureCondoBrandingConfigSchema();
+  await ensureOwnerBalanceSchema();
   const { rows } = await query(
     `SELECT pr.id, pr.transaction_id AS "paymentTransactionId",
             pr.payment_id AS "paymentId", pr.owner_id AS "ownerId", pr.period_id AS "periodId",
             pr.amount::float AS amount, pr.amount_for_period::float AS "amountForPeriod",
             pr.amount_for_mora::float AS "amountForMora", pr.payment_date AS "paymentDate",
+            COALESCE((SELECT SUM(b.original_amount) FROM condo_owner_balances b WHERE b.source_transaction_id = pr.transaction_id), 0)::float AS "amountForBalance",
             pr.proof_url AS "proofUrl", pr.proof_public_id AS "proofPublicId",
             pr.notes, pr.source_type AS "sourceType", pr.source_reference AS "sourceReference",
             pr.created_at AS "createdAt", tx.receipt_number AS "receiptNumber",
@@ -6420,6 +7394,7 @@ async function getPaymentRecordReceiptData(recordId) {
 
 async function getPaymentTransactionReceiptData(transactionId) {
   await ensureCondoBrandingConfigSchema();
+  await ensureOwnerBalanceSchema();
   const { rows } = await query(
     `SELECT tx.id, tx.receipt_number AS "receiptNumber",
             tx.owner_id AS "ownerId",
@@ -6427,7 +7402,7 @@ async function getPaymentTransactionReceiptData(transactionId) {
             COALESCE((
               SELECT SUM(pr.amount_for_period)::float
               FROM aliquot_payment_records pr
-              WHERE pr.transaction_id = tx.id
+              WHERE pr.transaction_id = tx.id AND pr.source_type <> 'BALANCE'
             ), 0)::float AS "amountForPeriod",
             COALESCE((
               SELECT SUM(mr.amount)::float
@@ -6438,6 +7413,7 @@ async function getPaymentTransactionReceiptData(transactionId) {
               FROM aliquot_payment_records pr
               WHERE pr.transaction_id = tx.id
             ), 0)::float AS "amountForMora",
+            COALESCE((SELECT SUM(b.original_amount) FROM condo_owner_balances b WHERE b.source_transaction_id = tx.id), 0)::float AS "amountForBalance",
             tx.payment_date AS "paymentDate",
             tx.proof_url AS "proofUrl",
             tx.proof_public_id AS "proofPublicId",
@@ -6474,7 +7450,7 @@ async function getPaymentTransactionReceiptData(transactionId) {
             cep.month, cep.year
      FROM aliquot_payment_records pr
      JOIN condo_expense_periods cep ON cep.id = pr.period_id
-     WHERE pr.transaction_id = $1 AND pr.amount_for_period > 0
+     WHERE pr.transaction_id = $1 AND pr.amount_for_period > 0 AND pr.source_type <> 'BALANCE'
      ORDER BY cep.year ASC, cep.month ASC, pr.created_at ASC`,
     [transactionId]
   );
@@ -6543,6 +7519,8 @@ router.get('/periods', authorizePermission('condo_periods.view'), async (_req, r
 // GET /condominium/periods/:id
 router.get('/periods/:id', authorizeAnyPermission('condo_period_detail.view', 'condo_periods.view'), async (req, res) => {
   await ensureCondoBrandingConfigSchema();
+  await ensureOwnerBalanceSchema();
+  await ensureDiscountConfigurationSchema();
   const periodRes = await query(
     `SELECT cep.*,
             cep.data_origin AS "dataOrigin",
@@ -6592,9 +7570,14 @@ router.get('/periods/:id', authorizeAnyPermission('condo_period_detail.view', 'c
        (ap.aliquot_amount + COALESCE(ex.extras_total, 0))::float AS "totalDue",
        ap.paid_amount::float     AS "amountPaid",
        ap.payment_date           AS "paymentDate",
-	       ap.proof_url              AS "proofUrl",
-	       ap.proof_public_id        AS "proofPublicId",
-	       ap.data_origin            AS "dataOrigin",
+       ap.proof_url              AS "proofUrl",
+       ap.proof_public_id        AS "proofPublicId",
+	       ap.paid_by_advance       AS "paidByAdvance",
+	       ap.advance_payment_id    AS "advancePaymentId",
+	       ap.paid_by_discount_configuration AS "paidByDiscountConfiguration",
+	       ap.discount_configuration_id AS "discountConfigurationId",
+       EXISTS(SELECT 1 FROM condo_owner_balance_applications oba WHERE oba.payment_id = ap.id) AS "paidByBalance",
+       ap.data_origin            AS "dataOrigin",
 	       ap.data_origin = 'LEGACY' AS "isLegacy",
 	       CASE WHEN ap.data_origin = 'LEGACY' THEN $2 ELSE NULL END AS "legacyNotice",
 	       COALESCE(mpc.mora_payment_proofs_count, 0)::int AS "moraPaymentProofsCount",
@@ -7172,6 +8155,15 @@ router.post('/periods/:id/generate', authorizeAnyPermission('condo_period_detail
       });
     }
 
+    const discountConfigurationsApplied = !isExtraordinaryPeriod(period)
+      ? await applyDiscountConfigurationsToPeriod(client, { periodId: period.id, userId: req.user.id })
+      : 0;
+    // El saldo libre no está limitado a períodos ordinarios. Se aplica después
+    // de las reservas de descuento para cubrir únicamente el remanente.
+    const balancesApplied = await applyOwnerBalancesToPeriod(client, {
+      periodId: period.id, userId: req.user.id,
+    });
+
     await client.query(
       `UPDATE condo_expense_periods SET status = 'APPROVED', generated_at = NOW(), updated_by = $1 WHERE id = $2`,
       [req.user.id, period.id]
@@ -7179,7 +8171,8 @@ router.post('/periods/:id/generate', authorizeAnyPermission('condo_period_detail
 
     await client.query('COMMIT');
     invalidateCondoPeriodsCache();
-    success(res, null, 200, `Alícuotas generadas para ${generatedCount} propietarios`);
+    success(res, { generatedCount, discountConfigurationsApplied, balancesApplied }, 200,
+      `Alícuotas generadas para ${generatedCount} propietarios${discountConfigurationsApplied ? `; ${discountConfigurationsApplied} cubierta(s) por configuración de descuento` : ''}${balancesApplied ? `; ${balancesApplied} aplicación(es) de saldo a favor` : ''}`);
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -7495,7 +8488,65 @@ router.delete('/periods/:id', authorizePermission('condo_periods.delete'), async
       );
     }
 
-    // 3. Eliminar registros relacionados en orden de dependencia
+    // 3. Revertir el crédito consumido por este período antes de eliminarlo.
+    // Así el saldo vuelve a estar disponible y se conserva la transacción
+    // fuente, en lugar de perder dinero acreditado al propietario.
+    await ensureOwnerBalanceSchema();
+    const balanceAppsRes = await client.query(
+      `SELECT ba.id, ba.balance_id, ba.amount::float AS amount
+         FROM condo_owner_balance_applications ba
+        WHERE ba.period_id = $1
+        FOR UPDATE`,
+      [period.id]
+    );
+    for (const application of balanceAppsRes.rows) {
+      await client.query(
+        `UPDATE condo_owner_balances
+            SET available_amount = available_amount + $1, status = 'ACTIVE', updated_by = $2
+          WHERE id = $3`,
+        [application.amount, req.user.id, application.balance_id]
+      );
+    }
+    await client.query('DELETE FROM condo_owner_balance_applications WHERE period_id = $1', [period.id]);
+
+    // 4. Devolver el consumo al cupo reservado de cada configuración. No se
+    // devuelve al saldo libre porque sigue comprometido para períodos futuros.
+    await ensureDiscountConfigurationSchema();
+    const configUsage = await client.query(
+      `SELECT d.configuration_id,COUNT(*)::int AS uses,COALESCE(SUM(ra.amount),0)::float AS amount
+         FROM condo_discount_configuration_details d
+         LEFT JOIN condo_discount_configuration_reservation_applications ra ON ra.detail_id=d.id
+        WHERE d.period_id=$1 AND d.status='COVERED'
+        GROUP BY d.configuration_id`, [period.id]
+    );
+    const reservationUsage = await client.query(
+      `SELECT ra.reservation_id,COALESCE(SUM(ra.amount),0)::float AS amount
+         FROM condo_discount_configuration_reservation_applications ra
+         JOIN condo_discount_configuration_details d ON d.id=ra.detail_id
+        WHERE d.period_id=$1 GROUP BY ra.reservation_id`, [period.id]
+    );
+    for (const usage of reservationUsage.rows) {
+      await client.query(
+        `UPDATE condo_discount_configuration_reservations
+            SET consumed_amount=GREATEST(0,consumed_amount-$1),status='ACTIVE',updated_by=$2 WHERE id=$3`,
+        [usage.amount,req.user.id,usage.reservation_id]
+      );
+    }
+    for (const usage of configUsage.rows) {
+      await client.query(
+        `UPDATE condo_discount_configurations
+            SET periods_used=GREATEST(0,periods_used-$1),available_reserved_amount=available_reserved_amount+$2,
+                status=CASE WHEN periods_used-$1 <= 0 THEN 'ACTIVE' ELSE 'PARTIALLY_USED' END,updated_by=$3
+          WHERE id=$4`, [usage.uses,usage.amount,req.user.id,usage.configuration_id]
+      );
+    }
+    await client.query(
+      `DELETE FROM condo_discount_configuration_reservation_applications ra
+        USING condo_discount_configuration_details d WHERE ra.detail_id=d.id AND d.period_id=$1`, [period.id]
+    );
+    await client.query('DELETE FROM condo_discount_configuration_details WHERE period_id=$1', [period.id]);
+
+    // 5. Eliminar registros relacionados en orden de dependencia
     await client.query('DELETE FROM aliquot_payment_records WHERE period_id = $1', [period.id]);
     await client.query('DELETE FROM aliquot_payments         WHERE period_id = $1', [period.id]);
     await client.query('DELETE FROM condo_period_expense_items WHERE period_id = $1', [period.id]);
@@ -7562,11 +8613,6 @@ router.post('/payments/:paymentId/register', authorizeAnyPermission('condo_perio
   const moraAvailable = ap.owner_mora_amount;
   const agreementAvailable = await getPayableAgreementBalance({ query }, ap.owner_id);
   const periodClosed = ap.period_status === 'CLOSED';
-  const maxAllowed = periodClosed ? agreementAvailable + moraAvailable : agreementAvailable + periodPending + moraAvailable;
-  if (paidAmount > maxAllowed + 0.01) {
-    const limitLabel = periodClosed ? 'mora disponible' : 'saldo del período y la mora disponible';
-    throw new AppError(`El valor excede ${limitLabel} ($${maxAllowed.toFixed(2)})`, 400);
-  }
   // En períodos cerrados no se registran abonos nuevos al período; todo pago
   // debe entrar como abono a la mora acumulada. En períodos abiertos, la mora
   // histórica conserva prioridad y solo el remanente va al período actual.
@@ -7574,12 +8620,14 @@ router.post('/payments/:paymentId/register', authorizeAnyPermission('condo_perio
   const afterAgreement = Math.max(0, paidAmount - amountForAgreement);
   const amountForMora = periodClosed ? afterAgreement : Math.min(afterAgreement, moraAvailable);
   const amountForPeriod = periodClosed ? 0 : Math.min(Math.max(0, afterAgreement - amountForMora), periodPending);
+  const amountForBalance = roundMoney(Math.max(0, paidAmount - amountForAgreement - amountForMora - amountForPeriod));
   const newPaid = parseFloat(ap.paid_amount) + amountForPeriod;
   const status  = newPaid >= total ? 'PAID' : newPaid > 0 ? 'PARTIAL' : ap.status;
   const paymentNotes = [
     notes || null,
     amountForAgreement > 0 ? `Pago aplicado a cuotas de convenio: $${amountForAgreement.toFixed(2)}` : null,
     amountForMora > 0 ? `Pago aplicado a mora de períodos nuevos: $${amountForMora.toFixed(2)}` : null,
+    amountForBalance > 0 ? `Saldo a favor acreditado: $${amountForBalance.toFixed(2)}` : null,
   ].filter(Boolean).join('\n') || null;
   let uploadedProof = null;
   if (req.file) {
@@ -7672,11 +8720,15 @@ router.post('/payments/:paymentId/register', authorizeAnyPermission('condo_perio
         rows = refreshed.rows;
       }
     }
+    const balance = await createOwnerBalance(client, {
+      ownerId: ap.owner_id, sourceTransactionId: paymentTransactionId,
+      amount: amountForBalance, userId: req.user.id,
+    });
     await client.query('COMMIT');
     if (uploadedProof && ap.proof_public_id && ap.proof_public_id !== uploadedProof.publicId) {
       try { await deleteProofIfUnreferenced(ap.proof_public_id); } catch (_) { /* best-effort */ }
     }
-    success(res, { ...rows[0], agreementApplications, moraPaymentRecordIds, paymentRecordId, paymentTransactionId }, 200, `Pago registrado (${status})`);
+    success(res, { ...rows[0], agreementApplications, moraPaymentRecordIds, paymentRecordId, paymentTransactionId, balance, amountForBalance }, 200, `Pago registrado (${status})`);
   } catch (err) {
     await client.query('ROLLBACK');
     if (uploadedProof?.publicId) {
@@ -7792,15 +8844,11 @@ router.patch('/payment-requests/:id/review', authorizeAnyPermission('condo_perio
     const agreementAvailable = await getPayableAgreementBalance(client, paymentRequest.owner_id);
     const periodClosed = paymentRequest.period_status === 'CLOSED';
     const amount = Number(paymentRequest.amount || 0);
-    const maxAllowed = periodClosed ? agreementAvailable + moraAvailable : agreementAvailable + periodPending + moraAvailable;
-    if (amount > maxAllowed + 0.01) {
-      throw new AppError(`La solicitud excede el saldo actual disponible ($${maxAllowed.toFixed(2)}). Recházala o solicita corrección.`, 400);
-    }
-
     const amountForAgreement = Math.min(amount, agreementAvailable);
     const afterAgreement = Math.max(0, amount - amountForAgreement);
     const amountForMora = periodClosed ? afterAgreement : Math.min(afterAgreement, moraAvailable);
     const amountForPeriod = periodClosed ? 0 : Math.min(Math.max(0, afterAgreement - amountForMora), periodPending);
+    const amountForBalance = roundMoney(Math.max(0, amount - amountForAgreement - amountForMora - amountForPeriod));
     const newPaid = Number(paymentRequest.paid_amount || 0) + amountForPeriod;
     const status = newPaid >= totalDue - 0.01 ? 'PAID' : newPaid > 0 ? 'PARTIAL' : paymentRequest.payment_status;
     const reviewNote = [
@@ -7808,6 +8856,7 @@ router.patch('/payment-requests/:id/review', authorizeAnyPermission('condo_perio
       data.reviewNotes ? `Revisión administración: ${data.reviewNotes}` : null,
       amountForAgreement > 0 ? `Pago aprobado aplicado a cuotas de convenio: $${amountForAgreement.toFixed(2)}` : null,
       amountForMora > 0 ? `Pago aprobado aplicado a mora de períodos nuevos: $${amountForMora.toFixed(2)}` : null,
+      amountForBalance > 0 ? `Saldo a favor acreditado: $${amountForBalance.toFixed(2)}` : null,
     ].filter(Boolean).join('\n') || null;
 
     const paymentTransactionId = await createAliquotPaymentTransaction(client, {
@@ -7877,6 +8926,10 @@ router.patch('/payment-requests/:id/review', authorizeAnyPermission('condo_perio
         registeredBy: req.user.id,
       });
     }
+    const balance = await createOwnerBalance(client, {
+      ownerId: paymentRequest.owner_id, sourceTransactionId: paymentTransactionId,
+      amount: amountForBalance, userId: req.user.id,
+    });
 
     await client.query(
       `UPDATE owner_payment_requests
@@ -7892,7 +8945,7 @@ router.patch('/payment-requests/:id/review', authorizeAnyPermission('condo_perio
     if (paymentRequest.current_proof_public_id && paymentRequest.current_proof_public_id !== paymentRequest.proof_public_id) {
       try { await deleteProofIfUnreferenced(paymentRequest.current_proof_public_id); } catch (_) { /* best-effort */ }
     }
-    success(res, { payment: rows[0], agreementApplications, paymentRecordId, moraPaymentRecordIds, paymentTransactionId }, 200, `Solicitud aprobada y pago registrado (${status})`);
+    success(res, { payment: rows[0], agreementApplications, paymentRecordId, moraPaymentRecordIds, paymentTransactionId, balance, amountForBalance }, 200, `Solicitud aprobada y pago registrado (${status})`);
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -7970,13 +9023,11 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
   const periodPending = Math.max(0, totalDue - parseFloat(ap.paid_amount));
   const moraAvailable = ap.owner_mora_amount;
   const agreementAvailable = await getPayableAgreementBalance({ query }, ap.owner_id);
-  if (data.amount > agreementAvailable + periodPending + moraAvailable + 0.01) {
-    throw new AppError(`El valor excede el saldo disponible ($${(agreementAvailable + periodPending + moraAvailable).toFixed(2)})`, 400);
-  }
   const amountForAgreement = Math.min(data.amount, agreementAvailable);
   const afterAgreement = Math.max(0, data.amount - amountForAgreement);
   const amountForMora = Math.min(afterAgreement, moraAvailable);
   const amountForPeriod = Math.min(Math.max(0, afterAgreement - amountForMora), periodPending);
+  const amountForBalance = roundMoney(Math.max(0, data.amount - amountForAgreement - amountForMora - amountForPeriod));
   const newPaid = parseFloat(ap.paid_amount) + amountForPeriod;
   const status = newPaid >= totalDue ? 'PAID' : newPaid > 0 ? 'PARTIAL' : ap.status;
 
@@ -8007,6 +9058,7 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
     data.ocrBank ? `banco ${data.ocrBank}` : null,
     amountForAgreement > 0 ? `pago aplicado a convenio $${amountForAgreement.toFixed(2)}` : null,
     amountForMora > 0 ? `pago aplicado a mora de períodos nuevos $${amountForMora.toFixed(2)}` : null,
+    amountForBalance > 0 ? `saldo a favor acreditado $${amountForBalance.toFixed(2)}` : null,
   ].filter(Boolean).join(' — ');
 
   const client = await getClient();
@@ -8083,6 +9135,10 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
         notes: 'Comprobante OCR aplicado prioritariamente a mora.', registeredBy: req.user.id,
       });
     }
+    const balance = await createOwnerBalance(client, {
+      ownerId: ap.owner_id, sourceTransactionId: paymentTransactionId,
+      amount: amountForBalance, userId: req.user.id,
+    });
 
     if (sourceType === 'BANK_MOVEMENT' && movementRowData) {
       await learnBankMovementPatterns(client, {
@@ -8100,7 +9156,7 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
     if (ap.proof_public_id && ap.proof_public_id !== publicId) {
       try { await deleteProofIfUnreferenced(ap.proof_public_id); } catch (_) { /* best-effort */ }
     }
-    success(res, { ...rows[0], agreementApplications, paymentRecordId, paymentTransactionId }, 200, `Comprobante confirmado y pago registrado (${status})`);
+    success(res, { ...rows[0], agreementApplications, paymentRecordId, paymentTransactionId, balance, amountForBalance }, 200, `Comprobante confirmado y pago registrado (${status})`);
   } catch (err) {
     await client.query('ROLLBACK');
     if (uploadedNewProof) {
@@ -8325,6 +9381,30 @@ router.delete('/payment-records/:recordId', authorizeAnyPermission('condo_period
     }
 
     const transactionId = record.transaction_id;
+    await ensureOwnerBalanceSchema();
+    const balanceApplicationRes = await client.query(
+      `SELECT ba.id, ba.balance_id, ba.amount::float AS amount,
+              b.available_amount::float AS available_amount
+         FROM condo_owner_balance_applications ba
+         JOIN condo_owner_balances b ON b.id = ba.balance_id
+        WHERE ba.payment_record_id = $1
+        FOR UPDATE OF ba, b`,
+      [record.id]
+    );
+    const balanceApplication = balanceApplicationRes.rows[0] || null;
+    if (transactionId && !balanceApplication) {
+      const sourceBalanceRes = await client.query(
+        `SELECT b.id
+           FROM condo_owner_balances b
+          WHERE b.source_transaction_id = $1
+          LIMIT 1
+          FOR UPDATE`,
+        [transactionId]
+      );
+      if (sourceBalanceRes.rows[0]) {
+        throw new AppError('No se puede eliminar este pago porque mantiene saldo a favor o aplicaciones asociadas.', 400);
+      }
+    }
     const proofPublicIds = [record.proof_public_id].filter(Boolean);
     if (transactionId) {
       const txProofRes = await client.query(
@@ -8406,9 +9486,18 @@ router.delete('/payment-records/:recordId', authorizeAnyPermission('condo_period
     }
 
     await client.query('DELETE FROM mora_payment_records WHERE aliquot_payment_record_id = $1', [record.id]);
+    if (balanceApplication) {
+      await client.query(
+        `UPDATE condo_owner_balances
+            SET available_amount = available_amount + $1, status = 'ACTIVE', updated_by = $2
+          WHERE id = $3`,
+        [balanceApplication.amount, req.user.id, balanceApplication.balance_id]
+      );
+      await client.query('DELETE FROM condo_owner_balance_applications WHERE id = $1', [balanceApplication.id]);
+    }
     await client.query('DELETE FROM aliquot_payment_records WHERE id = $1', [record.id]);
 
-    if (transactionId) {
+    if (transactionId && !balanceApplication) {
       const txUsageRes = await client.query(
         `SELECT
            (SELECT COUNT(*) FROM aliquot_payment_records WHERE transaction_id = $1)::int AS aliquot_count,
@@ -8460,6 +9549,18 @@ router.delete('/mora-payment-records/:recordId', authorizeAnyPermission('condo_p
     if (!target) throw new AppError('Abono a mora no encontrado', 404);
     if (target.aliquot_payment_record_id) {
       throw new AppError('Este abono de mora pertenece a un pago de alícuota. Elimina el registro de pago asociado para revertir todas sus aplicaciones.', 400);
+    }
+    if (target.transaction_id) {
+      await ensureOwnerBalanceSchema();
+      const sourceBalance = await client.query(
+        `SELECT id FROM condo_owner_balances
+          WHERE source_transaction_id = $1
+          LIMIT 1 FOR UPDATE`,
+        [target.transaction_id]
+      );
+      if (sourceBalance.rows[0]) {
+        throw new AppError('No se puede eliminar este pago porque mantiene saldo a favor o aplicaciones asociadas.', 400);
+      }
     }
 
     const recordsRes = await client.query(

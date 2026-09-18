@@ -253,11 +253,9 @@
           </div>
           <div class="mora-payment-field">
             <label>Valor a abonar *</label>
-            <p-inputNumber [(ngModel)]="moraPaymentAmount" [min]="0.01" [max]="selectedOwner.moraAmount"
+            <p-inputNumber [(ngModel)]="moraPaymentAmount" [min]="0.01"
               [minFractionDigits]="2" [maxFractionDigits]="2" prefix="$" styleClass="w-full" inputStyleClass="w-full" />
-            @if (moraPaymentAmount && moraPaymentAmount > selectedOwner.moraAmount) {
-              <small class="mora-payment-error">El abono no puede superar la mora actual.</small>
-            }
+            <small class="text-color-secondary">El excedente se aplicará según prioridad y, de sobrar, quedará como saldo a favor.</small>
           </div>
           <div class="mora-payment-field">
             <label>Fecha de pago *</label>
@@ -278,7 +276,7 @@
           <div class="mora-payment-actions">
             <button pButton label="Cancelar" [outlined]="true" (click)="showMoraPayment=false"></button>
             <button *appCan="'condo_morosidad.manage_mora'" pButton label="Registrar abono" icon="pi pi-check" [loading]="savingMoraPayment"
-              [disabled]="!moraPaymentFile || !moraPaymentAmount || moraPaymentAmount > selectedOwner.moraAmount"
+              [disabled]="!moraPaymentFile || !moraPaymentAmount"
               (click)="saveMoraPayment()"></button>
           </div>
         }

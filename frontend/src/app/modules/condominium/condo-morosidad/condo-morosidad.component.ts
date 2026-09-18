@@ -211,7 +211,6 @@ export class CondoMorosidadComponent implements OnInit {
 
   saveMoraPayment() {
     if (!this.selectedOwner || !this.moraPaymentFile || !this.moraPaymentAmount || this.moraPaymentAmount <= 0) return;
-    if (this.moraPaymentAmount > this.selectedOwner.moraAmount + 0.01) return;
     this.savingMoraPayment = true;
     this.svc.registerMoraPayment(this.selectedOwner.id, this.moraPaymentFile, {
       amount: this.moraPaymentAmount,

@@ -52,6 +52,12 @@ interface ResidentHistoryViewRow extends ResidentStatementHistoryRow {
 interface AliquotReportRow extends ResidentStatementHistoryRow {
   paidAmount: number;
   pendingAmount: number;
+  netIssuedAmount: number;
+  advanceDiscountAmount: number;
+  discountConfigurationDiscountAmount: number;
+  paidByAdvance: boolean;
+  paidByDiscountConfiguration: boolean;
+  paidByBalance: boolean;
 }
 
 interface PaymentMonthDetail {
@@ -61,7 +67,8 @@ interface PaymentMonthDetail {
   pendingAmount?: number | null;
   agreementNumber?: string | null;
   installmentNo?: number | null;
-  application: 'MORA' | 'PERIOD' | 'AGREEMENT';
+  balanceId?: string | null;
+  application: 'MORA' | 'PERIOD' | 'AGREEMENT' | 'BALANCE';
 }
 
 @Component({
@@ -122,6 +129,11 @@ export class CondoResidentHistoryComponent implements OnInit {
 
   selectedMoraTransaction: AliquotPaymentTransaction | null = null;
   showMoraDialog = false;
+  loadingPaymentDetails = false;
+  showBalanceApplicationsDialog = false;
+  selectedBalanceApplications: Array<{ amount: number; month?: number | null; year?: number | null }> = [];
+  showBalanceDiscountConfigurationsDialog = false;
+  selectedBalanceDiscountConfigurations: NonNullable<AliquotPaymentTransaction['balanceDiscountConfigurationReservations']> = [];
   selectedAgreementTransaction: AliquotPaymentTransaction | null = null;
   showAgreementDialog = false;
   showProofDialog = false;
@@ -175,7 +187,7 @@ export class CondoResidentHistoryComponent implements OnInit {
       apartmentNumber: owner.apartmentNumber,
       compactUnit: this.normalizeSearchValue(owner.apartmentNumber),
       searchKey: this.ownerSearchKey(owner),
-      label: `${this.unitDisplay(owner.apartmentNumber, true, owner)} - ${owner.fullName}`,
+      label: `${this.unitDisplay(owner.apartmentNumber, true, owner)} - ${this.shortOwnerName(owner.fullName)}`,
     }));
   }
 
@@ -194,12 +206,7 @@ export class CondoResidentHistoryComponent implements OnInit {
   }
 
   get canShowResidentPaymentAction(): boolean {
-    if (!this.statement) return false;
-    const canRegister = this.canRegisterResidentPeriodPayment || this.canRegisterResidentMoraPayment;
-    const hasPayablePeriod = this.canRegisterResidentPeriodPayment && this.currentAliquotPendingAmount > 0.01;
-    const hasPayableMora = this.canRegisterResidentMoraPayment && Number(this.statement.summary.currentMora || 0) > 0.01;
-    const hasPayableAgreement = canRegister && this.payableAgreementAmount > 0.01;
-    return hasPayablePeriod || hasPayableMora || hasPayableAgreement;
+    return this.canRegisterResidentPeriodPayment || this.canRegisterResidentMoraPayment;
   }
 
   get canViewAgreements(): boolean {
@@ -316,7 +323,6 @@ export class CondoResidentHistoryComponent implements OnInit {
   get residentPaymentValid(): boolean {
     const amount = Number(this.residentPaymentAmount || 0);
     if (amount <= 0 || !this.residentPaymentDate || !this.residentPaymentReference.trim()) return false;
-    if (this.residentPaymentMaxAmount > 0 && amount > this.residentPaymentMaxAmount + 0.01) return false;
     if (this.residentPaymentRequiresFile && !this.residentPaymentFile) return false;
     return true;
   }
@@ -405,10 +411,10 @@ export class CondoResidentHistoryComponent implements OnInit {
 
     return this.paymentTransactions.filter(transaction => {
       const amount = Number(transaction.amount || 0);
-      const rawDate = this.dateOnly(transaction.paymentDate);
+      const rawDate = this.dateOnly(transaction.createdAt);
       const dateParts = rawDate.split('-');
       const longDate = dateParts.length === 3 ? `${dateParts[2]}/${dateParts[1]}/${dateParts[0]}` : rawDate;
-      const shortDate = this.formatShortDate(transaction.paymentDate);
+      const shortDate = this.formatShortDate(transaction.createdAt);
       const searchable = [
         amount.toFixed(2),
         String(amount),
@@ -450,8 +456,16 @@ export class CondoResidentHistoryComponent implements OnInit {
         pendingAmount: item.pendingAmount,
         application: 'AGREEMENT' as const,
       }));
+    const balanceDetails: PaymentMonthDetail[] = (this.selectedMoraTransaction.balanceCredits || [])
+      .filter(item => Number(item.originalAmount || 0) > 0.01)
+      .map(item => ({
+        amount: Number(item.originalAmount || 0),
+        pendingAmount: Number(item.availableAmount || 0),
+        balanceId: item.id,
+        application: 'BALANCE' as const,
+      }));
 
-    return [...moraDetails, ...periodDetails, ...agreementDetails].sort((first, second) =>
+    return [...moraDetails, ...periodDetails, ...agreementDetails, ...balanceDetails].sort((first, second) =>
       Number(first.year || 9999) - Number(second.year || 9999) ||
       Number(first.month || 99) - Number(second.month || 99) ||
       first.application.localeCompare(second.application)
@@ -463,11 +477,28 @@ export class CondoResidentHistoryComponent implements OnInit {
     return this.statement.history
       .filter(row => row.movementType === 'CHARGE')
       .map(row => {
-        const paidAmount = this.aliquotPaidAmount(row.paymentId);
+        const chargedAmount = Number(row.chargedAmount || 0);
+        const advanceDiscountAmount = Math.min(chargedAmount, Math.max(0, Number(row.advanceDiscountAmount || 0)));
+        const discountConfigurationDiscountAmount = Math.min(chargedAmount - advanceDiscountAmount, Math.max(0, Number(row.discountConfigurationDiscountAmount || 0)));
+        const netIssuedAmount = Math.max(0, this.roundMoney(chargedAmount - advanceDiscountAmount - discountConfigurationDiscountAmount));
+        const paidByAdvance = !!row.paidByAdvance;
+        const paidByDiscountConfiguration = !!row.paidByDiscountConfiguration;
+        const paidByBalance = !!row.paidByBalance;
+        const paidAmount = paidByAdvance
+          ? Number(row.advanceCoveredAmount || netIssuedAmount)
+          : paidByDiscountConfiguration
+            ? Number(row.discountConfigurationCoveredAmount || 0)
+          : this.aliquotPaidAmount(row.paymentId);
         return {
           ...row,
           paidAmount: Math.round(paidAmount * 100) / 100,
-          pendingAmount: Math.max(0, Math.round((Number(row.chargedAmount || 0) - paidAmount) * 100) / 100),
+          pendingAmount: Math.max(0, this.roundMoney(netIssuedAmount - paidAmount)),
+          netIssuedAmount,
+          advanceDiscountAmount,
+          discountConfigurationDiscountAmount,
+          paidByAdvance,
+          paidByDiscountConfiguration,
+          paidByBalance,
         };
       })
       .sort((first, second) =>
@@ -552,8 +583,20 @@ export class CondoResidentHistoryComponent implements OnInit {
   }
 
   openMoraPeriods(transaction: AliquotPaymentTransaction) {
+    this.loadingPaymentDetails = true;
     this.selectedMoraTransaction = transaction;
     this.showMoraDialog = true;
+    this.svc.getPaymentTransaction(transaction.id).subscribe({
+      next: detail => {
+        this.selectedMoraTransaction = detail;
+        this.loadingPaymentDetails = false;
+      },
+      error: err => {
+        this.loadingPaymentDetails = false;
+        this.showMoraDialog = false;
+        this.msg.add({ severity: 'error', summary: 'No se cargó el detalle', detail: err.error?.message || 'Intenta nuevamente' });
+      },
+    });
   }
 
   openAgreementApplications(transaction: AliquotPaymentTransaction) {
@@ -665,6 +708,7 @@ export class CondoResidentHistoryComponent implements OnInit {
       OWNER_REQUEST: 'Solicitud aprobada',
       DIRECT_MORA: 'Abono directo a mora',
       IMPORT: 'Importación',
+      ADVANCE_PAYMENT: 'Pago adelantado',
     };
     return labels[transaction.sourceType] || transaction.sourceType;
   }
@@ -684,7 +728,37 @@ export class CondoResidentHistoryComponent implements OnInit {
   hasTransactionMonthDetails(transaction: AliquotPaymentTransaction): boolean {
     // El detalle cobra sentido cuando parte del pago se distribuyó a mora;
     // incluye tanto abonos parciales como pagos mixtos de mora y período.
-    return Number(transaction.amountForMora || 0) > 0.01 || Number(transaction.amountForAgreement || 0) > 0.01;
+    return !!transaction.hasDetails;
+  }
+
+  balanceApplicationsFor(detail: PaymentMonthDetail) {
+    if (!detail.balanceId || !this.selectedMoraTransaction) return [];
+    return (this.selectedMoraTransaction.balanceApplications || [])
+      .filter(application => application.balanceId === detail.balanceId);
+  }
+
+  openBalanceApplications(detail: PaymentMonthDetail) {
+    const applications = this.balanceApplicationsFor(detail);
+    if (!applications.length) return;
+    this.selectedBalanceApplications = applications;
+    this.showBalanceApplicationsDialog = true;
+  }
+
+  balanceDiscountConfigurationsFor(detail: PaymentMonthDetail) {
+    if (!detail.balanceId || !this.selectedMoraTransaction) return [];
+    return (this.selectedMoraTransaction.balanceDiscountConfigurationReservations || [])
+      .filter(reservation => reservation.balanceId === detail.balanceId);
+  }
+
+  openBalanceDiscountConfigurations(detail: PaymentMonthDetail) {
+    const reservations = this.balanceDiscountConfigurationsFor(detail);
+    if (!reservations.length) return;
+    this.selectedBalanceDiscountConfigurations = reservations;
+    this.showBalanceDiscountConfigurationsDialog = true;
+  }
+
+  balanceApplicationPeriodLabel(application: { month?: number | null; year?: number | null }): string {
+    return application.month && application.year ? `${MONTHS[application.month]} ${application.year}` : 'Período';
   }
 
   aliquotReportStatusLabel(row: AliquotReportRow): string {
@@ -701,6 +775,7 @@ export class CondoResidentHistoryComponent implements OnInit {
     if (detail.application === 'AGREEMENT') {
       return `Convenio ${detail.agreementNumber || '—'} - cuota ${detail.installmentNo || '—'}`;
     }
+    if (detail.application === 'BALANCE') return 'Saldo a favor';
     return detail.month && detail.year ? `${MONTHS[detail.month]} ${detail.year}` : 'Mora sin período asociado';
   }
 
@@ -735,7 +810,7 @@ export class CondoResidentHistoryComponent implements OnInit {
   }
 
   openResidentPaymentDialog() {
-    if (!this.canShowResidentPaymentAction) return;
+    if (!this.statement || !this.canShowResidentPaymentAction) return;
     this.residentPaymentTarget = this.automaticResidentPaymentTarget();
     this.residentPaymentAmount = this.defaultResidentPaymentAmount(this.residentPaymentTarget);
     this.residentPaymentReference = '';
@@ -933,7 +1008,11 @@ export class CondoResidentHistoryComponent implements OnInit {
   }
 
   private todayIso(): string {
-    return new Date().toISOString().slice(0, 10);
+    const today = new Date();
+    const year = today.getFullYear();
+    const month = String(today.getMonth() + 1).padStart(2, '0');
+    const day = String(today.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
   }
 
   private firstDayOfNextMonth(): string {
@@ -943,6 +1022,11 @@ export class CondoResidentHistoryComponent implements OnInit {
 
   private dateOnly(value?: string | null): string {
     return value ? String(value).slice(0, 10) : '';
+  }
+
+  private shortOwnerName(fullName?: string | null): string {
+    const nameParts = String(fullName || '').trim().split(/\s+/).filter(Boolean);
+    return nameParts.slice(0, 2).join(' ') || 'Sin nombre';
   }
 
   private ownerSearchKey(owner: CondoOwner): string {

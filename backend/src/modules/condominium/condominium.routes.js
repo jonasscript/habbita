@@ -8498,8 +8498,8 @@ router.get('/morosidad',         authorizePermission('condo_morosidad.view'), mo
 router.get('/reports/morosidad', authorizePermission('condo_morosidad.view'), morosidadHandler);
 
 // GET /condominium/reports/solar-account-status.xlsx
-// Una fila por solar activo, incluso cuando su saldo sea cero. El saldo de mora
-// solo se suma como remanente para no duplicar valores ya pendientes por período.
+// Una fila por solar activo, incluso cuando su saldo sea cero. Incluye tanto
+// alícuotas del período actual (PENDING) como períodos en mora (PARTIAL/OVERDUE).
 router.get('/reports/solar-account-status.xlsx', authorizePermission('condo_reports.download_pdf'), async (_req, res) => {
   await ensureCondoBrandingConfigSchema();
   const [{ rows }, { rows: configRows }] = await Promise.all([
@@ -8507,14 +8507,16 @@ router.get('/reports/solar-account-status.xlsx', authorizePermission('condo_repo
       `WITH payment_balances AS (
        SELECT
          ap.owner_id,
-         COALESCE(SUM(GREATEST(
-           0,
-           ap.aliquot_amount + COALESCE((
-             SELECT SUM(e.amount)
-             FROM aliquot_payment_extras e
-             WHERE e.payment_id = ap.id
+         COALESCE(SUM(CASE WHEN ap.status = 'PENDING' THEN GREATEST(
+           0, ap.aliquot_amount + COALESCE((
+             SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id
            ), 0) - ap.paid_amount
-         )), 0)::float AS period_pending
+         ) ELSE 0 END), 0)::float AS current_pending,
+         COALESCE(SUM(CASE WHEN ap.status IN ('PARTIAL', 'OVERDUE') THEN GREATEST(
+           0, ap.aliquot_amount + COALESCE((
+             SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id
+           ), 0) - ap.paid_amount
+         ) ELSE 0 END), 0)::float AS overdue_pending
        FROM aliquot_payments ap
        GROUP BY ap.owner_id
      )
@@ -8522,8 +8524,9 @@ router.get('/reports/solar-account-status.xlsx', authorizePermission('condo_repo
        o.unit_number AS solar,
        ROUND(GREATEST(
          0,
-         COALESCE(pb.period_pending, 0)
-           + GREATEST(0, COALESCE(o.mora_amount, 0) - COALESCE(pb.period_pending, 0))
+         COALESCE(pb.current_pending, 0)
+           + COALESCE(pb.overdue_pending, 0)
+           + GREATEST(0, COALESCE(o.mora_amount, 0) - COALESCE(pb.overdue_pending, 0))
        )::numeric, 2)::float AS balance
      FROM condo_owners o
      LEFT JOIN payment_balances pb ON pb.owner_id = o.id

@@ -3,15 +3,24 @@
 <div class="page">
   <div class="page-header">
     <div>
-      <h2 class="page-title">Informe financiero de {{ moduleLabel.toLowerCase() }}</h2>
-      <p class="page-subtitle">Balance de ingresos, gastos, provisiones y cuentas por cobrar</p>
+      <h2 class="page-title">Reportes de {{ moduleLabel.toLowerCase() }}</h2>
+      <p class="page-subtitle">Selecciona el reporte y sus filtros antes de consultar.</p>
     </div>
+    @if (consultedReport === 'BALANCE') {
     <button *appCan="'condo_reports.download_pdf'" pButton icon="pi pi-file-pdf" label="Exportar PDF"
       severity="danger" [outlined]="true"
       [loading]="downloadingPdf" (click)="downloadPdf()"></button>
+    }
   </div>
 
   <div class="filters-bar">
+    <div class="field report-type-field">
+      <label>Reporte</label>
+      <p-dropdown [(ngModel)]="selectedReport" [options]="reportOptions"
+        optionLabel="label" optionValue="value" placeholder="Selecciona un reporte"
+        styleClass="w-full" (onChange)="onReportTypeChange()" />
+    </div>
+    @if (selectedReport === 'BALANCE') {
     <div class="field">
       <label>Año</label>
       <p-dropdown [(ngModel)]="filterYear" [options]="yearOptions"
@@ -29,11 +38,34 @@
         optionLabel="label" optionValue="value" [showClear]="true"
         placeholder="Todo el año" styleClass="w-full" />
     </div>
+    }
     <button pButton icon="pi pi-search" label="Consultar"
       (click)="loadReport()" [loading]="loading"></button>
   </div>
 
-  @if (!loading && report) {
+  @if (!selectedReport && !loading) {
+    <section class="loading-placeholder">
+      <div>
+        <h3>Elige un reporte para comenzar</h3>
+        <p>La información se cargará únicamente después de aplicar la consulta.</p>
+      </div>
+    </section>
+  }
+
+  @if (consultedReport === 'SOLAR_ACCOUNT_STATUS') {
+    <section class="executive-band">
+      <div>
+        <span class="eyebrow">Estado de cuenta</span>
+        <h3>Solares de Portón</h3>
+        <p>Descarga un Excel con todos los solares, su nomenclatura y el saldo vigente a la fecha de corte.</p>
+      </div>
+      <button *appCan="'condo_reports.download_pdf'" pButton icon="pi pi-file-excel"
+        label="Descargar Excel" [loading]="downloadingSolarAccountStatus"
+        (click)="downloadSolarAccountStatusExcel()"></button>
+    </section>
+  }
+
+  @if (!loading && consultedReport === 'BALANCE' && report) {
     <section class="executive-band">
       <div>
         <span class="eyebrow">Resumen ejecutivo</span>

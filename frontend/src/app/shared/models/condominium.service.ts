@@ -481,6 +481,9 @@ export class CondominiumService extends ApiService {
   downloadMorosidadReportPdf(): Observable<Blob> {
     return this.http.get(`${this.BASE}/condominium/reports/morosidad.pdf`, { responseType: 'blob' });
   }
+  downloadSolarAccountStatusExcel(): Observable<Blob> {
+    return this.http.get(`${this.BASE}/condominium/reports/solar-account-status.xlsx`, { responseType: 'blob' });
+  }
   sendPaymentRecordEmail(recordId: string): Observable<{
     sent: number; recordId: string; ownerEmail: string; ownerName: string; unitNumber: string;
   }> {

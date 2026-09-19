@@ -15,6 +15,7 @@
   border-radius: 8px;
 }
 .filters-bar .field { display: flex; flex-direction: column; min-width: 150px; }
+.filters-bar .report-type-field { min-width: 260px; }
 .filters-bar .field label { font-size: .85rem; font-weight: 600; margin-bottom: .3rem; }
 .filters-bar > button {
   align-self: flex-end;

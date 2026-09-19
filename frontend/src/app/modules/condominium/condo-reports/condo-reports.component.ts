@@ -17,6 +17,8 @@ import { BalanceReport, BalancePeriodRow, CondoConfig, CondoOwner } from '../../
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
 import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 
+type ReportType = 'BALANCE' | 'SOLAR_ACCOUNT_STATUS';
+
 @Component({
   selector: 'app-condo-reports',
   standalone: true,
@@ -38,6 +40,14 @@ export class CondoReportsComponent implements OnInit {
   config: CondoConfig | null = null;
   loading        = false;
   downloadingPdf = false;
+  downloadingSolarAccountStatus = false;
+  consultedReport: ReportType | null = null;
+  selectedReport: ReportType | null = null;
+
+  reportOptions: { label: string; value: ReportType }[] = [
+    { label: 'Informe financiero', value: 'BALANCE' },
+    { label: 'Estado de cuenta de solares', value: 'SOLAR_ACCOUNT_STATUS' },
+  ];
 
   yearOptions: { label: string; value: number }[] = [];
   filterYear     = new Date().getFullYear();
@@ -64,26 +74,35 @@ export class CondoReportsComponent implements OnInit {
   ngOnInit() {
     const cur = new Date().getFullYear();
     this.yearOptions = Array.from({ length: 5 }, (_, i) => ({ label: String(cur - i), value: cur - i }));
-    this.loadReport();
+    this.svc.getConfig().subscribe({ next: config => this.config = config });
   }
 
   loadReport() {
-    this.loading = true;
-    this.report  = null;
+    if (!this.selectedReport) {
+      this.msg.add({ severity: 'warn', summary: 'Selecciona el reporte que deseas consultar' });
+      return;
+    }
+    this.report = null;
     this.morosos = [];
+    this.consultedReport = null;
+    if (this.selectedReport === 'SOLAR_ACCOUNT_STATUS') {
+      this.consultedReport = 'SOLAR_ACCOUNT_STATUS';
+      return;
+    }
+
+    this.loading = true;
     const filters: Record<string, any> = { year: this.filterYear };
     if (this.filterMonthFrom) filters['month_from'] = this.filterMonthFrom;
     if (this.filterMonthTo)   filters['month_to']   = this.filterMonthTo;
 
     forkJoin({
       report: this.svc.getBalanceReport(filters),
-      config: this.svc.getConfig().pipe(catchError(() => of(null))),
       morosos: this.svc.getMorosidadReport().pipe(catchError(() => of([] as CondoOwner[]))),
     }).subscribe({
-      next:  ({ report, config, morosos }) => {
+      next:  ({ report, morosos }) => {
         this.report = report;
-        this.config = config;
         this.morosos = morosos;
+        this.consultedReport = 'BALANCE';
         this.loading = false;
       },
       error: ()  => {
@@ -91,6 +110,12 @@ export class CondoReportsComponent implements OnInit {
         this.loading = false;
       },
     });
+  }
+
+  onReportTypeChange() {
+    this.report = null;
+    this.morosos = [];
+    this.consultedReport = null;
   }
 
   get moduleLabel(): string { return terminologyFromConfig(this.config).moduleLabel; }
@@ -115,6 +140,25 @@ export class CondoReportsComponent implements OnInit {
       error: () => {
         this.msg.add({ severity: 'error', summary: 'Error al generar PDF' });
         this.downloadingPdf = false;
+      },
+    });
+  }
+
+  downloadSolarAccountStatusExcel() {
+    this.downloadingSolarAccountStatus = true;
+    this.svc.downloadSolarAccountStatusExcel().subscribe({
+      next: blob => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `estado-cuenta-solares-${new Date().toISOString().slice(0, 10)}.xlsx`;
+        a.click();
+        URL.revokeObjectURL(url);
+        this.downloadingSolarAccountStatus = false;
+      },
+      error: err => {
+        this.msg.add({ severity: 'error', summary: 'No se descargó el reporte', detail: err.error?.message || 'Intenta nuevamente.' });
+        this.downloadingSolarAccountStatus = false;
       },
     });
   }

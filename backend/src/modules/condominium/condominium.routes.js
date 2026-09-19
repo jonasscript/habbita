@@ -2,6 +2,7 @@ const { Router } = require('express');
 const { z }      = require('zod');
 const multer     = require('multer');
 const XLSX       = require('xlsx');
+const ExcelJS    = require('exceljs');
 const bcrypt     = require('bcryptjs');
 const { query, getClient } = require('../../config/db');
 const AppError   = require('../../utils/AppError');
@@ -269,6 +270,46 @@ async function getCondoConfigCached() {
   condoConfigCache = rows[0] || null;
   condoConfigCacheAt = now;
   return condoConfigCache;
+}
+
+function excelImageExtension(buffer, contentType = '', source = '') {
+  if (buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))) return 'png';
+  if (buffer.length >= 3 && buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) return 'jpeg';
+  if (/image\/png/i.test(contentType) || /\.png(?:\?|$)/i.test(source)) return 'png';
+  if (/image\/jpe?g/i.test(contentType) || /\.jpe?g(?:\?|$)/i.test(source)) return 'jpeg';
+  return null;
+}
+
+async function loadExcelLogo(logoUrl) {
+  const source = String(logoUrl || '').trim();
+  if (!source) return null;
+
+  const dataUri = source.match(/^data:image\/(png|jpe?g);base64,([a-z0-9+/=\s]+)$/i);
+  if (dataUri) {
+    const buffer = Buffer.from(dataUri[2], 'base64');
+    const extension = excelImageExtension(buffer, `image/${dataUri[1]}`, source);
+    return buffer.length > 0 && buffer.length <= 5 * 1024 * 1024 && extension ? { buffer, extension } : null;
+  }
+
+  try {
+    const url = new URL(source);
+    if (!['http:', 'https:'].includes(url.protocol)) return null;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    let response;
+    try {
+      response = await fetch(url, { signal: controller.signal });
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (!response.ok) return null;
+
+    const buffer = Buffer.from(await response.arrayBuffer());
+    const extension = excelImageExtension(buffer, response.headers.get('content-type') || '', source);
+    return buffer.length > 0 && buffer.length <= 5 * 1024 * 1024 && extension ? { buffer, extension } : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 async function getCondoPeriodsCached() {
@@ -10278,6 +10319,144 @@ const morosidadHandler = async (req, res) => {
 };
 router.get('/morosidad',         authorizePermission('condo_morosidad.view'), morosidadHandler);
 router.get('/reports/morosidad', authorizePermission('condo_morosidad.view'), morosidadHandler);
+
+// GET /condominium/reports/solar-account-status.xlsx
+// Una fila por solar activo, incluso cuando su saldo sea cero. Incluye tanto
+// alícuotas del período actual (PENDING) como períodos en mora (PARTIAL/OVERDUE).
+router.get('/reports/solar-account-status.xlsx', authorizePermission('condo_reports.download_pdf'), async (_req, res) => {
+  await ensureCondoBrandingConfigSchema();
+  const [{ rows }, { rows: configRows }] = await Promise.all([
+    query(
+      `WITH payment_balances AS (
+       SELECT
+         ap.owner_id,
+         COALESCE(SUM(CASE WHEN ap.status = 'PENDING' THEN GREATEST(
+           0, ap.aliquot_amount + COALESCE((
+             SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id
+           ), 0) - ap.paid_amount
+         ) ELSE 0 END), 0)::float AS current_pending,
+         COALESCE(SUM(CASE WHEN ap.status IN ('PARTIAL', 'OVERDUE') THEN GREATEST(
+           0, ap.aliquot_amount + COALESCE((
+             SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id
+           ), 0) - ap.paid_amount
+         ) ELSE 0 END), 0)::float AS overdue_pending
+       FROM aliquot_payments ap
+       GROUP BY ap.owner_id
+     )
+     SELECT
+       o.unit_number AS solar,
+       ROUND(GREATEST(
+         0,
+         COALESCE(pb.current_pending, 0)
+           + COALESCE(pb.overdue_pending, 0)
+           + GREATEST(0, COALESCE(o.mora_amount, 0) - COALESCE(pb.overdue_pending, 0))
+       )::numeric, 2)::float AS balance
+     FROM condo_owners o
+     LEFT JOIN payment_balances pb ON pb.owner_id = o.id
+       WHERE o.is_active = TRUE`,
+    ),
+    query('SELECT name, legal_name, module_label, logo_url FROM condo_config LIMIT 1'),
+  ]);
+  const condoConfig = configRows[0] || null;
+
+  rows.sort((first, second) => String(first.solar).localeCompare(String(second.solar), 'es', {
+    numeric: true,
+    sensitivity: 'base',
+  }));
+
+  const now = new Date();
+  const dateParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Guayaquil', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now).reduce((parts, item) => {
+    if (item.type !== 'literal') parts[item.type] = item.value;
+    return parts;
+  }, {});
+  const cutoffDate = `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
+  const cutoffLabel = `${dateParts.day}/${dateParts.month}/${dateParts.year}`;
+  const logo = await loadExcelLogo(condoConfig?.logo_url);
+  const workbook = new ExcelJS.Workbook();
+  const worksheet = workbook.addWorksheet('Estado de cuenta', {
+    pageSetup: { orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+    views: [{ showGridLines: false }],
+  });
+  worksheet.columns = [{ width: 8 }, { width: 18 }, { width: 28 }];
+
+  const condoName = String(condoConfig?.name || 'Portón').toUpperCase();
+  const administrationName = String(condoConfig?.legal_name || `ADMINISTRACIÓN DE ${condoConfig?.module_label || 'CONDOMINIO'}`).toUpperCase();
+  let titleRow = 3;
+  if (logo) {
+    const logoId = workbook.addImage(logo);
+    worksheet.addImage(logoId, 'A1:A3');
+    worksheet.mergeCells('B1:C1');
+    worksheet.getCell('B1').value = condoName;
+    worksheet.getCell('B1').font = { name: 'Arial', size: 15, bold: true };
+    worksheet.getCell('B1').alignment = { vertical: 'middle' };
+    worksheet.mergeCells('B2:C2');
+    worksheet.getCell('B2').value = administrationName;
+    worksheet.getCell('B2').font = { name: 'Arial', size: 9 };
+    titleRow = 4;
+  } else {
+    worksheet.mergeCells('A1:C1');
+    worksheet.getCell('A1').value = condoName;
+    worksheet.getCell('A1').font = { name: 'Arial', size: 15, bold: true };
+    worksheet.getCell('A1').alignment = { horizontal: 'left', vertical: 'middle' };
+    worksheet.mergeCells('A2:C2');
+    worksheet.getCell('A2').value = administrationName;
+    worksheet.getCell('A2').font = { name: 'Arial', size: 9 };
+  }
+
+  worksheet.mergeCells(`A${titleRow}:C${titleRow}`);
+  const titleCell = worksheet.getCell(`A${titleRow}`);
+  titleCell.value = 'ESTADO DE CUENTA DE SOLARES';
+  titleCell.font = { name: 'Arial', size: 12, bold: true };
+  titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
+  titleCell.border = { bottom: { style: 'thin', color: { argb: 'FF1F4E78' } } };
+
+  worksheet.mergeCells(`A${titleRow + 1}:C${titleRow + 1}`);
+  const cutoffCell = worksheet.getCell(`A${titleRow + 1}`);
+  cutoffCell.value = `Fecha de corte: ${cutoffLabel}`;
+  cutoffCell.font = { name: 'Arial', size: 10, italic: true };
+  cutoffCell.alignment = { horizontal: 'center' };
+
+  const tableHeaderRow = titleRow + 3;
+  const header = worksheet.getRow(tableHeaderRow);
+  header.values = ['No.', 'Solar', 'Saldo a la fecha de corte'];
+  header.height = 20;
+  header.eachCell(cell => {
+    cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FF000000' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF8ED1E8' } };
+    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FF000000' } },
+      left: { style: 'thin', color: { argb: 'FF000000' } },
+      bottom: { style: 'thin', color: { argb: 'FF000000' } },
+      right: { style: 'thin', color: { argb: 'FF000000' } },
+    };
+  });
+
+  rows.forEach((row, index) => {
+    const excelRow = worksheet.getRow(tableHeaderRow + index + 1);
+    excelRow.values = [index + 1, row.solar, Number(row.balance || 0)];
+    excelRow.eachCell((cell, columnNumber) => {
+      cell.font = { name: 'Arial', size: 10 };
+      cell.alignment = { horizontal: columnNumber === 1 ? 'center' : columnNumber === 3 ? 'right' : 'left', vertical: 'middle' };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FF000000' } },
+        left: { style: 'thin', color: { argb: 'FF000000' } },
+        bottom: { style: 'thin', color: { argb: 'FF000000' } },
+        right: { style: 'thin', color: { argb: 'FF000000' } },
+      };
+    });
+    excelRow.getCell(3).numFmt = '$#,##0.00;[Red]-$#,##0.00';
+  });
+
+  const file = await workbook.xlsx.writeBuffer();
+  res.set({
+    'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'Content-Disposition': `attachment; filename="estado-cuenta-solares-${cutoffDate}.xlsx"`,
+  });
+  res.send(file);
+});
 
 // ── Fondos de Reserva ─────────────────────────────────────────
 

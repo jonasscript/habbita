@@ -48,7 +48,8 @@
         [showClear]="true"
         [loading]="loadingOwners"
         [placeholder]="'Nombre o ' + unitLabelShort + ' (ej. A1, A-1 o Mz A Villa 1)'"
-        (onChange)="loadStatement()">
+        (onChange)="onOwnerSelectionChange()"
+        (onHide)="releaseOwnerSelectorFocus()">
       </p-dropdown>
     </div>
     @if (statement) {
@@ -136,7 +137,7 @@
                       @if (row.advanceDiscountAmount > 0.01 || row.discountConfigurationDiscountAmount > 0.01) {
                         <small>Generado: {{ row.chargedAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</small>
                         @if (row.advanceDiscountAmount > 0.01) { <small>Adelanto: -{{ row.advanceDiscountAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</small> }
-                        @if (row.discountConfigurationDiscountAmount > 0.01) { <small>Configuración: -{{ row.discountConfigurationDiscountAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</small> }
+                        @if (row.discountConfigurationDiscountAmount > 0.01) { <small>Descuento: -{{ row.discountConfigurationDiscountAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</small> }
                       }
                     </div>
                   </td>
@@ -144,13 +145,23 @@
                     <div class="source-cell">
                       <strong>{{ row.paidAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
                       @if (row.paidByAdvance) { <small>Pagado por adelanto</small> }
-                      @if (row.paidByDiscountConfiguration) { <small>Pagado por configuración de descuento</small> }
-                      @if (row.paidByBalance && row.pendingAmount <= 0.01) { <small>Pagado con saldo a favor</small> }
+                      @if (row.paidByDiscountConfiguration) {
+                        <button type="button" pButton label="Pago anticipado con dcto." [text]="true" size="small" severity="info"
+                          style="align-self:flex-end;padding:0;text-decoration:underline" [disabled]="!row.discountConfigurationId"
+                          (click)="$event.preventDefault(); $event.stopPropagation(); openDiscountDetail(row.discountConfigurationId)"></button>
+                      }
                       @if (row.paidByAgreement && row.agreementInitialPaymentAmount > 0.01) {
                         <small>Abono inicial de convenio{{ row.agreementNumber ? ' ' + row.agreementNumber : '' }}</small>
                       }
                       @if (row.paidByAgreement && row.pendingAmount > 0.01) {
                         <small>Pendiente en convenio: {{ row.pendingAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</small>
+                      }
+                      @if (row.paidByBalance) {
+                        @for (application of row.balanceApplications || []; track application.balanceId + application.sourceTransactionId) {
+                          <button type="button" pButton [text]="true" size="small" severity="secondary" style="align-self:flex-end;padding:0;text-decoration:underline"
+                            [label]="'Pagado con saldo a favor (' + (application.sourcePaymentDate | date:'dd/MM/yyyy') + ')'"
+                            (click)="$event.preventDefault(); $event.stopPropagation(); openBalanceSourceTransaction(application.sourceTransactionId)"></button>
+                        }
                       }
                     </div>
                   </td>
@@ -613,8 +624,12 @@
                   (click)="openBalanceApplications(detail)"></button>
               }
               @if (detail.application === 'BALANCE' && balanceDiscountConfigurationsFor(detail).length > 0) {
-                <button pButton label="Ver configuraciones" icon="pi pi-percentage" [text]="true" size="small" severity="info"
+                <button pButton label="Ver detalle" icon="pi pi-bars" [text]="true" size="small" severity="info"
                   (click)="openBalanceDiscountConfigurations(detail)"></button>
+              }
+              @if (detail.application === 'AGREEMENT_INITIAL' && (detail.initialAgreementAllocations?.length || 0) > 0) {
+                <button pButton label="Ver detalle" icon="pi pi-list-check" [text]="true" size="small" severity="info"
+                  (click)="openInitialAgreementApplications(detail)"></button>
               }
             </td>
             <td>{{ detail.application === 'MORA' ? 'Mora' : detail.application === 'AGREEMENT' ? 'Convenio' : detail.application === 'AGREEMENT_INITIAL' ? 'Abono inicial de convenio' : detail.application === 'BALANCE' ? 'Saldo a favor' : 'Período' }}</td>
@@ -651,22 +666,63 @@
   </p-table>
 </p-dialog>
 
-<p-dialog [(visible)]="showBalanceDiscountConfigurationsDialog" header="Configuraciones de descuento que reservaron este saldo" [modal]="true"
-  [style]="{ width: '700px', maxWidth: '96vw' }" [draggable]="false">
-  <p-table [value]="selectedBalanceDiscountConfigurations" stripedRows styleClass="p-datatable-sm">
+<p-dialog [(visible)]="showInitialAgreementApplicationsDialog" header="Períodos vencidos cubiertos por el abono" [modal]="true"
+  [style]="{ width: '620px', maxWidth: '96vw' }" [draggable]="false">
+  <p-table [value]="selectedInitialAgreementAllocations" stripedRows styleClass="p-datatable-sm">
     <ng-template pTemplate="header">
-      <tr><th>Configuración</th><th>Períodos</th><th class="text-right">Reservado</th><th class="text-right">Usado</th><th class="text-right">Disponible</th></tr>
+      <tr><th>Alícuota vencida</th><th>Aplicación</th><th class="text-right">Abono aplicado</th></tr>
     </ng-template>
-    <ng-template pTemplate="body" let-reservation>
+    <ng-template pTemplate="body" let-allocation>
       <tr>
-        <td><strong>{{ reservation.createdAt | date:'dd/MM/yyyy' }}</strong><small class="block text-color-secondary">Descuento: {{ reservation.discountTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</small></td>
-        <td>{{ reservation.periodsUsed }}/{{ reservation.periodsTotal }}</td>
-        <td class="text-right">{{ reservation.reservedAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
-        <td class="text-right">{{ reservation.consumedAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
-        <td class="text-right">{{ reservation.availableAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+        <td>{{ balanceApplicationPeriodLabel(allocation) }}</td>
+        <td>
+          <p-tag [value]="initialAgreementAllocationStatus(allocation)"
+            [severity]="initialAgreementAllocationStatus(allocation) === 'Total' ? 'success' : 'info'"></p-tag>
+          @if (allocation.totalAmount) {
+            <small class="block text-color-secondary">Mora incluida: {{ allocation.totalAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</small>
+          }
+        </td>
+        <td class="text-right">{{ allocation.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
       </tr>
     </ng-template>
   </p-table>
+</p-dialog>
+
+<p-dialog [(visible)]="showBalanceDiscountConfigurationsDialog" header="Descuentos aplicados con este saldo" [modal]="true"
+  [style]="{ width: '700px', maxWidth: '96vw' }" [draggable]="false">
+  <p-table [value]="selectedBalanceDiscountConfigurations" stripedRows styleClass="p-datatable-sm">
+    <ng-template pTemplate="header">
+      <tr><th>Período</th><th class="text-right">Valor original</th><th class="text-right">Descuento</th><th class="text-right">Saldo aplicado</th><th>Fecha</th></tr>
+    </ng-template>
+    <ng-template pTemplate="body" let-application>
+      <tr>
+        <td>{{ balanceApplicationPeriodLabel(application) }}</td>
+        <td class="text-right">{{ application.originalAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+        <td class="text-right">-{{ application.discountAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+        <td class="text-right">{{ application.coveredAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+        <td>{{ application.appliedAt | date:'dd/MM/yyyy' }}</td>
+      </tr>
+    </ng-template>
+  </p-table>
+</p-dialog>
+
+<p-dialog [(visible)]="showDiscountDetailDialog" header="Detalle del descuento" [modal]="true"
+  [style]="{ width: '760px', maxWidth: '96vw' }" [draggable]="false">
+  @if (loadingDiscountDetail) {
+    <div class="p-4 text-center"><i class="pi pi-spin pi-spinner mr-2"></i>Cargando detalle...</div>
+  } @else if (selectedDiscountDetail) {
+    <div class="mb-3" style="display:flex;flex-wrap:wrap;gap:.75rem;padding:.75rem;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc">
+      <span style="display:flex;flex-direction:column;gap:.2rem;color:#64748b;font-size:.8rem">Períodos <strong style="color:#0f172a;font-size:.95rem">{{ selectedDiscountDetail.periodsUsed }}/{{ selectedDiscountDetail.periodsTotal }}</strong></span>
+      <span style="display:flex;flex-direction:column;gap:.2rem;color:#64748b;font-size:.8rem">Valor original <strong style="color:#0f172a;font-size:.95rem">{{ (selectedDiscountDetail.grossAmount || selectedDiscountDetail.baseAmount) | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></span>
+      <span style="display:flex;flex-direction:column;gap:.2rem;color:#64748b;font-size:.8rem">Descuento total <strong style="color:#0f172a;font-size:.95rem">-{{ selectedDiscountDetail.discountTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></span>
+      <span style="display:flex;flex-direction:column;gap:.2rem;color:#64748b;font-size:.8rem">Saldo reservado <strong style="color:#0f172a;font-size:.95rem">{{ selectedDiscountDetail.reservedAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></span>
+    </div>
+    <p-table [value]="selectedDiscountDetail.details || []" stripedRows styleClass="p-datatable-sm">
+      <ng-template pTemplate="header"><tr><th>Período</th><th class="text-right">Original</th><th class="text-right">Descuento</th><th class="text-right">Saldo usado</th></tr></ng-template>
+      <ng-template pTemplate="body" let-detail><tr><td>{{ balanceApplicationPeriodLabel(detail) }}</td><td class="text-right">{{ detail.originalAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td><td class="text-right">-{{ detail.discountAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td><td class="text-right">{{ detail.coveredAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td></tr></ng-template>
+      <ng-template pTemplate="emptymessage"><tr><td colspan="4" class="text-center p-3">Aún no se han generado períodos para este descuento.</td></tr></ng-template>
+    </p-table>
+  }
 </p-dialog>
 
 <p-dialog [(visible)]="showProofDialog" [header]="selectedProofTitle" [modal]="true"

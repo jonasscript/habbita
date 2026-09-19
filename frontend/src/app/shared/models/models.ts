@@ -298,7 +298,7 @@ export interface PaymentAgreement {
   initialPaymentTransaction?: {
     id: string; transactionId: string; amount: number; paymentDate: string; sourceReference?: string | null;
     notes?: string | null; proofUrl?: string | null; proofPublicId?: string | null; createdAt: string;
-    allocations?: Array<{ id: string; paymentId: string; periodId: string; amount: number; month?: number | null; year?: number | null; periodConcept?: string | null }>;
+    allocations?: Array<{ id: string; paymentId: string; periodId: string; amount: number; totalAmount?: number | null; month?: number | null; year?: number | null; periodConcept?: string | null }>;
   } | null;
 }
 export type AdvancePaymentStatus = 'ACTIVE' | 'PARTIALLY_USED' | 'CONSUMED' | 'CANCELLED';
@@ -405,7 +405,11 @@ export interface ResidentStatementHistoryRow {
   amountForMora: number;
   paidByAdvance?: boolean;
   paidByDiscountConfiguration?: boolean;
+  discountConfigurationId?: string | null;
   paidByBalance?: boolean;
+  balanceApplications?: Array<{
+    balanceId: string; sourceTransactionId: string; sourcePaymentDate: string; amount: number;
+  }>;
   paidByAgreement?: boolean;
   agreementNumber?: string | null;
   agreementInitialPaymentAmount?: number;
@@ -504,14 +508,14 @@ export interface AliquotPaymentTransaction {
   initialAgreementNumber?: string | null;
   initialAgreementApplications?: Array<{
     id: string; agreementId: string; agreementNumber: string; amount: number; paymentDate: string;
-    allocations?: Array<{ id: string; paymentId: string; periodId: string; amount: number; month?: number | null; year?: number | null; periodConcept?: string | null }>;
+    allocations?: Array<{ id: string; paymentId: string; periodId: string; amount: number; totalAmount?: number | null; month?: number | null; year?: number | null; periodConcept?: string | null }>;
   }>;
   balanceCredits?: Array<{ id: string; originalAmount: number; availableAmount: number; status: 'ACTIVE' | 'CONSUMED' | 'REVERSED' }>;
   balanceApplications?: Array<{ id: string; balanceId: string; paymentId: string; periodId: string; paymentRecordId?: string | null; amount: number; month?: number | null; year?: number | null }>;
   balanceDiscountConfigurationReservations?: Array<{
-    id: string; balanceId: string; configurationId: string; periodsTotal: number; periodsUsed: number;
-    discountType: DiscountConfigurationDiscountType; discountTotal: number; reservedAmount: number;
-    consumedAmount: number; availableAmount: number; status: DiscountConfigurationStatus; createdAt: string;
+    id: string; balanceId: string; configurationId: string; month?: number | null; year?: number | null;
+    discountType: DiscountConfigurationDiscountType; originalAmount: number; discountAmount: number;
+    coveredAmount: number; status: DiscountConfigurationStatus; appliedAt: string;
   }>;
   hasDetails?: boolean;
   hasBalanceApplications?: boolean;

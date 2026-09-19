@@ -119,6 +119,13 @@ app.get([
   '/porton_del_rio_api/health',
   '/porton_del_rio_api/api/v1',
   '/porton_del_rio_api/api/v1/health',
+   
+  
+  '/nubbik-api-demo',
+  '/nubbik-api-demo/',
+  '/nubbik-api-demo/health',
+  '/nubbik-api-demo/api/v1',
+  '/nubbik-api-demo/api/v1/health',
 ], (_req, res) => res.json({ status: 'ok', name: 'nubbik' }));
 
 // ── 404 ───────────────────────────────────────────────────────

@@ -194,7 +194,7 @@
 	                    <p-tag value="Pagado por adelanto" severity="info" pTooltip="Esta alícuota fue cubierta mediante un pago adelantado." tooltipPosition="left" [appendTo]="'body'" />
 	                  }
 	                  @if (payment.paidByDiscountConfiguration) {
-	                    <p-tag value="Pagado por configuración de descuento" severity="info" pTooltip="Esta alícuota fue cubierta mediante saldo reservado en una configuración de descuento." tooltipPosition="left" [appendTo]="'body'" />
+	                    <p-tag value="Pagado por descuento" severity="info" pTooltip="Esta alícuota fue cubierta mediante saldo reservado con descuento." tooltipPosition="left" [appendTo]="'body'" />
 	                  }
 	                  @if (payment.paidByBalance && payment.status === 'PAID') {
 	                    <p-tag value="Pagado con saldo a favor" severity="success" pTooltip="Esta alícuota fue cubierta automáticamente con el saldo a favor disponible." tooltipPosition="left" [appendTo]="'body'" />

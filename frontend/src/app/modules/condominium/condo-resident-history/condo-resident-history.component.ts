@@ -24,6 +24,7 @@ import {
   AliquotPaymentRecord,
   CondoConfig,
   CondoOwner,
+  DiscountConfiguration,
   PaymentAgreement,
   ResidentStatement,
   ResidentStatementHistoryRow,
@@ -63,6 +64,17 @@ interface AliquotReportRow extends ResidentStatementHistoryRow {
   agreementInitialPaymentAmount: number;
 }
 
+interface InitialAgreementAllocation {
+  id: string;
+  paymentId: string;
+  periodId: string;
+  amount: number;
+  totalAmount?: number | null;
+  month?: number | null;
+  year?: number | null;
+  periodConcept?: string | null;
+}
+
 interface PaymentMonthDetail {
   month?: number | null;
   year?: number | null;
@@ -71,6 +83,7 @@ interface PaymentMonthDetail {
   agreementNumber?: string | null;
   installmentNo?: number | null;
   balanceId?: string | null;
+  initialAgreementAllocations?: InitialAgreementAllocation[];
   application: 'MORA' | 'PERIOD' | 'AGREEMENT' | 'AGREEMENT_INITIAL' | 'BALANCE';
 }
 
@@ -139,8 +152,13 @@ export class CondoResidentHistoryComponent implements OnInit {
   loadingPaymentDetails = false;
   showBalanceApplicationsDialog = false;
   selectedBalanceApplications: Array<{ amount: number; month?: number | null; year?: number | null }> = [];
+  showInitialAgreementApplicationsDialog = false;
+  selectedInitialAgreementAllocations: InitialAgreementAllocation[] = [];
   showBalanceDiscountConfigurationsDialog = false;
   selectedBalanceDiscountConfigurations: NonNullable<AliquotPaymentTransaction['balanceDiscountConfigurationReservations']> = [];
+  showDiscountDetailDialog = false;
+  loadingDiscountDetail = false;
+  selectedDiscountDetail: DiscountConfiguration | null = null;
   selectedAgreementTransaction: AliquotPaymentTransaction | null = null;
   showAgreementDialog = false;
   showProofDialog = false;
@@ -467,22 +485,13 @@ export class CondoResidentHistoryComponent implements OnInit {
       }));
     const initialAgreementDetails: PaymentMonthDetail[] = (this.selectedMoraTransaction.initialAgreementApplications || [])
       .filter(item => Number(item.amount || 0) > 0.01)
-      .flatMap(item => {
-        const allocations = (item.allocations || []).filter(allocation => Number(allocation.amount || 0) > 0.01);
-        return allocations.length
-          ? allocations.map(allocation => ({
-            month: allocation.month,
-            year: allocation.year,
-            amount: Number(allocation.amount || 0),
-            agreementNumber: item.agreementNumber,
-            application: 'AGREEMENT_INITIAL' as const,
-          }))
-          : [{
-            amount: Number(item.amount || 0),
-            agreementNumber: item.agreementNumber,
-            application: 'AGREEMENT_INITIAL' as const,
-          }];
-      });
+      .map(item => ({
+        amount: Number(item.amount || 0),
+        agreementNumber: item.agreementNumber,
+        initialAgreementAllocations: (item.allocations || [])
+          .filter(allocation => Number(allocation.amount || 0) > 0.01),
+        application: 'AGREEMENT_INITIAL' as const,
+      }));
     const balanceDetails: PaymentMonthDetail[] = (this.selectedMoraTransaction.balanceCredits || [])
       .filter(item => Number(item.originalAmount || 0) > 0.01)
       .map(item => ({
@@ -559,6 +568,22 @@ export class CondoResidentHistoryComponent implements OnInit {
         }
       },
       error: () => this.loadingOwners = false,
+    });
+  }
+
+  onOwnerSelectionChange() {
+    this.loadStatement();
+  }
+
+  releaseOwnerSelectorFocus() {
+    // Dropdown.hide(true) vuelve a enfocar su elemento interno en un timer. El
+    // evento onHide ocurre después de esa secuencia y permite liberarlo sin
+    // desenfocar controles que el usuario haya pulsado posteriormente.
+    window.setTimeout(() => {
+      const focusedElement = document.activeElement;
+      if (focusedElement instanceof HTMLElement && focusedElement.closest('.owner-select')) {
+        focusedElement.blur();
+      }
     });
   }
 
@@ -784,6 +809,40 @@ export class CondoResidentHistoryComponent implements OnInit {
     this.showBalanceApplicationsDialog = true;
   }
 
+  openBalanceSourceTransaction(sourceTransactionId: string) {
+    const sourceTransaction = this.paymentTransactions.find(transaction => transaction.id === sourceTransactionId);
+    if (sourceTransaction) {
+      this.openMoraPeriods(sourceTransaction);
+      return;
+    }
+    this.loadingPaymentDetails = true;
+    this.selectedMoraTransaction = null;
+    this.showMoraDialog = true;
+    this.svc.getPaymentTransaction(sourceTransactionId).subscribe({
+      next: detail => {
+        this.selectedMoraTransaction = detail;
+        this.loadingPaymentDetails = false;
+      },
+      error: err => {
+        this.loadingPaymentDetails = false;
+        this.showMoraDialog = false;
+        this.msg.add({ severity: 'error', summary: 'No se cargó el saldo a favor', detail: err.error?.message || 'Intenta nuevamente' });
+      },
+    });
+  }
+
+  openInitialAgreementApplications(detail: PaymentMonthDetail) {
+    const allocations = detail.initialAgreementAllocations || [];
+    if (!allocations.length) return;
+    this.selectedInitialAgreementAllocations = allocations;
+    this.showInitialAgreementApplicationsDialog = true;
+  }
+
+  initialAgreementAllocationStatus(allocation: InitialAgreementAllocation): string {
+    const total = Number(allocation.totalAmount || 0);
+    return total > 0 && Number(allocation.amount || 0) >= total - 0.01 ? 'Total' : 'Parcial';
+  }
+
   balanceDiscountConfigurationsFor(detail: PaymentMonthDetail) {
     if (!detail.balanceId || !this.selectedMoraTransaction) return [];
     return (this.selectedMoraTransaction.balanceDiscountConfigurationReservations || [])
@@ -795,6 +854,24 @@ export class CondoResidentHistoryComponent implements OnInit {
     if (!reservations.length) return;
     this.selectedBalanceDiscountConfigurations = reservations;
     this.showBalanceDiscountConfigurationsDialog = true;
+  }
+
+  openDiscountDetail(configurationId?: string | null) {
+    if (!configurationId) return;
+    this.selectedDiscountDetail = null;
+    this.loadingDiscountDetail = true;
+    this.showDiscountDetailDialog = true;
+    this.svc.getDiscountConfiguration(configurationId).subscribe({
+      next: detail => {
+        this.selectedDiscountDetail = detail;
+        this.loadingDiscountDetail = false;
+      },
+      error: err => {
+        this.loadingDiscountDetail = false;
+        this.showDiscountDetailDialog = false;
+        this.msg.add({ severity: 'error', summary: 'No se cargó el descuento', detail: err.error?.message || 'Intenta nuevamente' });
+      },
+    });
   }
 
   balanceApplicationPeriodLabel(application: { month?: number | null; year?: number | null }): string {

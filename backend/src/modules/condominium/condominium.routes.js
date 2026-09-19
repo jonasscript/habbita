@@ -1709,9 +1709,10 @@ async function applyMoraPayment(client, {
   return recordIds;
 }
 
-// Aplica una transferencia a cuotas de convenio. El estado "VENCIDO" se
-// deriva de la fecha límite al consultar; no depende de un cron ni modifica
-// la deuda original que ya fue liquidada legalmente al crear el convenio.
+// Aplica una transferencia únicamente a cuotas vencidas de convenio. El
+// estado "VENCIDO" se deriva de la fecha límite al consultar; no depende de
+// un cron ni modifica la deuda original que ya fue liquidada legalmente al
+// crear el convenio.
 async function applyAgreementPayment(client, { ownerId, amount, paymentDate, transactionId, registeredBy }) {
   if (amount <= 0.01) return [];
   const { rows } = await client.query(
@@ -1720,9 +1721,8 @@ async function applyAgreementPayment(client, { ownerId, amount, paymentDate, tra
      JOIN condo_payment_agreements a ON a.id = i.agreement_id
      WHERE a.owner_id = $1 AND a.status = 'ACTIVE'
        AND i.status IN ('PENDING', 'PARTIAL')
-       AND i.due_date < (date_trunc('month', CURRENT_DATE) + INTERVAL '1 month')::date
-     ORDER BY CASE WHEN i.due_date < CURRENT_DATE THEN 0 ELSE 1 END,
-              i.due_date ASC, i.installment_no ASC
+       AND i.due_date < CURRENT_DATE
+     ORDER BY i.due_date ASC, i.installment_no ASC
      FOR UPDATE OF i, a`,
     [ownerId]
   );
@@ -1769,7 +1769,7 @@ async function getPayableAgreementBalance(db, ownerId) {
      JOIN condo_payment_agreements a ON a.id = i.agreement_id
      WHERE a.owner_id = $1 AND a.status = 'ACTIVE'
        AND i.status IN ('PENDING', 'PARTIAL')
-       AND i.due_date < (date_trunc('month', CURRENT_DATE) + INTERVAL '1 month')::date`,
+       AND i.due_date < CURRENT_DATE`,
     [ownerId]
   );
   return Number(rows[0]?.amount || 0);
@@ -4836,10 +4836,12 @@ router.get('/agreements/:id', authorizePermission('condo_agreements.view'), asyn
                SELECT JSON_AGG(JSON_BUILD_OBJECT(
                  'id', ipa.id, 'paymentId', ipa.payment_id, 'periodId', ipa.period_id,
                  'amount', ipa.amount::float, 'month', cep.month, 'year', cep.year,
-                 'periodConcept', cep.period_concept
+                 'periodConcept', cep.period_concept, 'totalAmount', gap.amount::float
                ) ORDER BY cep.year, cep.month, ipa.created_at) AS items
                  FROM condo_payment_agreement_initial_payment_allocations ipa
                  JOIN condo_expense_periods cep ON cep.id=ipa.period_id
+                 LEFT JOIN condo_payment_agreement_periods gap
+                   ON gap.agreement_id=ipt.agreement_id AND gap.payment_id=ipa.payment_id
                 WHERE ipa.initial_payment_transaction_id=ipt.id
              ) allocations ON TRUE
             WHERE ipt.agreement_id=$1`, [req.params.id]),
@@ -5321,7 +5323,7 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
        ) initial_agreement ON TRUE
        LEFT JOIN LATERAL (SELECT SUM(b.original_amount) AS amount_for_balance, EXISTS(SELECT 1 FROM condo_owner_balance_applications ba WHERE ba.balance_id = b.id) AS has_applications FROM condo_owner_balances b WHERE b.source_transaction_id = tx.id GROUP BY b.id) balance_alloc ON TRUE
        ${where}
-       ORDER BY tx.created_at DESC`,
+       ORDER BY tx.payment_date DESC, tx.created_at DESC`,
     params
   );
   const resultRows = rows.map(row => ({ ...row, legacyNotice: row.isLegacy ? LEGACY_DATA_NOTICE : null }));
@@ -5522,10 +5524,12 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
            SELECT JSON_AGG(JSON_BUILD_OBJECT(
              'id',ipa.id,'paymentId',ipa.payment_id,'periodId',ipa.period_id,
              'amount',ipa.amount::float,'month',cep.month,'year',cep.year,
-             'periodConcept',cep.period_concept
+             'periodConcept',cep.period_concept,'totalAmount',gap.amount::float
            ) ORDER BY cep.year,cep.month,ipa.created_at) AS items
              FROM condo_payment_agreement_initial_payment_allocations ipa
              JOIN condo_expense_periods cep ON cep.id=ipa.period_id
+             LEFT JOIN condo_payment_agreement_periods gap
+               ON gap.agreement_id=ipt.agreement_id AND gap.payment_id=ipa.payment_id
             WHERE ipa.initial_payment_transaction_id=ipt.id
          ) allocations ON TRUE
         WHERE ipt.transaction_id=tx.id
@@ -5556,20 +5560,22 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
          ), '[]'::json) AS applications
          ,COALESCE((
            SELECT JSON_AGG(JSON_BUILD_OBJECT(
-             'id', r.id,
+             'id', ra.id,
              'balanceId', r.balance_id,
              'configurationId', dc.id,
-             'periodsTotal', dc.periods_total,
-             'periodsUsed', dc.periods_used,
+             'month', cep.month,
+             'year', cep.year,
              'discountType', dc.discount_type,
-             'discountTotal', dc.discount_total::float,
-             'reservedAmount', r.reserved_amount::float,
-             'consumedAmount', r.consumed_amount::float,
-             'availableAmount', (r.reserved_amount-r.consumed_amount)::float,
+             'originalAmount', d.original_amount::float,
+             'discountAmount', d.discount_amount::float,
+             'coveredAmount', ra.amount::float,
              'status', dc.status,
-             'createdAt', dc.created_at
-           ) ORDER BY dc.created_at DESC, r.created_at DESC)
-           FROM condo_discount_configuration_reservations r
+             'appliedAt', d.applied_at
+           ) ORDER BY d.applied_at, cep.year, cep.month, ra.created_at)
+           FROM condo_discount_configuration_reservation_applications ra
+           JOIN condo_discount_configuration_details d ON d.id=ra.detail_id
+           JOIN condo_expense_periods cep ON cep.id=d.period_id
+           JOIN condo_discount_configuration_reservations r ON r.id=ra.reservation_id
            JOIN condo_discount_configurations dc ON dc.id=r.configuration_id
            WHERE r.balance_id=b.id
          ), '[]'::json) AS discount_configuration_reservations
@@ -5637,7 +5643,9 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
               0::float AS amount_for_mora,
               ap.paid_by_advance AS paid_by_advance,
               ap.paid_by_discount_configuration AS paid_by_discount_configuration,
-              EXISTS(SELECT 1 FROM condo_owner_balance_applications oba WHERE oba.payment_id = ap.id) AS paid_by_balance,
+              ap.discount_configuration_id AS discount_configuration_id,
+              COALESCE(balance_usage.application_count, 0) > 0 AS paid_by_balance,
+              COALESCE(balance_usage.items, '[]'::json) AS balance_applications,
               agreement.agreement_id IS NOT NULL AS paid_by_agreement,
               agreement.agreement_number,
               COALESCE(agreement.initial_payment_amount, 0)::float AS agreement_initial_payment_amount,
@@ -5658,6 +5666,19 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
        JOIN condo_expense_periods cep ON cep.id = ap.period_id
        LEFT JOIN condo_advance_payment_details apd ON apd.payment_id = ap.id AND apd.status = 'COVERED'
        LEFT JOIN condo_discount_configuration_details dcd ON dcd.payment_id = ap.id AND dcd.status = 'COVERED'
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS application_count,
+                JSON_AGG(JSON_BUILD_OBJECT(
+           'balanceId', oba.balance_id,
+           'sourceTransactionId', balance.source_transaction_id,
+           'sourcePaymentDate', source_tx.payment_date,
+           'amount', oba.amount::float
+         ) ORDER BY source_tx.payment_date, oba.applied_at, oba.id) AS items
+           FROM condo_owner_balance_applications oba
+           JOIN condo_owner_balances balance ON balance.id = oba.balance_id
+           JOIN aliquot_payment_transactions source_tx ON source_tx.id = balance.source_transaction_id
+          WHERE oba.payment_id = ap.id
+       ) balance_usage ON TRUE
        LEFT JOIN LATERAL (
          SELECT gap.agreement_id, a.agreement_number,
                 COALESCE((
@@ -5690,7 +5711,9 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
               pr.amount_for_mora::float AS amount_for_mora,
               FALSE AS paid_by_advance,
               FALSE AS paid_by_discount_configuration,
+              NULL::text AS discount_configuration_id,
               FALSE AS paid_by_balance,
+              '[]'::json AS balance_applications,
               FALSE AS paid_by_agreement,
               NULL::text AS agreement_number,
               0::float AS agreement_initial_payment_amount,
@@ -5726,7 +5749,9 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
               mr.amount::float AS amount_for_mora,
               FALSE AS paid_by_advance,
               FALSE AS paid_by_discount_configuration,
+              NULL::text AS discount_configuration_id,
               FALSE AS paid_by_balance,
+              '[]'::json AS balance_applications,
               FALSE AS paid_by_agreement,
               NULL::text AS agreement_number,
               0::float AS agreement_initial_payment_amount,
@@ -5752,7 +5777,7 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
             movement_date AS "movementDate", month, year, status,
             charged_amount AS "chargedAmount", paid_amount AS "paidAmount",
 	            amount_for_period AS "amountForPeriod", amount_for_mora AS "amountForMora",
-	            paid_by_advance AS "paidByAdvance", paid_by_discount_configuration AS "paidByDiscountConfiguration", paid_by_balance AS "paidByBalance",
+	            paid_by_advance AS "paidByAdvance", paid_by_discount_configuration AS "paidByDiscountConfiguration", discount_configuration_id AS "discountConfigurationId", paid_by_balance AS "paidByBalance", balance_applications AS "balanceApplications",
 	            paid_by_agreement AS "paidByAgreement", agreement_number AS "agreementNumber", agreement_initial_payment_amount AS "agreementInitialPaymentAmount", advance_discount_amount AS "advanceDiscountAmount",
 	            advance_covered_amount AS "advanceCoveredAmount",discount_configuration_discount_amount AS "discountConfigurationDiscountAmount",
 	            discount_configuration_covered_amount AS "discountConfigurationCoveredAmount",

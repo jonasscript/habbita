@@ -282,6 +282,10 @@
                         <span>Pendiente <strong>{{ (agreement.pendingAmount || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></span>
                         <span>Vencidas <strong [class.danger-text]="agreement.overdueInstallments">{{ agreement.overdueInstallments || 0 }}</strong></span>
                       </div>
+                      @if (canApplyBalanceToAgreement(agreement)) {
+                        <button type="button" pButton label="Aplicar saldo a favor" icon="pi pi-wallet" [text]="true" size="small"
+                          (click)="openAgreementBalanceDialog(agreement)"></button>
+                      }
                       <p-tag [value]="agreementStatusLabel(agreement.status)" [severity]="agreementStatusSeverity(agreement.status)"></p-tag>
                     </div>
 
@@ -293,30 +297,38 @@
                     }
 
                     <p-tabView styleClass="agreement-nested-tabs">
-                      <p-tabPanel header="Períodos incluidos">
-                        <p-table [value]="agreement.periods || []" [loading]="loadingAgreements"
-                          responsiveLayout="scroll" styleClass="p-datatable-sm full-height-table agreement-inner-table">
-                          <ng-template pTemplate="header"><tr><th>Período</th><th class="text-right">Monto</th></tr></ng-template>
-                          <ng-template pTemplate="body" let-period><tr>
-                            <td>{{ agreementPeriodLabel(period) }}</td>
-                            <td class="text-right">{{ period.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
-                          </tr></ng-template>
-                          <ng-template pTemplate="emptymessage"><tr><td colspan="2" class="text-center text-color-secondary p-3">{{ loadingAgreements ? 'Cargando períodos...' : 'Sin períodos incluidos.' }}</td></tr></ng-template>
-                        </p-table>
-                      </p-tabPanel>
-
                       <p-tabPanel header="Cuotas del convenio">
-                        <p-table [value]="agreement.installments || []" [loading]="loadingAgreements"
-                          responsiveLayout="scroll" styleClass="p-datatable-sm full-height-table agreement-inner-table">
-                          <ng-template pTemplate="header"><tr><th>Cuota</th><th>Fecha pago</th><th class="text-right">Valor</th><th class="text-right">Pagado</th><th>Estado</th></tr></ng-template>
+                        <p-table class="w-full" [value]="agreement.installments || []" [loading]="loadingAgreements"
+                          [scrollable]="true" scrollHeight="300px" responsiveLayout="scroll"
+                          styleClass="p-datatable-sm full-height-table agreement-inner-table">
+                          <ng-template pTemplate="header"><tr><th>Cuota</th><th>Fecha pago</th><th class="text-right">Valor</th><th class="text-right">Pagado</th><th>Estado</th><th></th></tr></ng-template>
                           <ng-template pTemplate="body" let-installment><tr>
                             <td>{{ installment.installmentNo }}</td>
                             <td>{{ installment.dueDate | date:'dd/MM/yy' }}</td>
                             <td class="text-right">{{ installment.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
                             <td class="text-right">{{ (installment.paidAmount || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
                             <td><p-tag [value]="agreementInstallmentLabel(installment.computedStatus)" [severity]="agreementInstallmentSeverity(installment.computedStatus)"></p-tag></td>
+                            <td class="text-right">
+                              @if (hasAgreementInstallmentPeriodApplications(installment)) {
+                                <button type="button" pButton label="Ver detalle" icon="pi pi-list" [text]="true" size="small"
+                                  (click)="openAgreementInstallmentDetail(agreement, installment)"></button>
+                              }
+                            </td>
                           </tr></ng-template>
-                          <ng-template pTemplate="emptymessage"><tr><td colspan="5" class="text-center text-color-secondary p-3">{{ loadingAgreements ? 'Cargando cuotas...' : 'Sin cuotas registradas.' }}</td></tr></ng-template>
+                          <ng-template pTemplate="emptymessage"><tr><td colspan="6" class="text-center text-color-secondary p-3">{{ loadingAgreements ? 'Cargando cuotas...' : 'Sin cuotas registradas.' }}</td></tr></ng-template>
+                        </p-table>
+                      </p-tabPanel>
+
+                      <p-tabPanel header="Períodos incluidos">
+                        <p-table class="w-full" [value]="agreement.periods || []" [loading]="loadingAgreements"
+                          [scrollable]="true" scrollHeight="300px" responsiveLayout="scroll"
+                          styleClass="p-datatable-sm full-height-table agreement-inner-table">
+                          <ng-template pTemplate="header"><tr><th>Período</th><th class="text-right">Monto</th></tr></ng-template>
+                          <ng-template pTemplate="body" let-period><tr>
+                            <td>{{ agreementPeriodLabel(period) }}</td>
+                            <td class="text-right">{{ period.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+                          </tr></ng-template>
+                          <ng-template pTemplate="emptymessage"><tr><td colspan="2" class="text-center text-color-secondary p-3">{{ loadingAgreements ? 'Cargando períodos...' : 'Sin períodos incluidos.' }}</td></tr></ng-template>
                         </p-table>
                       </p-tabPanel>
                     </p-tabView>
@@ -345,7 +357,6 @@
                   <th class="text-right">Total</th>
                   <th class="text-right">Pagado</th>
                   <th class="text-right">Saldo</th>
-                  <th>Acción</th>
                 </tr>
               </ng-template>
               <ng-template pTemplate="body" let-period>
@@ -362,18 +373,10 @@
                   <td class="text-right">{{ period.totalDue | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
                   <td class="text-right">{{ period.amountPaid | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
                   <td class="text-right danger-text">{{ period.pendingAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
-                  <td>
-                    @if (canRegisterResidentPeriodPayment) {
-                      <button pButton icon="pi pi-dollar" label="Pagar" [text]="true" size="small"
-                        (click)="openResidentPaymentDialog()"></button>
-                    } @else {
-                      <span class="muted-dash">—</span>
-                    }
-                  </td>
                 </tr>
               </ng-template>
               <ng-template pTemplate="emptymessage">
-                <tr><td colspan="5" class="text-center text-color-secondary p-3">Sin períodos vencidos.</td></tr>
+                <tr><td colspan="4" class="text-center text-color-secondary p-3">Sin períodos vencidos.</td></tr>
               </ng-template>
             </p-table>
             @if (hasManualMora) {
@@ -553,6 +556,55 @@
     <button pButton label="Cancelar" [outlined]="true" severity="secondary" (click)="showResidentPaymentDialog = false"></button>
     <button pButton label="Registrar pago" icon="pi pi-check" [loading]="savingResidentPayment"
       [disabled]="!residentPaymentValid" (click)="registerResidentPayment()"></button>
+  </ng-template>
+</p-dialog>
+
+<p-dialog [(visible)]="showAgreementBalanceDialog" header="Aplicar saldo a favor al convenio" [modal]="true"
+  [style]="{ width: '460px', maxWidth: '96vw' }" [draggable]="false" [closable]="!applyingAgreementBalance">
+  @if (agreementForBalance) {
+    <div class="resident-payment-dialog">
+      <p class="m-0 text-color-secondary">El saldo ya recibido se aplicará a las cuotas de <strong>{{ agreementForBalance.agreementNumber }}</strong> en orden de fecha, incluso si aún no están vencidas.</p>
+      <div class="mora-dialog-summary">
+        <div><span>Saldo a favor disponible</span><strong>{{ agreementAvailableBalance | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
+        <div><span>Pendiente del convenio</span><strong>{{ (agreementForBalance.pendingAmount || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
+      </div>
+      <label class="payment-field">Monto a aplicar
+        <p-inputNumber [(ngModel)]="agreementBalanceAmount" mode="currency" currency="USD" [min]="0.01"
+          [max]="agreementBalanceMaximum" [minFractionDigits]="2" [maxFractionDigits]="2"></p-inputNumber>
+        <small>Máximo aplicable: {{ agreementBalanceMaximum | currency:'USD':'symbol-narrow':'1.2-2' }}</small>
+      </label>
+    </div>
+  }
+  <ng-template pTemplate="footer">
+    <button type="button" pButton label="Cancelar" severity="secondary" [outlined]="true" [disabled]="applyingAgreementBalance"
+      (click)="showAgreementBalanceDialog = false"></button>
+    <button type="button" pButton label="Aplicar saldo" icon="pi pi-check" [loading]="applyingAgreementBalance"
+      [disabled]="!agreementBalanceAmount || agreementBalanceAmount > agreementBalanceMaximum" (click)="applyBalanceToAgreement()"></button>
+  </ng-template>
+</p-dialog>
+
+<p-dialog [(visible)]="showAgreementInstallmentDetailDialog" header="Detalle de alícuotas del convenio" [modal]="true"
+  [style]="{ width: '760px', maxWidth: '96vw' }" [draggable]="false">
+  @if (selectedAgreementInstallment) {
+    <div class="payment-context mb-3">
+      <span>Convenio <strong>{{ selectedAgreementNumber }}</strong> · Cuota {{ selectedAgreementInstallment.installmentNo }}</span>
+      <span>Pagado en la cuota: <strong>{{ (selectedAgreementInstallment.paidAmount || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></span>
+    </div>
+    <p-table [value]="selectedAgreementInstallment.periodApplications || []" responsiveLayout="scroll" styleClass="p-datatable-sm">
+      <ng-template pTemplate="header"><tr><th>Alícuota</th><th>Fecha alícuota</th><th class="text-right">Valor original</th><th class="text-right">Asignado a cuota</th><th class="text-right">Pagado de cuota</th><th>Estado</th></tr></ng-template>
+      <ng-template pTemplate="body" let-period><tr>
+        <td>{{ agreementPeriodLabel(period) }}</td>
+        <td>{{ period.aliquotDate | date:'dd/MM/yyyy' }}</td>
+        <td class="text-right">{{ period.totalAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+        <td class="text-right">{{ period.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+        <td class="text-right">{{ period.coveredAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+        <td><p-tag [value]="period.status === 'PAID' ? 'Pagado' : period.status === 'PARTIAL' ? 'Pago parcial' : 'Pendiente'" [severity]="agreementInstallmentPeriodStatusSeverity(period.status)"></p-tag></td>
+      </tr></ng-template>
+      <ng-template pTemplate="emptymessage"><tr><td colspan="6" class="text-center text-color-secondary p-3">Esta cuota aún no tiene alícuotas aplicadas.</td></tr></ng-template>
+    </p-table>
+  }
+  <ng-template pTemplate="footer">
+    <button type="button" pButton label="Cerrar" severity="secondary" [outlined]="true" (click)="showAgreementInstallmentDetailDialog = false"></button>
   </ng-template>
 </p-dialog>
 

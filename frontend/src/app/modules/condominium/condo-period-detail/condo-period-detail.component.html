@@ -210,11 +210,14 @@
               </td>
               @if (canShowPaymentActions) {
                 <td class="payment-actions">
+                  <!-- TODO: Reactivar el registro de pago individual desde esta columna cuando se defina el flujo de acciones por alícuota. -->
+                  <!--
                   @if (canRegisterPayment) {
                     <button pButton icon="pi pi-dollar" [rounded]="true" [text]="true"
                       (click)="openPaymentDialog(payment)" pTooltip="Registrar pago" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"
                       [disabled]="payment.status === 'PAID'"></button>
                   }
+                  -->
                   <button *appCan="periodDetailPermissions.downloadPdf" pButton icon="pi pi-file-pdf" [rounded]="true" [text]="true" severity="secondary"
                     (click)="downloadPdf(payment)" pTooltip="Descargar alícuota completa" tooltipPosition="top" [appendTo]="'body'" [fitContent]="true"></button>
                   <button *appCan="periodDetailPermissions.sendEmail" pButton [icon]="sendingPaymentId === payment.id || isPaymentEmailBusy(payment) ? 'pi pi-spin pi-spinner' : 'pi pi-send'" [rounded]="true" [text]="true" severity="success"

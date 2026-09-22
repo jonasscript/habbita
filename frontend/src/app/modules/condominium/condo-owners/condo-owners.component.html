@@ -19,11 +19,11 @@
         <div class="header-actions">
           <!-- Input oculto para selección de archivo Excel -->
           <input #xlsxInput type="file" accept=".xlsx,.xls" hidden (change)="onImportFile($event)" />
-          <button *appCan="ownerPermissions.viewReport" pButton icon="pi pi-chart-line" label="Reporte pagos y moras"
-            severity="help" [outlined]="true" (click)="openHistoryReport()"></button>
-          <button *appCan="ownerPermissions.import" pButton icon="pi pi-file-excel" label="Importar Excel"
+          <!-- <button *appCan="ownerPermissions.viewReport" pButton icon="pi pi-chart-line" label="Reporte pagos y moras"
+            severity="help" [outlined]="true" (click)="openHistoryReport()"></button> -->
+          <!-- <button *appCan="ownerPermissions.import" pButton icon="pi pi-file-excel" label="Importar Excel"
             severity="secondary" [loading]="importing"
-            (click)="xlsxInput.click()"></button>
+            (click)="xlsxInput.click()"></button> -->
           <button *appCan="ownerPermissions.create" pButton icon="pi pi-plus" label="Nuevo co-propietario" (click)="openDialog()"></button>
         </div>
       </div>

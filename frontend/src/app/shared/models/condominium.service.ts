@@ -204,6 +204,12 @@ export class CondominiumService extends ApiService {
     return this.get('/condominium/agreements', filters);
   }
   getAgreement(id: string): Observable<PaymentAgreement> { return this.get(`/condominium/agreements/${id}`); }
+  applyAgreementBalance(id: string, amount: number): Observable<{
+    applications: Array<{ id: string; installmentId: string; balanceId: string; amount: number }>;
+    balanceUsed: number; remainingBalance: number;
+  }> {
+    return this.post(`/condominium/agreements/${id}/apply-balance`, { amount });
+  }
   getAgreementEligiblePeriods(ownerId: string): Observable<PaymentAgreementEligiblePeriod[]> {
     return this.get(`/condominium/agreements/eligible-periods/${ownerId}`);
   }

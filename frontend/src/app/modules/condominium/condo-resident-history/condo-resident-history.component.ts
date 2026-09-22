@@ -26,6 +26,7 @@ import {
   CondoOwner,
   DiscountConfiguration,
   PaymentAgreement,
+  PaymentAgreementInstallment,
   ResidentStatement,
   ResidentStatementHistoryRow,
 } from '../../../shared/models/models';
@@ -119,6 +120,7 @@ export class CondoResidentHistoryComponent implements OnInit {
     sendEmail: 'condo_payments.send_email',
     sendPeriodEmail: 'condo_period_detail.send_email',
     viewAgreements: 'condo_agreements.view',
+    manageAgreements: 'condo_agreements.create',
   } as const;
   readonly months = MONTHS;
 
@@ -161,6 +163,14 @@ export class CondoResidentHistoryComponent implements OnInit {
   selectedDiscountDetail: DiscountConfiguration | null = null;
   selectedAgreementTransaction: AliquotPaymentTransaction | null = null;
   showAgreementDialog = false;
+  showAgreementBalanceDialog = false;
+  applyingAgreementBalance = false;
+  agreementForBalance: PaymentAgreement | null = null;
+  agreementAvailableBalance = 0;
+  agreementBalanceAmount: number | null = null;
+  showAgreementInstallmentDetailDialog = false;
+  selectedAgreementInstallment: PaymentAgreementInstallment | null = null;
+  selectedAgreementNumber = '';
   showProofDialog = false;
   selectedProofUrl = '';
   selectedProofSafeUrl: SafeResourceUrl | null = null;
@@ -238,6 +248,17 @@ export class CondoResidentHistoryComponent implements OnInit {
 
   get canViewAgreements(): boolean {
     return this.auth.hasPermission(this.permissions.viewAgreements);
+  }
+
+  get canManageAgreements(): boolean {
+    return this.auth.hasPermission(this.permissions.manageAgreements);
+  }
+
+  get agreementBalanceMaximum(): number {
+    return Math.max(0, Math.min(
+      Number(this.agreementAvailableBalance || 0),
+      Number(this.agreementForBalance?.pendingAmount || 0),
+    ));
   }
 
   get hasOwnerAgreements(): boolean {
@@ -522,12 +543,13 @@ export class CondoResidentHistoryComponent implements OnInit {
         const paidByBalance = !!row.paidByBalance;
         const paidByAgreement = !!row.paidByAgreement;
         const agreementInitialPaymentAmount = Math.min(netIssuedAmount, Math.max(0, Number(row.agreementInitialPaymentAmount || 0)));
+        const agreementPaymentAmount = Math.min(netIssuedAmount, Math.max(0, Number(row.agreementPaymentAmount || agreementInitialPaymentAmount)));
         const paidAmount = paidByAdvance
           ? Number(row.advanceCoveredAmount || netIssuedAmount)
           : paidByDiscountConfiguration
             ? Number(row.discountConfigurationCoveredAmount || 0)
             : paidByAgreement
-              ? agreementInitialPaymentAmount
+              ? agreementPaymentAmount
               : this.aliquotPaidAmount(row.paymentId);
         return {
           ...row,
@@ -541,6 +563,7 @@ export class CondoResidentHistoryComponent implements OnInit {
           paidByBalance,
           paidByAgreement,
           agreementInitialPaymentAmount,
+          agreementPaymentAmount,
         };
       })
       .sort((first, second) =>
@@ -633,6 +656,65 @@ export class CondoResidentHistoryComponent implements OnInit {
       next: details => { this.ownerAgreements = details; this.loadingAgreements = false; },
       error: () => this.loadingAgreements = false,
     });
+  }
+
+  canApplyBalanceToAgreement(agreement: PaymentAgreement): boolean {
+    return this.canManageAgreements && agreement.status === 'ACTIVE' && Number(agreement.pendingAmount || 0) > 0.01;
+  }
+
+  openAgreementBalanceDialog(agreement: PaymentAgreement) {
+    if (!this.canApplyBalanceToAgreement(agreement) || !this.selectedOwnerId) return;
+    this.agreementForBalance = agreement;
+    this.agreementAvailableBalance = 0;
+    this.agreementBalanceAmount = null;
+    this.showAgreementBalanceDialog = true;
+    this.svc.getAgreementOwnerContext(this.selectedOwnerId).subscribe({
+      next: context => {
+        this.agreementAvailableBalance = Number(context.availableBalance || 0);
+        this.agreementBalanceAmount = this.agreementBalanceMaximum || null;
+      },
+      error: err => {
+        this.showAgreementBalanceDialog = false;
+        this.msg.add({ severity: 'error', summary: 'No se consultó el saldo', detail: err.error?.message || 'Intenta nuevamente.' });
+      },
+    });
+  }
+
+  applyBalanceToAgreement() {
+    if (!this.agreementForBalance || this.applyingAgreementBalance || !this.agreementBalanceAmount) return;
+    const amount = Number(this.agreementBalanceAmount);
+    if (amount <= 0 || amount > this.agreementBalanceMaximum + 0.01) {
+      this.msg.add({ severity: 'warn', summary: 'Monto no disponible', detail: 'Indica un valor dentro del saldo a favor disponible y del pendiente del convenio.' });
+      return;
+    }
+    this.applyingAgreementBalance = true;
+    this.svc.applyAgreementBalance(this.agreementForBalance.id, amount).subscribe({
+      next: result => {
+        this.applyingAgreementBalance = false;
+        this.showAgreementBalanceDialog = false;
+        this.msg.add({ severity: 'success', summary: 'Saldo aplicado', detail: `${result.balanceUsed.toFixed(2)} aplicado al convenio por orden de cuotas.` });
+        this.loadStatement();
+      },
+      error: err => {
+        this.applyingAgreementBalance = false;
+        this.msg.add({ severity: 'error', summary: 'No se aplicó el saldo', detail: err.error?.message || 'Intenta nuevamente.' });
+      },
+    });
+  }
+
+  hasAgreementInstallmentPeriodApplications(installment: PaymentAgreementInstallment): boolean {
+    return (installment.periodApplications || []).length > 0;
+  }
+
+  openAgreementInstallmentDetail(agreement: PaymentAgreement, installment: PaymentAgreementInstallment) {
+    if (!this.hasAgreementInstallmentPeriodApplications(installment)) return;
+    this.selectedAgreementNumber = agreement.agreementNumber;
+    this.selectedAgreementInstallment = installment;
+    this.showAgreementInstallmentDetailDialog = true;
+  }
+
+  agreementInstallmentPeriodStatusSeverity(status: 'PAID' | 'PARTIAL' | 'PENDING'): TagSeverity {
+    return status === 'PAID' ? 'success' : status === 'PARTIAL' ? 'warning' : 'secondary';
   }
 
   clearFilters() {

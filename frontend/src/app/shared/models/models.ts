@@ -284,6 +284,11 @@ export interface PaymentAgreementEligiblePeriod {
 export interface PaymentAgreementInstallment {
   id?: string; installmentNo?: number; dueDate: string; amount: number; paidAmount?: number;
   computedStatus?: AgreementInstallmentStatus;
+  periodApplications?: Array<{
+    paymentId: string; periodId: string; month: number; year: number; periodConcept?: string | null;
+    aliquotDate?: string | null;
+    amount: number; coveredAmount: number; totalAmount: number; status: 'PAID' | 'PARTIAL' | 'PENDING';
+  }>;
 }
 export interface PaymentAgreement {
   id: string; ownerId: string; ownerName: string; apartmentNumber: string;
@@ -294,6 +299,10 @@ export interface PaymentAgreement {
   notarizedDocumentUrl?: string | null; notes?: string | null;
   periods?: Array<{ id: string; paymentId: string; amount: number; month: number; year: number; periodConcept?: string }>;
   installments?: PaymentAgreementInstallment[]; createdAt: string;
+  balanceApplications?: Array<{
+    id: string; installmentId: string; balanceId: string; amount: number; appliedAt: string;
+    installmentNo: number; dueDate: string; sourceTransactionId?: string; sourcePaymentDate?: string;
+  }>;
   initialBalanceApplications?: Array<{ id: string; balanceId: string; amount: number; appliedAt: string }>;
   initialPaymentTransaction?: {
     id: string; transactionId: string; amount: number; paymentDate: string; sourceReference?: string | null;
@@ -413,6 +422,7 @@ export interface ResidentStatementHistoryRow {
   paidByAgreement?: boolean;
   agreementNumber?: string | null;
   agreementInitialPaymentAmount?: number;
+  agreementPaymentAmount?: number;
   advanceDiscountAmount?: number;
   advanceCoveredAmount?: number;
   discountConfigurationDiscountAmount?: number;

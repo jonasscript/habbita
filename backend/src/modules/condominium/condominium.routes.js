@@ -1021,6 +1021,21 @@ async function ensureAgreementInitialPaymentSchema() {
       );
       CREATE INDEX IF NOT EXISTS idx_agreement_initial_balance_agreement ON condo_payment_agreement_initial_balance_applications(agreement_id);
       CREATE INDEX IF NOT EXISTS idx_agreement_initial_balance_balance ON condo_payment_agreement_initial_balance_applications(balance_id);
+      CREATE TABLE IF NOT EXISTS condo_payment_agreement_balance_applications (
+        id VARCHAR(36) PRIMARY KEY,
+        agreement_id VARCHAR(36) NOT NULL REFERENCES condo_payment_agreements(id) ON DELETE RESTRICT,
+        installment_id VARCHAR(36) NOT NULL REFERENCES condo_payment_agreement_installments(id) ON DELETE RESTRICT,
+        balance_id VARCHAR(36) NOT NULL REFERENCES condo_owner_balances(id) ON DELETE RESTRICT,
+        amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+        applied_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_agreement_balance_applications_agreement
+        ON condo_payment_agreement_balance_applications(agreement_id, applied_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_agreement_balance_applications_installment
+        ON condo_payment_agreement_balance_applications(installment_id);
+      CREATE INDEX IF NOT EXISTS idx_agreement_balance_applications_balance
+        ON condo_payment_agreement_balance_applications(balance_id);
       ALTER TABLE aliquot_payment_transactions DROP CONSTRAINT IF EXISTS aliquot_payment_transactions_source_type_check;
       ALTER TABLE aliquot_payment_transactions ADD CONSTRAINT aliquot_payment_transactions_source_type_check
         CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT','OWNER_REQUEST','DIRECT_MORA','IMPORT','AGREEMENT_INITIAL'));
@@ -1801,6 +1816,102 @@ async function applyAgreementPayment(client, { ownerId, amount, paymentDate, tra
     [registeredBy, ownerId]
   );
   return applications;
+}
+
+// El saldo a favor ya corresponde a dinero recibido. Esta operación no crea
+// otra transacción: consume créditos libres FIFO y los aplica, de forma
+// explícita, a las cuotas del convenio FIFO, aun cuando no estén vencidas.
+async function applyOwnerBalanceToAgreement(client, { agreementId, ownerId, amount, userId }) {
+  const requestedAmount = roundMoney(amount);
+  if (requestedAmount <= 0.01) throw new AppError('El monto a aplicar debe ser mayor a cero.', 400);
+
+  const installmentsRes = await client.query(
+    `SELECT id, installment_no, due_date, amount::float AS amount, paid_amount::float AS paid_amount
+       FROM condo_payment_agreement_installments
+      WHERE agreement_id=$1 AND status IN ('PENDING','PARTIAL')
+      ORDER BY due_date ASC, installment_no ASC
+      FOR UPDATE`,
+    [agreementId]
+  );
+  const installments = installmentsRes.rows;
+  const agreementPending = roundMoney(installments.reduce(
+    (total, installment) => total + Math.max(0, Number(installment.amount) - Number(installment.paid_amount)), 0
+  ));
+  if (agreementPending <= 0.01) throw new AppError('El convenio no tiene cuotas pendientes.', 400);
+  if (requestedAmount > agreementPending + 0.01) {
+    throw new AppError(`El monto supera el saldo pendiente del convenio ($${agreementPending.toFixed(2)}).`, 400);
+  }
+
+  const balancesRes = await client.query(
+    `SELECT id, available_amount::float AS available_amount
+       FROM condo_owner_balances
+      WHERE owner_id=$1 AND status='ACTIVE' AND available_amount > .01
+      ORDER BY created_at ASC, id ASC
+      FOR UPDATE`,
+    [ownerId]
+  );
+  const balances = balancesRes.rows.map(balance => ({ ...balance, remaining: Number(balance.available_amount) }));
+  const availableBalance = roundMoney(balances.reduce((total, balance) => total + balance.remaining, 0));
+  if (requestedAmount > availableBalance + 0.01) {
+    throw new AppError(`El saldo a favor disponible no cubre el monto indicado ($${availableBalance.toFixed(2)} disponible).`, 400);
+  }
+
+  let remaining = requestedAmount;
+  let balanceIndex = 0;
+  const applications = [];
+  for (const installment of installments) {
+    if (remaining <= 0.01) break;
+    let installmentPending = roundMoney(Math.max(0, Number(installment.amount) - Number(installment.paid_amount)));
+    let installmentApplied = 0;
+    while (installmentPending > 0.01 && remaining > 0.01) {
+      const balance = balances[balanceIndex];
+      if (!balance) throw new AppError('No existe saldo a favor suficiente para completar la aplicación.', 409);
+      const applied = roundMoney(Math.min(installmentPending, remaining, balance.remaining));
+      if (applied <= 0.01) {
+        balanceIndex += 1;
+        continue;
+      }
+      balance.remaining = roundMoney(balance.remaining - applied);
+      await client.query(
+        `UPDATE condo_owner_balances
+            SET available_amount=$1,status=$2,updated_by=$3
+          WHERE id=$4`,
+        [balance.remaining, balance.remaining <= 0.01 ? 'CONSUMED' : 'ACTIVE', userId, balance.id]
+      );
+      const applicationId = newId();
+      await client.query(
+        `INSERT INTO condo_payment_agreement_balance_applications
+           (id,agreement_id,installment_id,balance_id,amount,applied_by)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [applicationId, agreementId, installment.id, balance.id, applied, userId]
+      );
+      applications.push({ id: applicationId, installmentId: installment.id, balanceId: balance.id, amount: applied });
+      installmentPending = roundMoney(installmentPending - applied);
+      installmentApplied = roundMoney(installmentApplied + applied);
+      remaining = roundMoney(remaining - applied);
+      if (balance.remaining <= 0.01) balanceIndex += 1;
+    }
+    if (installmentApplied <= 0.01) continue;
+    const paidAmount = roundMoney(Number(installment.paid_amount) + installmentApplied);
+    await client.query(
+      `UPDATE condo_payment_agreement_installments
+          SET paid_amount=$1,status=$2,updated_by=$3
+        WHERE id=$4`,
+      [paidAmount, paidAmount >= Number(installment.amount) - 0.01 ? 'PAID' : 'PARTIAL', userId, installment.id]
+    );
+  }
+
+  await client.query(
+    `UPDATE condo_payment_agreements
+        SET status='COMPLETED',updated_by=$1
+      WHERE id=$2 AND status='ACTIVE'
+        AND NOT EXISTS (
+          SELECT 1 FROM condo_payment_agreement_installments
+           WHERE agreement_id=$2 AND paid_amount < amount - .01
+        )`,
+    [userId, agreementId]
+  );
+  return { applications, balanceUsed: roundMoney(requestedAmount - remaining), remainingBalance: roundMoney(availableBalance - requestedAmount) };
 }
 
 async function getPayableAgreementBalance(db, ownerId) {
@@ -4857,10 +4968,22 @@ router.get('/agreements/eligible-periods/:ownerId', authorizePermission('condo_a
 // GET /condominium/agreements/:id
 router.get('/agreements/:id', authorizePermission('condo_agreements.view'), async (req, res) => {
   await ensureAgreementInitialPaymentSchema();
-  const header = await query(`SELECT ${agreementSelectColumns()} FROM condo_payment_agreements a JOIN condo_owners o ON o.id = a.owner_id WHERE a.id = $1`, [req.params.id]);
+  const header = await query(
+    `SELECT ${agreementSelectColumns()},
+       COALESCE((SELECT SUM(i.amount) FROM condo_payment_agreement_installments i WHERE i.agreement_id = a.id), 0)::float AS "installmentsTotal",
+       COALESCE((SELECT SUM(i.paid_amount) FROM condo_payment_agreement_installments i WHERE i.agreement_id = a.id), 0)::float AS "paidAmount",
+       COALESCE((SELECT SUM(GREATEST(0, i.amount - i.paid_amount)) FROM condo_payment_agreement_installments i WHERE i.agreement_id = a.id), 0)::float AS "pendingAmount",
+       (SELECT COUNT(*)::int FROM condo_payment_agreement_installments i
+         WHERE i.agreement_id = a.id AND i.paid_amount < i.amount - .01 AND i.due_date < CURRENT_DATE) AS "overdueInstallments"
+     FROM condo_payment_agreements a
+     JOIN condo_owners o ON o.id = a.owner_id
+     WHERE a.id = $1`,
+    [req.params.id],
+  );
   if (!header.rows[0]) throw new AppError('Convenio no encontrado', 404);
-  const [periods, installments, initialBalanceApplications, initialPaymentTransaction] = await Promise.all([
-    query(`SELECT gap.id, gap.payment_id AS "paymentId", gap.amount::float AS amount, cep.month, cep.year, cep.period_concept AS "periodConcept"
+  const [periods, installments, initialBalanceApplications, balanceApplications, initialPaymentTransaction] = await Promise.all([
+    query(`SELECT gap.id, gap.payment_id AS "paymentId", gap.amount::float AS amount, cep.month, cep.year,
+                  cep.period_concept AS "periodConcept", MAKE_DATE(cep.year::int, cep.month::int, 1) AS "aliquotDate"
            FROM condo_payment_agreement_periods gap JOIN aliquot_payments ap ON ap.id = gap.payment_id
            JOIN condo_expense_periods cep ON cep.id = ap.period_id WHERE gap.agreement_id = $1 ORDER BY cep.year, cep.month`, [req.params.id]),
     query(`SELECT i.id, i.installment_no AS "installmentNo", i.due_date AS "dueDate", i.amount::float AS amount, i.paid_amount::float AS "paidAmount",
@@ -4868,6 +4991,14 @@ router.get('/agreements/:id', authorizePermission('condo_agreements.view'), asyn
            FROM condo_payment_agreement_installments i WHERE i.agreement_id = $1 ORDER BY i.installment_no`, [req.params.id]),
     query(`SELECT ia.id, ia.balance_id AS "balanceId", ia.amount::float AS amount, ia.applied_at AS "appliedAt"
              FROM condo_payment_agreement_initial_balance_applications ia WHERE ia.agreement_id=$1 ORDER BY ia.applied_at,ia.id`, [req.params.id]),
+    query(`SELECT ba.id,ba.installment_id AS "installmentId",ba.balance_id AS "balanceId",ba.amount::float AS amount,
+                  ba.applied_at AS "appliedAt",i.installment_no AS "installmentNo",i.due_date AS "dueDate",
+                  tx.id AS "sourceTransactionId",tx.payment_date AS "sourcePaymentDate"
+             FROM condo_payment_agreement_balance_applications ba
+             JOIN condo_payment_agreement_installments i ON i.id=ba.installment_id
+             JOIN condo_owner_balances b ON b.id=ba.balance_id
+             JOIN aliquot_payment_transactions tx ON tx.id=b.source_transaction_id
+            WHERE ba.agreement_id=$1 ORDER BY ba.applied_at,ba.created_at`, [req.params.id]),
     query(`SELECT ipt.id,ipt.transaction_id AS "transactionId",ipt.amount::float AS amount,ipt.payment_date AS "paymentDate",
                   tx.source_reference AS "sourceReference",tx.notes,tx.proof_url AS "proofUrl",tx.proof_public_id AS "proofPublicId",tx.created_at AS "createdAt",
                   COALESCE(allocations.items, '[]'::json) AS allocations
@@ -4887,8 +5018,83 @@ router.get('/agreements/:id', authorizePermission('condo_agreements.view'), asyn
              ) allocations ON TRUE
             WHERE ipt.agreement_id=$1`, [req.params.id]),
   ]);
-  success(res, { ...header.rows[0], periods: periods.rows, installments: installments.rows,
-    initialBalanceApplications: initialBalanceApplications.rows, initialPaymentTransaction: initialPaymentTransaction.rows[0] || null });
+  const initialPayment = initialPaymentTransaction.rows[0] || null;
+  const initialAmountsByPaymentId = new Map();
+  for (const allocation of initialPayment?.allocations || []) {
+    initialAmountsByPaymentId.set(
+      allocation.paymentId,
+      roundMoney((initialAmountsByPaymentId.get(allocation.paymentId) || 0) + Number(allocation.amount || 0)),
+    );
+  }
+  // Los períodos se liquidan legalmente al crear el convenio. Se reconstruye
+  // aquí la distribución planificada: cada cuota tiene sus propios períodos
+  // (o fracciones) asignados FIFO, descontando el abono inicial. Así el
+  // detalle de una cuota nunca muestra pagos de otra cuota.
+  const periodPlan = periods.rows.map(period => ({
+    ...period,
+    totalAmount: Number(period.amount || 0),
+    remainingAmount: Math.max(0, Number(period.amount || 0) - (initialAmountsByPaymentId.get(period.paymentId) || 0)),
+  }));
+  const installmentsWithPeriodApplications = installments.rows.map(installment => {
+    let pendingPlannedAmount = Number(installment.amount || 0);
+    let pendingPaidAmount = Number(installment.paidAmount || 0);
+    const periodApplications = [];
+    for (const period of periodPlan) {
+      if (pendingPlannedAmount <= 0.01) break;
+      const pendingPeriod = roundMoney(period.remainingAmount);
+      if (pendingPeriod <= 0.01) continue;
+      const plannedAmount = roundMoney(Math.min(pendingPlannedAmount, pendingPeriod));
+      const paidAmount = roundMoney(Math.min(pendingPaidAmount, plannedAmount));
+      period.remainingAmount = roundMoney(period.remainingAmount - plannedAmount);
+      pendingPlannedAmount = roundMoney(pendingPlannedAmount - plannedAmount);
+      pendingPaidAmount = roundMoney(pendingPaidAmount - paidAmount);
+      periodApplications.push({
+        paymentId: period.paymentId,
+        periodId: period.id,
+        month: period.month,
+        year: period.year,
+        periodConcept: period.periodConcept,
+        aliquotDate: period.aliquotDate,
+        amount: plannedAmount,
+        coveredAmount: paidAmount,
+        totalAmount: period.totalAmount,
+        status: paidAmount >= plannedAmount - 0.01 ? 'PAID' : paidAmount > 0.01 ? 'PARTIAL' : 'PENDING',
+      });
+    }
+    return { ...installment, periodApplications };
+  });
+  success(res, { ...header.rows[0], periods: periods.rows, installments: installmentsWithPeriodApplications,
+    initialBalanceApplications: initialBalanceApplications.rows, balanceApplications: balanceApplications.rows,
+    initialPaymentTransaction: initialPayment });
+});
+
+// POST /condominium/agreements/:id/apply-balance — aplica saldo a favor ya
+// recibido a las cuotas del convenio. Es una aplicación financiera, no un
+// nuevo registro de pago ni un comprobante adicional.
+router.post('/agreements/:id/apply-balance', authorizePermission('condo_agreements.create'), async (req, res) => {
+  await ensureAgreementInitialPaymentSchema();
+  const data = z.object({ amount: z.coerce.number().positive() }).parse(req.body);
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    const agreementRes = await client.query(
+      `SELECT id,owner_id,status FROM condo_payment_agreements WHERE id=$1 FOR UPDATE`,
+      [req.params.id]
+    );
+    const agreement = agreementRes.rows[0];
+    if (!agreement) throw new AppError('Convenio no encontrado', 404);
+    if (agreement.status !== 'ACTIVE') throw new AppError('Solo se puede aplicar saldo a un convenio activo.', 400);
+    const result = await applyOwnerBalanceToAgreement(client, {
+      agreementId: agreement.id, ownerId: agreement.owner_id, amount: data.amount, userId: req.user.id,
+    });
+    await client.query('COMMIT');
+    success(res, result, 201, 'Saldo a favor aplicado al convenio');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 });
 
 // El alta con abono se conserva en una sola transacción financiera. Los
@@ -5831,6 +6037,100 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
 	    [owner.id, LEGACY_DATA_NOTICE]
 	  );
 
+  const [agreementPeriodsRes, agreementInstallmentsRes, agreementInitialAllocationsRes] = await Promise.all([
+    query(
+      `SELECT gap.agreement_id AS "agreementId", gap.payment_id AS "paymentId", gap.amount::float AS amount,
+              a.agreement_number AS "agreementNumber", cep.year, cep.month
+         FROM condo_payment_agreement_periods gap
+         JOIN condo_payment_agreements a ON a.id=gap.agreement_id
+         JOIN aliquot_payments ap ON ap.id=gap.payment_id
+         JOIN condo_expense_periods cep ON cep.id=ap.period_id
+        WHERE a.owner_id=$1
+        ORDER BY a.created_at, cep.year, cep.month, gap.id`,
+      [owner.id],
+    ),
+    query(
+      `SELECT i.agreement_id AS "agreementId", i.installment_no AS "installmentNo",
+              i.amount::float AS amount, i.paid_amount::float AS "paidAmount"
+         FROM condo_payment_agreement_installments i
+         JOIN condo_payment_agreements a ON a.id=i.agreement_id
+        WHERE a.owner_id=$1
+        ORDER BY i.agreement_id, i.installment_no`,
+      [owner.id],
+    ),
+    query(
+      `SELECT ipt.agreement_id AS "agreementId", ipa.payment_id AS "paymentId",
+              SUM(ipa.amount)::float AS amount
+         FROM condo_payment_agreement_initial_payment_allocations ipa
+         JOIN condo_payment_agreement_initial_payment_transactions ipt
+           ON ipt.id=ipa.initial_payment_transaction_id
+         JOIN condo_payment_agreements a ON a.id=ipt.agreement_id
+        WHERE a.owner_id=$1
+        GROUP BY ipt.agreement_id, ipa.payment_id`,
+      [owner.id],
+    ),
+  ]);
+  // Reconstruye la cobertura de los períodos por cuotas del convenio. El
+  // vínculo es informativo: los períodos se liquidan legalmente al crear el
+  // convenio, pero el reporte debe reflejar pagos completos o parciales.
+  const agreementPlans = new Map();
+  for (const period of agreementPeriodsRes.rows) {
+    if (!agreementPlans.has(period.agreementId)) {
+      agreementPlans.set(period.agreementId, {
+        agreementNumber: period.agreementNumber,
+        periods: [],
+        installments: [],
+        initialAmounts: new Map(),
+      });
+    }
+    agreementPlans.get(period.agreementId).periods.push(period);
+  }
+  for (const allocation of agreementInitialAllocationsRes.rows) {
+    const plan = agreementPlans.get(allocation.agreementId);
+    if (!plan) continue;
+    plan.initialAmounts.set(allocation.paymentId, Number(allocation.amount || 0));
+  }
+  for (const installment of agreementInstallmentsRes.rows) {
+    const plan = agreementPlans.get(installment.agreementId);
+    if (plan) plan.installments.push(installment);
+  }
+  const agreementCoverageByPaymentId = new Map();
+  for (const plan of agreementPlans.values()) {
+    const periodPlan = plan.periods.map(period => {
+      const totalAmount = Number(period.amount || 0);
+      const initialAmount = Math.min(totalAmount, Number(plan.initialAmounts.get(period.paymentId) || 0));
+      agreementCoverageByPaymentId.set(period.paymentId, {
+        agreementNumber: plan.agreementNumber,
+        amount: initialAmount,
+        totalAmount,
+      });
+      return { ...period, remainingAmount: Math.max(0, totalAmount - initialAmount) };
+    });
+    for (const installment of plan.installments) {
+      let plannedAmount = Number(installment.amount || 0);
+      let paidAmount = Number(installment.paidAmount || 0);
+      for (const period of periodPlan) {
+        if (plannedAmount <= 0.01) break;
+        const plannedForPeriod = roundMoney(Math.min(plannedAmount, period.remainingAmount));
+        if (plannedForPeriod <= 0.01) continue;
+        const paidForPeriod = roundMoney(Math.min(paidAmount, plannedForPeriod));
+        period.remainingAmount = roundMoney(period.remainingAmount - plannedForPeriod);
+        plannedAmount = roundMoney(plannedAmount - plannedForPeriod);
+        paidAmount = roundMoney(paidAmount - paidForPeriod);
+        const coverage = agreementCoverageByPaymentId.get(period.paymentId);
+        coverage.amount = roundMoney(coverage.amount + paidForPeriod);
+      }
+    }
+  }
+
+  const historyRows = historyRes.rows.map(row => {
+    const coverage = row.movementType === 'CHARGE' ? agreementCoverageByPaymentId.get(row.paymentId) : null;
+    return coverage ? {
+      ...row,
+      agreementNumber: coverage.agreementNumber,
+      agreementPaymentAmount: coverage.amount,
+    } : row;
+  });
   const dateOnly = (value) => value ? String(value).slice(0, 10) : '';
   const typeMatches = (row) => filters.movementType === 'ALL' || row.movementType === filters.movementType;
   const dateMatches = (row) => {
@@ -5838,7 +6138,7 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
     return (!filters.dateFrom || rowDate >= filters.dateFrom) &&
       (!filters.dateTo || rowDate <= filters.dateTo);
   };
-  const history = historyRes.rows.filter(row => typeMatches(row) && dateMatches(row));
+  const history = historyRows.filter(row => typeMatches(row) && dateMatches(row));
   const sortFactor = filters.sortDir === 'asc' ? 1 : -1;
   const sortValue = (row) => {
     if (filters.sortBy === 'amount') return Number(row.paidAmount || row.chargedAmount || 0);

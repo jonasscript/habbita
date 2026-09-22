@@ -38,6 +38,7 @@ export class CondoAgreementsComponent implements OnInit {
   loading = false;
   loadingDetail = false;
   saving = false;
+  applyingBalance = false;
   wizardStep = 0;
   planType: 'MONTHLY' | 'CUSTOM' = 'MONTHLY';
   monthlyCount = 1;
@@ -55,9 +56,22 @@ export class CondoAgreementsComponent implements OnInit {
   notes = '';
   installments: PaymentAgreementInstallment[] = [];
   detailAgreement: PaymentAgreement | null = null;
+  showBalanceApplicationDialog = false;
+  availableBalance = 0;
+  balanceApplicationAmount: number | null = null;
 
   ngOnInit() { this.load(); }
   get canCreate() { return this.auth.hasPermission('condo_agreements.create'); }
+  get balanceApplicationMaximum() {
+    return Math.max(0, Math.min(Number(this.availableBalance || 0), Number(this.detailAgreement?.pendingAmount || 0)));
+  }
+  get canApplyBalance() {
+    return this.canCreate && this.detailAgreement?.status === 'ACTIVE' && this.balanceApplicationMaximum > 0.01;
+  }
+  get agreementBalanceAppliedTotal() {
+    return (this.detailAgreement?.balanceApplications || [])
+      .reduce((total, application) => total + Number(application.amount || 0), 0);
+  }
   get ownerOptions() { return this.owners.map(o => ({ label: `${o.apartmentNumber} — ${o.fullName}`, value: o.id })); }
   get selectedPeriods() { return this.eligiblePeriods.filter(p => this.selectedPeriodIds.includes(p.paymentId)); }
   get selectedPeriodCount() { return this.selectedPeriodIds.length; }
@@ -92,13 +106,63 @@ export class CondoAgreementsComponent implements OnInit {
   openDetail(agreement: PaymentAgreement) {
     this.detailVisible = true;
     this.loadingDetail = true;
+    this.showBalanceApplicationDialog = false;
+    this.availableBalance = 0;
+    this.balanceApplicationAmount = null;
     this.detailAgreement = agreement;
     this.svc.getAgreement(agreement.id).subscribe({
-      next: detail => { this.detailAgreement = detail; this.loadingDetail = false; },
+      next: detail => {
+        this.detailAgreement = detail;
+        this.loadingDetail = false;
+        this.loadAvailableBalance(detail.ownerId);
+      },
       error: err => {
         this.loadingDetail = false;
         this.toast.add({ severity: 'error', summary: 'No se pudo cargar el convenio', detail: err.error?.message || 'Intenta nuevamente.' });
       },
+    });
+  }
+  openBalanceApplicationDialog() {
+    if (!this.detailAgreement || !this.canCreate) return;
+    this.loadAvailableBalance(this.detailAgreement.ownerId, true);
+    this.showBalanceApplicationDialog = true;
+  }
+  applyBalanceToAgreement() {
+    if (!this.detailAgreement || !this.canApplyBalance || !this.balanceApplicationAmount || this.applyingBalance) return;
+    const amount = Number(this.balanceApplicationAmount);
+    if (amount <= 0 || amount > this.balanceApplicationMaximum + .01) {
+      this.toast.add({ severity: 'warn', summary: 'Monto no disponible', detail: 'Indica un valor dentro del saldo a favor disponible y del pendiente del convenio.' });
+      return;
+    }
+    const agreementId = this.detailAgreement.id;
+    this.applyingBalance = true;
+    this.svc.applyAgreementBalance(agreementId, amount).subscribe({
+      next: result => {
+        this.applyingBalance = false;
+        this.showBalanceApplicationDialog = false;
+        this.toast.add({ severity: 'success', summary: 'Saldo aplicado', detail: `${result.balanceUsed.toFixed(2)} aplicado al convenio por orden de cuotas.` });
+        this.load();
+        this.openDetail({ ...this.detailAgreement!, id: agreementId });
+      },
+      error: err => {
+        this.applyingBalance = false;
+        this.toast.add({ severity: 'error', summary: 'No se aplicó el saldo', detail: err.error?.message || 'Intenta nuevamente.' });
+      },
+    });
+  }
+  agreementBalanceAppliedFor(installmentId: string): number {
+    return (this.detailAgreement?.balanceApplications || [])
+      .filter(application => application.installmentId === installmentId)
+      .reduce((total, application) => total + Number(application.amount || 0), 0);
+  }
+  private loadAvailableBalance(ownerId: string, setSuggestedAmount = false) {
+    if (!this.canCreate || !ownerId) return;
+    this.svc.getAgreementOwnerContext(ownerId).subscribe({
+      next: context => {
+        this.availableBalance = Number(context.availableBalance || 0);
+        if (setSuggestedAmount) this.balanceApplicationAmount = this.balanceApplicationMaximum || null;
+      },
+      error: () => { this.availableBalance = 0; },
     });
   }
   openCreate() {

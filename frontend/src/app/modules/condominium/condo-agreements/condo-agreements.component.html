@@ -57,6 +57,12 @@
         <span>Pendiente</span>
         <strong>{{ (detailAgreement.pendingAmount || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
       </div>
+      @if (agreementBalanceAppliedTotal > 0.01) {
+        <div>
+          <span>Saldo a favor aplicado</span>
+          <strong>{{ agreementBalanceAppliedTotal | currency:'USD':'symbol-narrow':'1.2-2' }}</strong>
+        </div>
+      }
     </div>
 
     <div class="detail-meta">
@@ -69,6 +75,10 @@
         @if (detailAgreement.initialPaymentTransaction.proofUrl) { <a [href]="detailAgreement.initialPaymentTransaction.proofUrl" target="_blank" rel="noopener noreferrer"><i class="pi pi-paperclip"></i> Comprobante de abono</a> }
       }
       <p-tag [value]="detailAgreement.status === 'ACTIVE' ? 'Activo' : detailAgreement.status === 'COMPLETED' ? 'Completado' : 'Cancelado'" [severity]="statusSeverity(detailAgreement.status)" />
+      @if (canApplyBalance) {
+        <button type="button" pButton label="Aplicar saldo a favor" icon="pi pi-wallet" [text]="true" size="small"
+          (click)="openBalanceApplicationDialog()"></button>
+      }
     </div>
     @if (detailAgreement.notes) { <p class="detail-notes">{{ detailAgreement.notes }}</p> }
 
@@ -86,19 +96,41 @@
 
       <p-tabPanel header="Cuotas del convenio">
         <p-table [value]="detailAgreement.installments || []" [loading]="loadingDetail" responsiveLayout="scroll" styleClass="compact-table">
-          <ng-template pTemplate="header"><tr><th>Cuota</th><th>Fecha pago</th><th class="right">Valor</th><th class="right">Pagado</th><th>Estado</th></tr></ng-template>
+          <ng-template pTemplate="header"><tr><th>Cuota</th><th>Fecha pago</th><th class="right">Valor</th><th class="right">Pagado</th><th class="right">Saldo a favor</th><th>Estado</th></tr></ng-template>
           <ng-template pTemplate="body" let-installment><tr>
             <td>{{ installment.installmentNo }}</td>
             <td>{{ installment.dueDate | date:'dd/MM/yyyy' }}</td>
             <td class="right">{{ installment.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
             <td class="right">{{ (installment.paidAmount || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+            <td class="right">{{ agreementBalanceAppliedFor(installment.id) | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
             <td><p-tag [value]="installmentLabel(installment.computedStatus)" [severity]="installmentSeverity(installment.computedStatus)" /></td>
           </tr></ng-template>
-          <ng-template pTemplate="emptymessage"><tr><td colspan="5" class="empty">Sin cuotas registradas.</td></tr></ng-template>
+          <ng-template pTemplate="emptymessage"><tr><td colspan="6" class="empty">Sin cuotas registradas.</td></tr></ng-template>
         </p-table>
       </p-tabPanel>
     </p-tabView>
   }
+</p-dialog>
+
+<p-dialog [(visible)]="showBalanceApplicationDialog" header="Aplicar saldo a favor al convenio" [modal]="true"
+  [style]="{width:'460px', maxWidth:'96vw'}" [draggable]="false" [closable]="!applyingBalance">
+  @if (detailAgreement) {
+    <p class="detail-notes">El saldo ya recibido se aplicará a las cuotas pendientes de <strong>{{ detailAgreement.agreementNumber }}</strong> en orden de fecha. Esta operación permite abonar cuotas aunque todavía no estén vencidas.</p>
+    <div class="detail-header balance-application-summary">
+      <div><span>Saldo a favor disponible</span><strong>{{ availableBalance | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
+      <div><span>Pendiente del convenio</span><strong>{{ (detailAgreement.pendingAmount || 0) | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
+    </div>
+    <label class="balance-application-field">Monto a aplicar
+      <p-inputNumber [(ngModel)]="balanceApplicationAmount" mode="currency" currency="USD" [min]="0.01"
+        [max]="balanceApplicationMaximum" [minFractionDigits]="2" [maxFractionDigits]="2"></p-inputNumber>
+      <small>Máximo aplicable: {{ balanceApplicationMaximum | currency:'USD':'symbol-narrow':'1.2-2' }}</small>
+    </label>
+  }
+  <ng-template pTemplate="footer">
+    <button type="button" pButton label="Cancelar" severity="secondary" [outlined]="true" [disabled]="applyingBalance" (click)="showBalanceApplicationDialog = false"></button>
+    <button type="button" pButton label="Aplicar saldo" icon="pi pi-check" [loading]="applyingBalance"
+      [disabled]="!balanceApplicationAmount || balanceApplicationAmount > balanceApplicationMaximum" (click)="applyBalanceToAgreement()"></button>
+  </ng-template>
 </p-dialog>
 
 <p-dialog [(visible)]="visible" header="Crear convenio notariado" [modal]="true" [style]="{width:'980px', maxWidth:'96vw', height:'min(720px, 92vh)'}" [contentStyle]="{height:'100%', overflow:'hidden'}" [draggable]="false" styleClass="agreement-dialog">

@@ -989,7 +989,6 @@ CREATE INDEX IF NOT EXISTS idx_discount_configuration_details_config ON condo_di
 CREATE INDEX IF NOT EXISTS idx_aliquot_payments_discount_configuration ON aliquot_payments(discount_configuration_id) WHERE paid_by_discount_configuration=TRUE;
 DO $$ BEGIN
   CREATE TRIGGER trg_condo_discount_configurations_updated_at BEFORE UPDATE ON condo_discount_configurations FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
-  CREATE TRIGGER trg_condo_discount_configuration_reservations_updated_at BEFORE UPDATE ON condo_discount_configuration_reservations FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
   CREATE TRIGGER trg_condo_discount_configuration_details_updated_at BEFORE UPDATE ON condo_discount_configuration_details FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
@@ -1182,6 +1181,10 @@ CREATE TABLE IF NOT EXISTS condo_discount_configuration_reservation_applications
   amount NUMERIC(12,2) NOT NULL CHECK (amount > 0), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(detail_id,reservation_id)
 );
 CREATE INDEX IF NOT EXISTS idx_discount_configuration_reservations_config ON condo_discount_configuration_reservations(configuration_id,status);
+DO $$ BEGIN
+  CREATE TRIGGER trg_condo_discount_configuration_reservations_updated_at
+    BEFORE UPDATE ON condo_discount_configuration_reservations FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DO $$ BEGIN
   CREATE TRIGGER trg_aliquot_payment_transactions_updated_at
@@ -1376,6 +1379,17 @@ CREATE TABLE IF NOT EXISTS condo_payment_agreement_applications (
   amount NUMERIC(12,2) NOT NULL CHECK (amount > 0), payment_date DATE NOT NULL,
   created_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+-- Aplicación explícita de saldo a favor sobre cuotas de convenio. No representa
+-- un nuevo pago: conserva el vínculo con el crédito que ya fue recibido.
+CREATE TABLE IF NOT EXISTS condo_payment_agreement_balance_applications (
+  id VARCHAR(36) PRIMARY KEY,
+  agreement_id VARCHAR(36) NOT NULL REFERENCES condo_payment_agreements(id) ON DELETE RESTRICT,
+  installment_id VARCHAR(36) NOT NULL REFERENCES condo_payment_agreement_installments(id) ON DELETE RESTRICT,
+  balance_id VARCHAR(36) NOT NULL REFERENCES condo_owner_balances(id) ON DELETE RESTRICT,
+  amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+  applied_by VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 CREATE TABLE IF NOT EXISTS condo_payment_agreement_initial_balance_applications (
   id VARCHAR(36) PRIMARY KEY,
   agreement_id VARCHAR(36) NOT NULL REFERENCES condo_payment_agreements(id) ON DELETE RESTRICT,
@@ -1410,6 +1424,9 @@ CREATE INDEX IF NOT EXISTS idx_payment_agreement_periods_agreement ON condo_paym
 CREATE INDEX IF NOT EXISTS idx_payment_agreement_installments_priority ON condo_payment_agreement_installments(agreement_id, status, due_date, installment_no);
 CREATE INDEX IF NOT EXISTS idx_payment_agreement_applications_transaction ON condo_payment_agreement_applications(transaction_id);
 CREATE INDEX IF NOT EXISTS idx_payment_agreement_applications_installment ON condo_payment_agreement_applications(installment_id);
+CREATE INDEX IF NOT EXISTS idx_agreement_balance_applications_agreement ON condo_payment_agreement_balance_applications(agreement_id, applied_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agreement_balance_applications_installment ON condo_payment_agreement_balance_applications(installment_id);
+CREATE INDEX IF NOT EXISTS idx_agreement_balance_applications_balance ON condo_payment_agreement_balance_applications(balance_id);
 CREATE INDEX IF NOT EXISTS idx_agreement_initial_balance_agreement ON condo_payment_agreement_initial_balance_applications(agreement_id);
 CREATE INDEX IF NOT EXISTS idx_agreement_initial_balance_balance ON condo_payment_agreement_initial_balance_applications(balance_id);
 CREATE INDEX IF NOT EXISTS idx_agreement_initial_payment_transaction ON condo_payment_agreement_initial_payment_transactions(transaction_id);

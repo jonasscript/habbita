@@ -7,12 +7,12 @@
     <div class="header-actions">
       <input #aprovicPeriodsInput type="file" accept=".xlsx,.xls" hidden (change)="onAprovicPeriodsFile($event)" />
       <input #aprovicPendingInput type="file" accept=".xlsx,.xls" hidden (change)="onAprovicPendingFile($event)" />
-      <button *appCan="periodPermissions.create" pButton icon="pi pi-file-excel" label="1. Cargar períodos"
+      <!-- <button *appCan="periodPermissions.create" pButton icon="pi pi-file-excel" label="1. Cargar períodos"
         severity="secondary" [outlined]="true" [loading]="importingAprovicPeriods"
-        (click)="aprovicPeriodsInput.click()"></button>
-      <button *appCan="periodPermissions.create" pButton icon="pi pi-upload" label="2. Mora y pagos"
+        (click)="aprovicPeriodsInput.click()"></button> -->
+      <!-- <button *appCan="periodPermissions.create" pButton icon="pi pi-upload" label="2. Mora y pagos"
         severity="secondary" [outlined]="true" [loading]="importingAprovic"
-        (click)="aprovicPendingInput.click()"></button>
+        (click)="aprovicPendingInput.click()"></button> -->
       <button *appCan="periodPermissions.create" pButton icon="pi pi-plus" label="Nuevo período" (click)="openNewPeriod()"></button>
     </div>
   </div>

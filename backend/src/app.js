@@ -92,6 +92,9 @@ registerApiRoutes('/porton_del_rio_api');
 
 registerApiRoutes('/nubbik-vicrieel-api-prod/api/v1');
 registerApiRoutes('/nubbik-vicrieel-api-prod');
+
+registerApiRoutes('/nubbik-api-demo/api/v1');
+registerApiRoutes('/nubbik-api-demo');
 registerApiRoutes('');
 
 // ── Health check ──────────────────────────────────────────────

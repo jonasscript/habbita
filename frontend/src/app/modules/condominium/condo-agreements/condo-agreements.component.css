@@ -108,6 +108,23 @@ small {
   color: #475569;
 }
 
+.balance-application-summary {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.balance-application-field {
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+  color: #334155;
+  font-size: .85rem;
+  font-weight: 600;
+}
+
+.balance-application-field .p-inputnumber {
+  width: 100%;
+}
+
 .agreement-detail-tabs {
   display: block;
   margin-top: .35rem;

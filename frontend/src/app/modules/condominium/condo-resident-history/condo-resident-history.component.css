@@ -264,17 +264,7 @@
   background: #dcfce7;
 }
 
-.empty-state {
-  min-height: 220px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: .6rem;
-  color: #64748b;
-  border: 1px dashed #cbd5e1;
-  border-radius: 8px;
-  background: #f8fafc;
-}
+.empty-state{min-height:220px;display:flex;align-items:center;justify-content:center;gap:.6rem;color:#64748b;border:1px dashed #cbd5e1;border-radius:8px;background:#f8fafc}
 
 :host ::ng-deep .resident-history-tabs {
   display: flex;
@@ -316,15 +306,12 @@
   overflow: visible;
 }
 
+:host ::ng-deep .agreement-inner-table>.p-datatable-wrapper{overflow:auto!important}
+
 :host ::ng-deep .table-scroll .p-datatable-thead > tr > th {
   position: sticky;
   top: 0;
   z-index: 1;
-}
-
-:host ::ng-deep .agreement-inner-table .p-datatable-wrapper {
-  max-height: 300px;
-  overflow: auto;
 }
 
 .agreement-detail-card{border:1px solid #e2e8f0;border-radius:8px;padding:.7rem;background:#fff}.agreement-card-header{display:flex;gap:.65rem;align-items:flex-start;margin-bottom:.55rem}.agreement-card-header strong{display:block;color:#0f172a}.agreement-card-header span{display:block;margin-top:.15rem;color:#64748b;font-size:.8rem}.agreement-inline-summary{display:flex;align-items:center;gap:.45rem;flex:1 1 auto;flex-wrap:wrap}.agreement-inline-summary span{display:inline-flex;align-items:center;gap:.25rem;min-height:28px;padding:.28rem .48rem;border:1px solid #e2e8f0;border-radius:6px;background:#f8fafc;white-space:nowrap}.agreement-inline-summary strong{color:#1e3a5f;font-size:.82rem}.agreement-notes{display:grid;gap:.2rem;margin-bottom:.5rem;padding:.55rem .65rem;border-radius:8px;background:#f8fafc;color:#475569;font-size:.84rem}:host ::ng-deep .agreement-nested-tabs .p-tabview-nav-link{padding:.55rem .75rem;font-size:.86rem}:host ::ng-deep .agreement-nested-tabs .p-tabview-panels{padding:.55rem 0 0}
@@ -513,12 +500,4 @@
   }
 }
 
-.agreement-application {
-  color: #1d4ed8;
-  font-size: .82rem;
-  margin-bottom: .25rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 220px;
-}
+.agreement-application{color:#1d4ed8;font-size:.82rem;margin-bottom:.25rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}

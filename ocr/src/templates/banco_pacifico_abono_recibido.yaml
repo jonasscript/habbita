@@ -6,6 +6,19 @@ name: Banco del Pacífico - Abono recibido (Banca Virtual)
 bank_name: Banco del Pacífico
 payment_type: transfer
 
+ocr:
+  language: spa
+  psm: 4
+  min_confidence: 0.60
+  required_fields:
+    - amount
+    - date
+    - reference_number
+    - origin_account
+    - destination_account
+    - sender_name
+    - receiver_name
+
 identify:
   required:
     - "Banca Virtual"

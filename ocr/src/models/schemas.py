@@ -46,6 +46,8 @@ class OCRResponse(BaseModel):
     success: bool
     filename: str
     extracted_data: Optional[ExtractedPaymentData] = None
+    cache_hit: bool = False
+    fast_path: bool = False
     error: Optional[str] = None
 
 

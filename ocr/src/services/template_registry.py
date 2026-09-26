@@ -8,8 +8,9 @@ than the generic fallback patterns.
 
 from __future__ import annotations
 
-import re
 import logging
+import re
+import unicodedata
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Optional
@@ -20,12 +21,28 @@ TEMPLATES_DIR = Path(__file__).parent.parent / "templates"
 LOGGER = logging.getLogger(__name__)
 
 
+def _normalise_match_text(value: str) -> str:
+    """Make template identification tolerant to accents and OCR whitespace."""
+    decomposed = unicodedata.normalize("NFKD", str(value or ""))
+    without_accents = "".join(
+        character
+        for character in decomposed
+        if not unicodedata.combining(character)
+    )
+    return re.sub(r"\s+", " ", without_accents).strip().casefold()
+
+
 class BankTemplate:
     """Represents a single bank receipt template loaded from a YAML file."""
 
     def __init__(self, data: dict) -> None:
         self.id: str = data["id"]
         self.name: str = data["name"]
+        self.aliases: list[str] = [
+            str(alias).strip()
+            for alias in data.get("aliases", [])
+            if str(alias).strip()
+        ]
         self.bank_name: Optional[str] = data.get("bank_name")
         self.payment_type: Optional[str] = data.get("payment_type")  # overrides auto-detect
         # Do not guess fields not present in a template when the document is
@@ -33,8 +50,14 @@ class BankTemplate:
         self.strict_fields: bool = bool(data.get("strict_fields", False))
 
         identify = data.get("identify", {})
-        self._required: list[str] = [kw.lower() for kw in identify.get("required", [])]
-        self._optional: list[str] = [kw.lower() for kw in identify.get("optional", [])]
+        self._required: list[str] = [
+            _normalise_match_text(keyword)
+            for keyword in identify.get("required", [])
+        ]
+        self._optional: list[str] = [
+            _normalise_match_text(keyword)
+            for keyword in identify.get("optional", [])
+        ]
 
         # field_name → list[regex_pattern_str]  (keyword-based extraction)
         self.fields: dict[str, list[str]] = data.get("fields", {})
@@ -51,6 +74,127 @@ class BankTemplate:
         # field_name → {index?, anchor?, extract?}
         self.layout_fields: dict[str, dict] = layout.get("fields", {})
 
+        # Optional OCR execution hints. They are deliberately separate from
+        # field extraction: a template may keep using the generic full-image
+        # OCR while another can opt into a faster, known-layout pass.
+        ocr = data.get("ocr", {})
+        self.ocr_language: Optional[str] = ocr.get("language")
+        self.ocr_psm: Optional[int] = self._safe_int(ocr.get("psm"))
+        self.ocr_max_dimension: Optional[int] = self._safe_dimension(
+            ocr.get("max_dimension")
+        )
+        self.ocr_region: Optional[tuple[float, float, float, float]] = self._normalised_region(
+            ocr.get("content_region")
+        )
+        self.ocr_required_fields: list[str] = [
+            str(field).strip()
+            for field in ocr.get("required_fields", [])
+            if str(field).strip()
+        ]
+        self.ocr_min_confidence: float = self._safe_confidence(
+            ocr.get("min_confidence", 0.55)
+        )
+        self.ocr_field_regions: dict[str, dict] = self._field_regions(
+            ocr.get("field_regions", {})
+        )
+
+    @staticmethod
+    def _safe_int(value) -> Optional[int]:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return None
+        return parsed if 3 <= parsed <= 13 else None
+
+    @staticmethod
+    def _safe_confidence(value) -> float:
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return 0.55
+        return min(max(parsed, 0.0), 1.0)
+
+    @staticmethod
+    def _safe_dimension(value) -> Optional[int]:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return None
+        return parsed if 300 <= parsed <= 4000 else None
+
+    @staticmethod
+    def _normalised_region(value) -> Optional[tuple[float, float, float, float]]:
+        if not isinstance(value, (list, tuple)) or len(value) != 4:
+            return None
+        try:
+            left, top, right, bottom = (float(item) for item in value)
+        except (TypeError, ValueError):
+            return None
+        if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
+            return None
+        return left, top, right, bottom
+
+    @classmethod
+    def _field_regions(cls, value) -> dict[str, dict]:
+        if not isinstance(value, dict):
+            return {}
+        parsed: dict[str, dict] = {}
+        for field, raw_spec in value.items():
+            if not isinstance(raw_spec, dict):
+                continue
+            regions: list[tuple[float, float, float, float]] = []
+            region = cls._normalised_region(raw_spec.get("region"))
+            if region is not None:
+                regions.append(region)
+            raw_regions = raw_spec.get("regions", [])
+            if isinstance(raw_regions, (list, tuple)):
+                for raw_region in raw_regions:
+                    candidate_region = cls._normalised_region(raw_region)
+                    if candidate_region is not None and candidate_region not in regions:
+                        regions.append(candidate_region)
+            if not regions:
+                continue
+            try:
+                scale = min(max(float(raw_spec.get("scale", 1.0)), 1.0), 4.0)
+                contrast = min(max(float(raw_spec.get("contrast", 1.0)), 0.5), 5.0)
+            except (TypeError, ValueError):
+                continue
+            primary_psm = cls._safe_int(raw_spec.get("psm"))
+            psms: list[int] = []
+            if primary_psm is not None:
+                psms.append(primary_psm)
+            raw_psms = raw_spec.get("psms", [])
+            if isinstance(raw_psms, (list, tuple)):
+                for raw_psm in raw_psms:
+                    candidate_psm = cls._safe_int(raw_psm)
+                    if candidate_psm is not None and candidate_psm not in psms:
+                        psms.append(candidate_psm)
+            parsed[str(field)] = {
+                # ``region`` remains available for backwards compatibility;
+                # new templates can supply ordered fallback ``regions``.
+                "region": regions[0],
+                "regions": regions,
+                "psm": primary_psm,
+                "psms": psms,
+                "scale": scale,
+                "contrast": contrast,
+                "whitelist": str(raw_spec.get("whitelist", "")).strip(),
+                "color_threshold": bool(raw_spec.get("color_threshold", False)),
+                "always": bool(raw_spec.get("always", False)),
+                "priority": bool(raw_spec.get("priority", True)),
+            }
+        return parsed
+
+    @property
+    def supports_fast_ocr(self) -> bool:
+        """Whether this template explicitly opted into the single-pass path."""
+        return bool(
+            self.ocr_language
+            or self.ocr_psm
+            or self.ocr_max_dimension
+            or self.ocr_region
+        )
+
     # ------------------------------------------------------------------
     # Matching
     # ------------------------------------------------------------------
@@ -63,7 +207,7 @@ class BankTemplate:
           - 1.0  base (if ALL required keywords found)
           - +0.2 per optional keyword found
         """
-        lower = text.lower()
+        lower = _normalise_match_text(text)
         if not self._required:
             return 0.0
         if not all(kw in lower for kw in self._required):
@@ -191,6 +335,8 @@ class TemplateRegistry:
 
     def __init__(self) -> None:
         self._templates: list[BankTemplate] = []
+        self._templates_by_id: dict[str, BankTemplate] = {}
+        self._revision = 0
         self._load_templates()
 
     @classmethod
@@ -206,11 +352,23 @@ class TemplateRegistry:
     def _load_templates(self) -> None:
         if not TEMPLATES_DIR.exists():
             return
-        for path in sorted(TEMPLATES_DIR.glob("*.yaml")):
+        # Bank families can be grouped in descriptive subdirectories without
+        # changing their stable template ids.
+        for path in sorted(TEMPLATES_DIR.rglob("*.yaml")):
             try:
                 with path.open(encoding="utf-8") as f:
                     data = yaml.safe_load(f)
-                self._templates.append(BankTemplate(data))
+                template = BankTemplate(data)
+                if template.id in self._templates_by_id:
+                    LOGGER.warning("Duplicate OCR template id ignored: %s", template.id)
+                    continue
+                self._templates.append(template)
+                self._templates_by_id[template.id] = template
+                for alias in template.aliases:
+                    if alias in self._templates_by_id:
+                        LOGGER.warning("Duplicate OCR template alias ignored: %s", alias)
+                        continue
+                    self._templates_by_id[alias] = template
                 LOGGER.info("Loaded OCR template: %s", data.get("id"))
             except Exception as exc:  # noqa: BLE001
                 LOGGER.warning("Failed to load OCR template %s: %s", path.name, exc)
@@ -218,6 +376,8 @@ class TemplateRegistry:
     def reload(self) -> None:
         """Reload all templates from disk (useful for hot-reload in development)."""
         self._templates.clear()
+        self._templates_by_id.clear()
+        self._revision += 1
         self._load_templates()
 
     # ------------------------------------------------------------------
@@ -234,6 +394,15 @@ class TemplateRegistry:
                 best_score = score
                 best = tpl
         return best if best_score > 0 else None
+
+    def get_template(self, template_id: str) -> Optional[BankTemplate]:
+        """Return a template by its stable YAML id."""
+        return self._templates_by_id.get((template_id or "").strip())
+
+    @property
+    def cache_version(self) -> str:
+        """Version fragment used to invalidate process-local OCR results."""
+        return f"{self._revision}:{','.join(sorted(self._templates_by_id))}"
 
     @property
     def loaded_templates(self) -> list[str]:

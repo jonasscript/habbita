@@ -1,13 +1,22 @@
+import hashlib
 import io
+import logging
 import re
 import shutil
+import threading
+import time
+from collections import OrderedDict
 from typing import Optional, Tuple
 
 from PIL import Image, ImageEnhance, ImageOps
 
 from src.config.settings import settings
 from src.models.schemas import ExtractedPaymentData, PaymentType
-from src.services.template_registry import template_registry
+from src.services.template_registry import BankTemplate, template_registry
+
+
+LOGGER = logging.getLogger(__name__)
+OCR_CACHE_KEY_VERSION = "receipt-v4-low-contrast-regions"
 
 
 class OCRService:
@@ -17,6 +26,15 @@ class OCRService:
     """
 
     _instance: Optional["OCRService"] = None
+
+    def __init__(self) -> None:
+        # Process-local, bounded cache. Values contain OCR text and structured
+        # fields only; uploaded image bytes are never retained.
+        self._result_cache: OrderedDict[
+            str,
+            tuple[float, ExtractedPaymentData, bool],
+        ] = OrderedDict()
+        self._result_cache_lock = threading.RLock()
 
     # ------------------------------------------------------------------
     # Singleton access
@@ -59,6 +77,260 @@ class OCRService:
     # Core processing
     # ------------------------------------------------------------------
 
+    def scan_payment_receipt(
+        self,
+        image_bytes: bytes,
+        *,
+        template_id: Optional[str] = None,
+        cache_source_bytes: Optional[bytes] = None,
+        bypass_cache: bool = False,
+    ) -> tuple[ExtractedPaymentData, bool, bool]:
+        """
+        Extract one receipt using the result cache and, when explicitly
+        requested, the template's fast OCR settings.
+
+        Returns ``(data, cache_hit, fast_path)``. The generic OCR flow remains
+        the automatic fallback whenever a fast result is incomplete.
+        """
+        template: Optional[BankTemplate] = None
+        if template_id:
+            template = template_registry.get_template(template_id)
+            if template is None:
+                raise ValueError(f"Unknown OCR template: {template_id}")
+
+        cache_key = self._result_cache_key(
+            cache_source_bytes if cache_source_bytes is not None else image_bytes,
+            template_id,
+        )
+        if bypass_cache:
+            self._remove_cached_result(cache_key)
+        else:
+            cached = self._get_cached_result(cache_key)
+            if cached is not None:
+                cached_result, cached_fast_path = cached
+                LOGGER.info("OCR cache hit template=%s", template_id or "auto")
+                return cached_result, True, cached_fast_path
+
+        started = time.perf_counter()
+        fast_path = False
+        fell_back = False
+
+        if template is not None and template.supports_fast_ocr:
+            fast_path = True
+            raw_text, confidence, sorted_blocks, img_dims = self._process_template_image(
+                image_bytes,
+                template,
+            )
+            extracted = self.extract_payment_data(
+                raw_text,
+                confidence,
+                sorted_blocks,
+                img_dims,
+                template=template,
+            )
+            if not self._is_valid_fast_result(extracted, template):
+                fell_back = True
+                raw_text, confidence, sorted_blocks, img_dims = self.process_image(image_bytes)
+                # Do not force a caller-provided template that does not match
+                # the complete OCR text. This protects extraction when a hint
+                # is stale or was selected incorrectly.
+                fallback_template = (
+                    template if template.match_score(raw_text) > 0 else None
+                )
+                extracted = self.extract_payment_data(
+                    raw_text,
+                    confidence,
+                    sorted_blocks,
+                    img_dims,
+                    template=fallback_template,
+                )
+        else:
+            raw_text, confidence, sorted_blocks, img_dims = self.process_image(image_bytes)
+            extraction_template = template
+            if template is not None and template.match_score(raw_text) <= 0:
+                extraction_template = None
+            extracted = self.extract_payment_data(
+                raw_text,
+                confidence,
+                sorted_blocks,
+                img_dims,
+                template=extraction_template,
+            )
+
+        accepted_fast_path = fast_path and not fell_back
+        if self._is_cacheable_result(extracted):
+            self._store_cached_result(cache_key, extracted, accepted_fast_path)
+        else:
+            LOGGER.info(
+                "OCR result not cached because required fields are incomplete template=%s",
+                extracted.matched_template or "none",
+            )
+        LOGGER.info(
+            "OCR completed template=%s matched=%s fast=%s fallback=%s duration_ms=%d",
+            template_id or "auto",
+            extracted.matched_template or "none",
+            fast_path,
+            fell_back,
+            round((time.perf_counter() - started) * 1000),
+        )
+        return self._copy_result(extracted), False, accepted_fast_path
+
+    def get_cached_payment_receipt(
+        self,
+        source_bytes: bytes,
+        *,
+        template_id: Optional[str] = None,
+    ) -> Optional[tuple[ExtractedPaymentData, bool, bool]]:
+        """Look up a raw upload before PDF rendering/image preprocessing."""
+        cache_key = self._result_cache_key(source_bytes, template_id)
+        cached = self._get_cached_result(cache_key)
+        if cached is None:
+            return None
+        result, fast_path = cached
+        LOGGER.info("OCR pre-process cache hit template=%s", template_id or "auto")
+        return result, True, fast_path
+
+    def _process_template_image(
+        self,
+        image_bytes: bytes,
+        template: BankTemplate,
+    ) -> Tuple[str, float, list, tuple]:
+        """Run one OCR pass using layout hints from a known template."""
+        image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        if template.ocr_region:
+            image = self._crop_normalised_region(image, template.ocr_region)
+        if template.ocr_max_dimension and max(image.size) > template.ocr_max_dimension:
+            ratio = template.ocr_max_dimension / max(image.size)
+            image = image.resize(
+                (
+                    max(1, round(image.width * ratio)),
+                    max(1, round(image.height * ratio)),
+                ),
+                Image.LANCZOS,
+            )
+
+        config = settings.OCR_TESSERACT_CONFIG
+        if template.ocr_psm is not None:
+            config = re.sub(r"(?:^|\s)--psm\s+\d+", "", config).strip()
+            config = f"{config} --psm {template.ocr_psm}".strip()
+
+        full_text, confidence, blocks, dimensions, _word_count = self._run_tesseract(
+            image,
+            block_level="line",
+            language=template.ocr_language or settings.OCR_TESSERACT_LANG,
+            config=config,
+        )
+        return full_text, round(confidence, 4), blocks, dimensions
+
+    @staticmethod
+    def _crop_normalised_region(
+        image: Image.Image,
+        region: tuple[float, float, float, float],
+    ) -> Image.Image:
+        left, top, right, bottom = region
+        width, height = image.size
+        return image.crop((
+            round(width * left),
+            round(height * top),
+            round(width * right),
+            round(height * bottom),
+        ))
+
+    @staticmethod
+    def _is_valid_fast_result(
+        extracted: ExtractedPaymentData,
+        template: BankTemplate,
+    ) -> bool:
+        if template.match_score(extracted.raw_text) <= 0:
+            return False
+        if extracted.confidence_score < template.ocr_min_confidence:
+            return False
+        return all(
+            bool(getattr(extracted, field, None))
+            for field in template.ocr_required_fields
+        )
+
+    def _result_cache_key(self, image_bytes: bytes, template_id: Optional[str]) -> str:
+        digest = hashlib.sha256()
+        digest.update(OCR_CACHE_KEY_VERSION.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(image_bytes)
+        digest.update(b"\0")
+        digest.update((template_id or "auto").encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(template_registry.cache_version.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(settings.OCR_TESSERACT_LANG.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(settings.OCR_TESSERACT_CONFIG.encode("utf-8"))
+        return digest.hexdigest()
+
+    @staticmethod
+    def _is_cacheable_result(extracted: ExtractedPaymentData) -> bool:
+        if not extracted.matched_template or not extracted.amount:
+            return False
+        template = template_registry.get_template(extracted.matched_template)
+        if template is None:
+            return False
+        return all(
+            bool(getattr(extracted, field, None))
+            for field in template.ocr_required_fields
+        )
+
+    def _get_cached_result(
+        self,
+        cache_key: str,
+    ) -> Optional[tuple[ExtractedPaymentData, bool]]:
+        max_entries = max(0, settings.OCR_CACHE_MAX_ENTRIES)
+        ttl_seconds = max(0, settings.OCR_CACHE_TTL_SECONDS)
+        if max_entries == 0 or ttl_seconds == 0:
+            return None
+
+        now = time.monotonic()
+        with self._result_cache_lock:
+            cached = self._result_cache.get(cache_key)
+            if cached is None:
+                return None
+            expires_at, result, fast_path = cached
+            if expires_at <= now:
+                self._result_cache.pop(cache_key, None)
+                return None
+            self._result_cache.move_to_end(cache_key)
+            return self._copy_result(result), fast_path
+
+    def _store_cached_result(
+        self,
+        cache_key: str,
+        result: ExtractedPaymentData,
+        fast_path: bool,
+    ) -> None:
+        max_entries = max(0, settings.OCR_CACHE_MAX_ENTRIES)
+        ttl_seconds = max(0, settings.OCR_CACHE_TTL_SECONDS)
+        if max_entries == 0 or ttl_seconds == 0:
+            return
+
+        with self._result_cache_lock:
+            self._result_cache[cache_key] = (
+                time.monotonic() + ttl_seconds,
+                self._copy_result(result),
+                fast_path,
+            )
+            self._result_cache.move_to_end(cache_key)
+            while len(self._result_cache) > max_entries:
+                self._result_cache.popitem(last=False)
+
+    def _remove_cached_result(self, cache_key: str) -> None:
+        with self._result_cache_lock:
+            self._result_cache.pop(cache_key, None)
+
+    def clear_result_cache(self) -> None:
+        with self._result_cache_lock:
+            self._result_cache.clear()
+
+    @staticmethod
+    def _copy_result(result: ExtractedPaymentData) -> ExtractedPaymentData:
+        return result.model_copy(deep=True)
+
     def process_image(
         self,
         image_bytes: bytes,
@@ -89,6 +361,50 @@ class OCRService:
             if self._ocr_score(enhanced_result) > self._ocr_score(current_result):
                 full_text, avg_confidence, sorted_blocks, img_dims, word_count = enhanced_result
 
+        retried_fields: set[str] = set()
+        detected_template = template_registry.find_best_template(full_text)
+        if block_level == "line" and detected_template and detected_template.ocr_field_regions:
+            (
+                full_text,
+                avg_confidence,
+                sorted_blocks,
+                word_count,
+                retried_fields,
+            ) = self._apply_template_field_regions(
+                image,
+                detected_template,
+                full_text,
+                avg_confidence,
+                sorted_blocks,
+                word_count,
+            )
+
+        # This format places the low-contrast date in a known card. Try that
+        # small region before the generic full-image contrast retry.
+        if (
+            block_level == "line"
+            and "date" not in retried_fields
+            and detected_template is not None
+            and detected_template.id in {
+                "banco_guayaquil_transferencia_tarjeta",
+                "banco_guayaquil_transferencia_instituciones",
+            }
+            and self._is_guayaquil_transfer_card(full_text)
+        ):
+            card = self._crop_guayaquil_transfer_card(image)
+            retry_text, retry_confidence, retry_blocks, _retry_dims, retry_word_count = self._run_tesseract(
+                card,
+                block_level=block_level,
+            )
+            if self._contains_date_candidate(retry_text):
+                # The low-contrast date is commonly misread in the full image
+                # even when it looks syntactically valid. Put the focused card
+                # pass first so field extraction uses its value.
+                full_text = self._merge_ocr_lines(retry_text, full_text)
+                sorted_blocks = self._merge_blocks(sorted_blocks, retry_blocks)
+                word_count = max(word_count, retry_word_count)
+                avg_confidence = max(avg_confidence, retry_confidence)
+
         # Mobile receipts often render secondary labels like Fecha in light
         # grey. A contrast pass recovers those labels without replacing the
         # primary OCR result used by amount/account templates.
@@ -96,18 +412,6 @@ class OCRService:
             enhanced = ImageEnhance.Contrast(image.convert("L")).enhance(2.0)
             retry_text, retry_confidence, retry_blocks, _retry_dims, retry_word_count = self._run_tesseract(
                 enhanced,
-                block_level=block_level,
-            )
-            if self._contains_date_candidate(retry_text):
-                full_text = self._merge_ocr_lines(full_text, retry_text)
-                sorted_blocks = self._merge_blocks(sorted_blocks, retry_blocks)
-                word_count = max(word_count, retry_word_count)
-                avg_confidence = max(avg_confidence, retry_confidence)
-
-        if block_level == "line" and self._is_guayaquil_institutions(full_text) and self._may_need_date_retry(full_text):
-            card = self._crop_guayaquil_institutions_card(image)
-            retry_text, retry_confidence, retry_blocks, _retry_dims, retry_word_count = self._run_tesseract(
-                card,
                 block_level=block_level,
             )
             if self._contains_date_candidate(retry_text):
@@ -133,11 +437,153 @@ class OCRService:
 
         return full_text, round(avg_confidence, 4), sorted_blocks, img_dims
 
+    def _apply_template_field_regions(
+        self,
+        image: Image.Image,
+        template: BankTemplate,
+        full_text: str,
+        avg_confidence: float,
+        sorted_blocks: list,
+        word_count: int,
+    ) -> tuple[str, float, list, int, set[str]]:
+        """Retry difficult fields using small regions declared by the YAML."""
+        applied: set[str] = set()
+        for field, spec in template.ocr_field_regions.items():
+            if not spec["always"] and template.extract_field(field, full_text) is not None:
+                continue
+
+            base_config = re.sub(
+                r"(?:^|\s)--psm\s+\d+",
+                "",
+                settings.OCR_TESSERACT_CONFIG,
+            ).strip()
+            psms = spec.get("psms") or [spec["psm"]]
+            configs: list[str] = []
+            for psm in psms:
+                config = base_config
+                if psm is not None:
+                    config = f"{config} --psm {psm}".strip()
+                if spec["whitelist"]:
+                    config = (
+                        f"{config} -c tessedit_char_whitelist={spec['whitelist']}"
+                    ).strip()
+                configs.append(config)
+
+            retry_result = None
+            for region in spec.get("regions", [spec["region"]]):
+                raw_crop = self._crop_normalised_region(image, region)
+                for crop in self._field_region_variants(raw_crop, spec):
+                    for config in configs:
+                        candidate = self._run_tesseract(
+                            crop,
+                            block_level="line",
+                            language=template.ocr_language or settings.OCR_TESSERACT_LANG,
+                            config=config,
+                        )
+                        if template.extract_field(field, candidate[0]) is not None:
+                            retry_result = candidate
+                            break
+                    if retry_result is not None:
+                        break
+                if retry_result is not None:
+                    break
+
+            if retry_result is None:
+                continue
+
+            retry_text, retry_confidence, retry_blocks, _dims, retry_words = retry_result
+
+            if spec["priority"]:
+                full_text = self._merge_ocr_lines(retry_text, full_text)
+            else:
+                full_text = self._merge_ocr_lines(full_text, retry_text)
+            sorted_blocks = self._merge_blocks(sorted_blocks, retry_blocks)
+            avg_confidence = max(avg_confidence, retry_confidence)
+            word_count = max(word_count, retry_words)
+            applied.add(field)
+
+        return full_text, avg_confidence, sorted_blocks, word_count, applied
+
+    @staticmethod
+    def _field_region_variants(image: Image.Image, spec: dict) -> list[Image.Image]:
+        """Build progressively stronger variants for faint text on colour cards."""
+        scale = spec["scale"]
+        contrast = spec["contrast"]
+
+        def prepare(candidate: Image.Image) -> Image.Image:
+            if scale > 1:
+                candidate = candidate.resize(
+                    (
+                        max(1, round(candidate.width * scale)),
+                        max(1, round(candidate.height * scale)),
+                    ),
+                    Image.LANCZOS,
+                )
+            if contrast != 1:
+                candidate = ImageEnhance.Contrast(candidate).enhance(contrast)
+            return candidate
+
+        # Banco Guayaquil prints the date as pale pink over magenta. The green
+        # channel provides substantially more separation than normal RGB or
+        # luminance, while the first variants remain suitable for other banks.
+        grayscale = ImageOps.autocontrast(image.convert("L"), cutoff=1)
+        # Text on a normal white section is best read before colour-channel
+        # experiments. A numeric whitelist identifies coloured card fields,
+        # for which the thresholded variants should keep priority.
+        binary_gray = grayscale.point([
+            0 if value < 180 else 255
+            for value in range(256)
+        ])
+        base_variants = (
+            prepare(image.copy()),
+            prepare(grayscale),
+            prepare(binary_gray),
+        )
+        use_color_threshold = bool(spec.get("color_threshold", False))
+        variants: list[Image.Image] = [] if use_color_threshold else list(base_variants)
+        if image.mode == "RGB":
+            green = ImageOps.autocontrast(image.getchannel("G"), cutoff=1)
+            histogram = image.getchannel("G").histogram()
+            target = sum(histogram) * 0.90
+            accumulated = 0
+            percentile = 0
+            for percentile, count in enumerate(histogram):
+                accumulated += count
+                if accumulated >= target:
+                    break
+            threshold = max(55, min(150, percentile + 8))
+            binary = image.getchannel("G").point([
+                0 if value >= threshold else 255
+                for value in range(256)
+            ])
+            # Prefer the colour-thresholded variants: normal contrast can
+            # confuse a diagonal background stripe with the digit 6/8 and
+            # produce a plausible but incorrect year.
+            variants.extend((prepare(binary), prepare(ImageOps.invert(binary))))
+            variants.extend((prepare(green), prepare(ImageOps.invert(green))))
+        if use_color_threshold:
+            variants.extend(base_variants)
+        return variants
+
     @staticmethod
     def _may_need_date_retry(text: str) -> bool:
         if re.search(r"\b\d{1,2}[/\-\.]\d{1,2}[/\-\.]\d{2,4}\b", text):
             return False
         if re.search(r"\b\d{4}/[A-ZÁÉÍÓÚÑ]{3}/\d{2}\b", text, re.IGNORECASE):
+            return False
+        if re.search(
+            r"\b(?:E[l1]\s*)?\d{1,2}\s+(?:de\s+)?(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto"
+            r"|septiembre|octubre|noviembre|diciembre)\s+(?:de\s+)?\d{4}\b",
+            text,
+            re.IGNORECASE,
+        ):
+            return False
+        if re.search(
+            r"\b\d{1,2}\s+(?:ene|feb|mar|abr|may|jun|jul|ago|sep|sept|oct|nov|dic)"
+            r"[a-záéíóúñ]*\.?\s+\d{4}\b",
+            text,
+            re.IGNORECASE,
+        ):
             return False
         return True
 
@@ -153,16 +599,28 @@ class OCRService:
 
     @staticmethod
     def _merge_ocr_lines(primary: str, secondary: str) -> str:
+        def normalise(line: str) -> str:
+            return re.sub(r"\s+", " ", line.strip()).lower()
+
+        # Preserve repeated lines within each OCR source. They can represent
+        # distinct fields (for example, the same person as sender and receiver).
+        # Only suppress lines from the secondary pass that were already
+        # supplied by the primary pass.
         lines: list[str] = []
-        seen: set[str] = set()
-        for line in (primary or "").splitlines() + (secondary or "").splitlines():
+        primary_keys: set[str] = set()
+        for line in (primary or "").splitlines():
             cleaned = line.strip()
             if not cleaned:
                 continue
-            key = re.sub(r"\s+", " ", cleaned).lower()
-            if key in seen:
+            lines.append(cleaned)
+            primary_keys.add(normalise(cleaned))
+
+        for line in (secondary or "").splitlines():
+            cleaned = line.strip()
+            if not cleaned:
                 continue
-            seen.add(key)
+            if normalise(cleaned) in primary_keys:
+                continue
             lines.append(cleaned)
         return "\n".join(lines)
 
@@ -184,12 +642,27 @@ class OCRService:
         return merged
 
     @staticmethod
-    def _is_guayaquil_institutions(text: str) -> bool:
+    def _is_guayaquil_transfer_card(text: str) -> bool:
         upper = (text or "").upper()
-        return "TRANSFERENCIA A OTRAS INSTITUCIONES" in upper and "FINANCIERAS" in upper
+        stable_card_markers = (
+            bool(re.search(
+                r"TRANSFERENCIA\s+LLEGAR[ÁA]\s+DE\s+FORMA\s+INMEDIATA",
+                upper,
+            ))
+            and "VALOR DEBITADO" in upper
+        )
+        institutions = (
+            "TRANSFERENCIA A OTRAS INSTITUCIONES" in upper
+            and "FINANCIERAS" in upper
+        )
+        internal_accounts = bool(re.search(
+            r"TRANSFERENCIA\s+INTERNA\s+OTRAS\s+(?:CTAS|CUENTAS)",
+            upper,
+        ))
+        return stable_card_markers or institutions or internal_accounts
 
     @staticmethod
-    def _crop_guayaquil_institutions_card(image: Image.Image) -> Image.Image:
+    def _crop_guayaquil_transfer_card(image: Image.Image) -> Image.Image:
         width, height = image.size
         return image.crop((
             int(width * 0.03),
@@ -198,7 +671,14 @@ class OCRService:
             int(height * 0.41),
         ))
 
-    def _run_tesseract(self, image: Image.Image, *, block_level: str) -> Tuple[str, float, list, tuple, int]:
+    def _run_tesseract(
+        self,
+        image: Image.Image,
+        *,
+        block_level: str,
+        language: Optional[str] = None,
+        config: Optional[str] = None,
+    ) -> Tuple[str, float, list, tuple, int]:
         pytesseract = self._configure_tesseract()
         if block_level not in {"line", "word"}:
             raise ValueError("block_level must be 'line' or 'word'.")
@@ -206,8 +686,8 @@ class OCRService:
         try:
             data = pytesseract.image_to_data(
                 image,
-                lang=settings.OCR_TESSERACT_LANG,
-                config=settings.OCR_TESSERACT_CONFIG,
+                lang=language or settings.OCR_TESSERACT_LANG,
+                config=config or settings.OCR_TESSERACT_CONFIG,
                 output_type=pytesseract.Output.DICT,
                 timeout=settings.OCR_TIMEOUT_SECONDS,
             )
@@ -543,8 +1023,10 @@ class OCRService:
         confidence: float,
         sorted_blocks: list | None = None,
         img_dims: tuple | None = None,
+        *,
+        template: Optional[BankTemplate] = None,
     ) -> ExtractedPaymentData:
-        template = template_registry.find_best_template(raw_text)
+        template = template or template_registry.find_best_template(raw_text)
 
         def _get(field: str, fallback):
             """
@@ -596,8 +1078,8 @@ class OCRService:
             origin_account=_get("origin_account", self._extract_origin_account),
             destination_account=_get("destination_account", self._extract_destination_account),
             bank=bank,
-            sender_name=_get("sender_name", self._extract_sender),
-            receiver_name=_get("receiver_name", self._extract_receiver),
+            sender_name=self._clean_party_name(_get("sender_name", self._extract_sender)),
+            receiver_name=self._clean_party_name(_get("receiver_name", self._extract_receiver)),
             confidence_score=confidence,
             matched_template=template.id if template else None,
         )
@@ -658,6 +1140,21 @@ class OCRService:
             return None
         cleaned = re.sub(r"\s+", " ", value).strip()
         cleaned = re.sub(r"^(?:E[l1]\s*)?(?=\d{1,2}\s+de\s+)", "", cleaned, flags=re.IGNORECASE)
+        # Tesseract can merge the preposition with a month ("dejunio").
+        cleaned = re.sub(
+            r"\bde(?=enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)",
+            "de ",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        return cleaned or None
+
+    @staticmethod
+    def _clean_party_name(value: Optional[str]) -> Optional[str]:
+        """Return names as one field even when narrow receipts wrap a line."""
+        if not value:
+            return None
+        cleaned = re.sub(r"\s+", " ", value).strip()
         return cleaned or None
 
     def _extract_reference(self, text: str) -> Optional[str]:
@@ -697,6 +1194,9 @@ class OCRService:
 
     def _extract_bank(self, text: str) -> Optional[str]:
         bank_keywords = [
+            # Ecuador
+            "Banco Guayaquil", "Banco Pichincha", "Banco del Pacífico",
+            "Banco Bolivariano", "JEP",
             # Mexico
             "BBVA", "Bancomer", "Banamex", "Citibanamex", "Santander", "HSBC",
             "Banorte", "Scotiabank", "Inbursa", "Banco Azteca", "Azteca",
@@ -714,7 +1214,9 @@ class OCRService:
             # Generic
             "Transferencia STP",
         ]
-        text_upper = text.upper()
+        # Logos and narrow screenshots frequently split the bank name across
+        # lines (for example, "Banco\nGuayaquil").
+        text_upper = re.sub(r"\s+", " ", text.upper())
         for bank in bank_keywords:
             if bank.upper() in text_upper:
                 return bank

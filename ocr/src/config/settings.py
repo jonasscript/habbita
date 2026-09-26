@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     OCR_TESSERACT_CMD: str = ""
     OCR_TIMEOUT_SECONDS: int = 8
     OCR_MAX_DIM: int = 1600
+    # Exact-result cache. It stores only the extracted text/data, never the
+    # uploaded image. Set either value to 0 to disable it.
+    OCR_CACHE_MAX_ENTRIES: int = 128
+    OCR_CACHE_TTL_SECONDS: int = 3600
 
     # Upload limits
     MAX_FILE_SIZE_MB: int = 10

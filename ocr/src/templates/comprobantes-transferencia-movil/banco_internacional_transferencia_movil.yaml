@@ -1,0 +1,55 @@
+# Comprobante generado desde la app móvil de Banco Internacional.
+
+id: banco_internacional_transferencia_movil
+name: Banco Internacional - Transferencia exitosa (App móvil)
+bank_name: Banco Internacional
+payment_type: transfer
+strict_fields: true
+
+ocr:
+  language: spa
+  psm: 4
+  min_confidence: 0.60
+  required_fields:
+    - amount
+    - date
+    - reference_number
+    - origin_account
+    - destination_account
+    - sender_name
+    - receiver_name
+
+defaults:
+  currency: USD
+
+identify:
+  required:
+    - "Transferencia Exitosa"
+    - "No. de comprobante"
+    - "Beneficiario"
+  optional:
+    - "Banco Internacional"
+    - "Institución Financiera"
+    - "Origen"
+
+fields:
+  amount:
+    - "Monto\\s*(?:\\r?\\n)?\\s*[S$]?\\s*([\\d,.]+)"
+
+  date:
+    - "Fecha\\s+y\\s+Hora\\s*(?:\\r?\\n)?\\s*(\\d{2}/\\d{2}/\\d{4})"
+
+  reference_number:
+    - "No\\.?\\s+de\\s+comprobante\\s*(?:\\r?\\n)?\\s*(\\d{6,20})"
+
+  origin_account:
+    - "Origen.*?N[uú]mero\\s+de\\s+Cuenta\\s*(?:\\r?\\n)?\\s*([0-9Xx*]{6,24})"
+
+  destination_account:
+    - "Beneficiario.*?N[uú]mero\\s+de\\s+Cuenta\\s*(?:\\r?\\n)?\\s*([0-9Xx*]{6,24})"
+
+  sender_name:
+    - "Origen.*?Nombre\\s*(?:\\r?\\n)?\\s*([^\\r\\n]{3,100})\\s*\\r?\\n\\s*N[uú]mero\\s+de\\s+Cuenta"
+
+  receiver_name:
+    - "Beneficiario.*?Nombre\\s*(?:\\r?\\n)?\\s*([^\\r\\n]{3,100})\\s*\\r?\\n\\s*Instituci[oó]n\\s+Financiera"

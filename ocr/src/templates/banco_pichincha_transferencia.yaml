@@ -18,6 +18,19 @@ name: Banco Pichincha - Transferencia Digital (App)
 bank_name: Banco Pichincha
 payment_type: transfer
 
+ocr:
+  language: spa
+  psm: 4
+  min_confidence: 0.65
+  required_fields:
+    - amount
+    - date
+    - reference_number
+    - origin_account
+    - destination_account
+    - sender_name
+    - receiver_name
+
 identify:
   required:
     - "BANCO PICHINCHA"
@@ -54,11 +67,16 @@ fields:
     - "N.?\\s*de\\s*comprobante\\s*\\n\\s*(\\d{5,15})"
 
   origin_account:
+    # Compact receipt: "Cuenta origen * 5304". Only the visible last digits
+    # exist in the document, so do not require a full/masked account here.
+    - "Cuenta\\s+origen[^\\r\\n\\d]*([0-9]{4,20})"
     # Bajo "Cuenta origen" → "Número de cuenta   ******7834"
     - "Cuenta\\s+origen.{0,120}N[uú]mero\\s+de\\s+cuenta[:\\s]*([*\\d]{6,20})"
     - "Cuenta\\s*\\n\\s*origen\\s*\\n\\s*([*\\d]{4,20})"
 
   destination_account:
+    # Compact receipt: OCR may read the mask as a quote: "Cuenta destino “0356".
+    - "Cuenta\\s+destino[^\\r\\n\\d]*([0-9]{4,20})"
     # Bajo "Cuenta destino" → "Número de cuenta   ******5920"
     - "Cuenta\\s+destino.{0,200}N[uú]mero\\s+de\\s+cuenta[:\\s]*([*\\d]{6,20})"
     - "Cuenta\\s+destino\\s*\\n\\s*([*\\d]{4,20})"

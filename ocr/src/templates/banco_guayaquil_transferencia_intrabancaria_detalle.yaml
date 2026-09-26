@@ -7,6 +7,18 @@ bank_name: Banco Guayaquil
 payment_type: transfer
 strict_fields: true
 
+ocr:
+  language: spa
+  psm: 11
+  max_dimension: 700
+  content_region: [0.03, 0.12, 0.97, 0.82]
+  min_confidence: 0.65
+  required_fields:
+    - amount
+    - date
+    - reference_number
+    - receiver_name
+
 defaults:
   currency: USD
 

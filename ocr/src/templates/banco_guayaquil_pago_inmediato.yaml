@@ -1,0 +1,87 @@
+# Nuevo comprobante vertical "Pago inmediato" de la app Banco Guayaquil.
+#
+# Estructura visible:
+#   17/09/2026 23:03
+#   $19.11
+#   Monto enviado
+#   Pago inmediato
+#   De Macias Lopez Sergio Jona...
+#   AHO •••4417
+#   Para Riocargo Express
+#   CTE •••6758
+#   BANCO PICHINCHA
+#   ID de transacción 0000997154
+
+id: banco_guayaquil_pago_inmediato
+name: Banco Guayaquil - Pago inmediato
+bank_name: Banco Guayaquil
+payment_type: transfer
+strict_fields: true
+
+ocr:
+  language: spa
+  psm: 4
+  min_confidence: 0.60
+  required_fields:
+    - amount
+    - date
+    - reference_number
+    - origin_account
+    - destination_account
+    - sender_name
+    - receiver_name
+  field_regions:
+    reference_number:
+      # El identificador está en gris claro al final del comprobante.
+      region: [0.07, 0.86, 0.95, 0.95]
+      psm: 6
+      scale: 2
+      contrast: 1.7
+      always: false
+      priority: false
+
+defaults:
+  currency: USD
+
+identify:
+  required:
+    - "Monto enviado"
+    - "Pago inmediato"
+  optional:
+    - "ID de transacción"
+    - "Banco Guayaquil"
+    - "Motivo"
+    - "BANCO PICHINCHA"
+
+fields:
+  amount:
+    # El símbolo "$" puede llegar como "S" en la lectura OCR.
+    - "(?:^|\\n)[ \\t]*[S$][ \\t]*([\\d,.]+)[ \\t]*\\n[ \\t]*Monto\\s+enviado"
+    - "Monto\\s+enviado[ \\t:]*[S$]?[ \\t]*([\\d,.]+)"
+
+  date:
+    - "\\b(\\d{2}/\\d{2}/\\d{4})[ \\t]+\\d{2}[.:]\\d{2}\\b"
+    - "\\b(\\d{2}/\\d{2}/\\d{4})\\b"
+
+  reference_number:
+    - "ID\\s+de\\s+transacci[oó]n[ \\t:]*(?:\\r?\\n[ \\t]*)?(\\d{6,20})"
+    # Respaldo para la lectura focalizada de la franja inferior.
+    - "(?:^|\\n)[ \\t]*(\\d{8,20})[ \\t]*(?:$|\\n)"
+
+  origin_account:
+    # El documento solo expone los cuatro últimos dígitos: "AHO •••4417".
+    - "(?:AHO|AHORROS)[^\\r\\n\\d]*(\\d{4})"
+
+  destination_account:
+    # El documento solo expone los cuatro últimos dígitos: "CTE •••6758".
+    - "(?:CTE|CORRIENTE)[^\\r\\n\\d]*(\\d{4})"
+
+  sender_name:
+    # El icono y las iniciales de la izquierda pueden convertirse en ruido
+    # antes de "De": "E De Lozada..." o "IM De Macias...". El contexto de
+    # Pago inmediato + AHO evita confundirlo con "ID de transacción".
+    - "Pago\\s+inmediato[^\\r\\n]*\\r?\\n[^\\r\\n]*?\\bDe[ \\t]+([^\\r\\n]{3,80})\\r?\\n[^\\r\\n]*(?:AHO|AHORROS)"
+    - "(?:^|\\n)[ \\t]*(?:(?!ID\\b)[^\\s\\r\\n]{1,3}[ \\t]+)?De[ \\t]+([^\\r\\n]{3,80})"
+
+  receiver_name:
+    - "(?:^|\\n)[ \\t]*Para[ \\t]+([^\\r\\n]{3,80})"

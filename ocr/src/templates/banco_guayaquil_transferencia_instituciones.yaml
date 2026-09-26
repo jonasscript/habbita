@@ -6,6 +6,16 @@ name: Banco Guayaquil - Transferencia a otras instituciones
 bank_name: Banco Guayaquil
 payment_type: transfer
 
+ocr:
+  required_fields:
+    - amount
+    - date
+    - reference_number
+    - origin_account
+    - destination_account
+    - sender_name
+    - receiver_name
+
 identify:
   required:
     - "TRANSFERENCIA A OTRAS INSTITUCIONES"
@@ -24,7 +34,7 @@ fields:
     - "(?:^|\\n)\\$\\s*([\\d,.]+)"
 
   date:
-    - "(\\d{2}/\\d{2}/\\d{4})\\s*[/\\s]+\\d{2}[.:/;]\\d{2}[.:/;]\\d{2}"
+    - "(\\d{2}/\\d{2}/\\d{4})\\s*[./\\s:;-]+\\d{2}[.:/;]\\d{2}[.:/;]\\d{2}"
     - "\\b(\\d{2}/\\d{2}/\\d{4})\\b"
 
   reference_number:

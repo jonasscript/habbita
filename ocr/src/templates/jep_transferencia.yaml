@@ -6,6 +6,24 @@ name: JEP Móvil - Transferencia
 bank_name: JEP
 payment_type: transfer
 
+# When the caller already knows the receipt format, one full-image pass is
+# enough for this stable mobile layout. Missing required fields automatically
+# send the request through the generic multi-pass fallback.
+ocr:
+  language: spa
+  psm: 4
+  max_dimension: 1000
+  content_region: [0.10, 0.02, 0.90, 0.79]
+  min_confidence: 0.65
+  required_fields:
+    - amount
+    - date
+    - reference_number
+    - origin_account
+    - destination_account
+    - sender_name
+    - receiver_name
+
 identify:
   required:
     # Higher-contrast OCR can merge this as "JEPMóvil".
@@ -22,8 +40,10 @@ defaults:
 
 fields:
   amount:
+    # The payment is the transferred amount. "Valor debitado" includes the
+    # bank fee and must not increase the resident's credited payment.
+    - "Monto\\s*:?\\s*\\n?\\s*\\$?\\s*([\\d,.]+)"
     - "Valor\\s+debitado\\s*:?\\s*\\$?\\s*([\\d,.]+)"
-    - "Monto:\\s*\\n\\s*\\$?\\s*([\\d,.]+)"
 
   date:
     - "Fecha:\\s*\\n\\s*(\\d{2}/\\d{2}/\\d{4})"

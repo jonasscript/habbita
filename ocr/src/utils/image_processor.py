@@ -17,11 +17,17 @@ def preprocess_image(image_bytes: bytes) -> bytes:
 
     if max(image.size) > settings.OCR_MAX_DIM:
         ratio = settings.OCR_MAX_DIM / max(image.size)
-        new_size = (int(image.width * ratio), int(image.height * ratio))
+        new_size = (
+            max(1, int(image.width * ratio)),
+            max(1, int(image.height * ratio)),
+        )
         image = image.resize(new_size, Image.LANCZOS)
 
     buf = io.BytesIO()
-    image.save(buf, format="PNG", optimize=True)
+    # This PNG is consumed immediately by Tesseract and is never sent back to
+    # the client. ``optimize=True`` can spend more CPU compressing large phone
+    # photos than the OCR pass itself, without improving recognition quality.
+    image.save(buf, format="PNG", compress_level=1)
     return buf.getvalue()
 
 

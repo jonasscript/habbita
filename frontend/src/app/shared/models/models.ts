@@ -653,6 +653,8 @@ export interface OcrOwnerMatch {
 export interface OcrScanResult {
   filename: string;
   extractedData: OcrExtractedData;
+  cacheHit?: boolean;
+  fastPath?: boolean;
   matches: OcrOwnerMatch[];
   suggestedMatches?: OcrOwnerMatch[];
 }

@@ -1,4 +1,5 @@
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
+from starlette.concurrency import run_in_threadpool
 
 # Auth is intentionally disabled for the public OCR endpoint.
 # from src.auth.oauth2 import get_current_client
@@ -24,6 +25,15 @@ _ALLOWED_MIME_TYPES = {"image/jpeg", "image/jpg", "image/png", "application/pdf"
 )
 async def scan_payment_receipt(
     file: UploadFile = File(..., description="Receipt image (JPG/PNG) or PDF — max 10 MB"),
+    template_id: str | None = Query(
+        default=None,
+        alias="templateId",
+        description="Optional template id for the single-pass known-layout OCR path.",
+    ),
+    refresh: bool = Query(
+        default=False,
+        description="Ignore a previous result and run OCR again.",
+    ),
     # _client_id: str = Depends(get_current_client),  # Auth disabled: public endpoint.
 ) -> OCRResponse:
     # ── Content-type guard ────────────────────────────────────────────────
@@ -47,23 +57,40 @@ async def scan_payment_receipt(
         )
 
     try:
-        # ── PDF → first page ─────────────────────────────────────────────
-        if content_type == "application/pdf":
-            pages = pdf_to_images(contents)
-            if not pages:
-                raise ValueError("Could not extract any page from the PDF.")
-            image_bytes = preprocess_image(pages[0])
-        else:
-            image_bytes = preprocess_image(contents)
+        def _scan():
+            # PDF rendering, image normalisation and Tesseract are blocking
+            # operations. Keep them outside FastAPI's event-loop thread.
+            if not refresh:
+                cached = ocr_service.get_cached_payment_receipt(
+                    contents,
+                    template_id=template_id,
+                )
+                if cached is not None:
+                    return cached
 
-        # ── OCR ──────────────────────────────────────────────────────────
-        raw_text, confidence, sorted_blocks, img_dims = ocr_service.process_image(image_bytes)
-        extracted = ocr_service.extract_payment_data(raw_text, confidence, sorted_blocks, img_dims)
+            if content_type == "application/pdf":
+                pages = pdf_to_images(contents)
+                if not pages:
+                    raise ValueError("Could not extract any page from the PDF.")
+                image_bytes = preprocess_image(pages[0])
+            else:
+                image_bytes = preprocess_image(contents)
+
+            return ocr_service.scan_payment_receipt(
+                image_bytes,
+                template_id=template_id,
+                cache_source_bytes=contents,
+                bypass_cache=refresh,
+            )
+
+        extracted, cache_hit, fast_path = await run_in_threadpool(_scan)
 
         return OCRResponse(
             success=True,
             filename=file.filename or "unknown",
             extracted_data=extracted,
+            cache_hit=cache_hit,
+            fast_path=fast_path,
         )
 
     except HTTPException:

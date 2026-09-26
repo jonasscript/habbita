@@ -7356,7 +7356,10 @@ router.post('/ocr/scan', authorizeAnyPermission('condo_period_detail.scan_ocr', 
 
   let ocrResponse;
   try {
-    ocrResponse = await fetch(config.ocr.scanUrl, { method: 'POST', body: form });
+    const ocrUrl = new URL(config.ocr.scanUrl);
+    if (req.body.templateId) ocrUrl.searchParams.set('templateId', req.body.templateId);
+    if (req.body.refresh === 'true') ocrUrl.searchParams.set('refresh', 'true');
+    ocrResponse = await fetch(ocrUrl, { method: 'POST', body: form });
   } catch (_) {
     throw new AppError('No fue posible conectar con el servicio OCR', 502);
   }
@@ -7402,6 +7405,8 @@ router.post('/ocr/scan', authorizeAnyPermission('condo_period_detail.scan_ocr', 
   success(res, {
     filename: ocrResult.filename || req.file.originalname,
     extractedData,
+    cacheHit: Boolean(ocrResult.cache_hit),
+    fastPath: Boolean(ocrResult.fast_path),
     matches,
     suggestedMatches,
   });

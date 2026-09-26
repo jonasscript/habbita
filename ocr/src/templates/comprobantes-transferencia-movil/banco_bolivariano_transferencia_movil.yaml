@@ -1,0 +1,57 @@
+# Comprobante generado desde la app móvil de Banco Bolivariano.
+
+id: banco_bolivariano_transferencia_movil
+name: Banco Bolivariano - Transferencia realizada (App móvil)
+bank_name: Banco Bolivariano
+payment_type: transfer
+strict_fields: true
+
+ocr:
+  language: spa
+  psm: 4
+  min_confidence: 0.60
+  required_fields:
+    - amount
+    - date
+    - reference_number
+    - origin_account
+    - destination_account
+    - sender_name
+    - receiver_name
+
+defaults:
+  currency: USD
+
+identify:
+  required:
+    - "Transferencia realizada"
+    - "Servicios financieros"
+    - "Comprobante"
+  optional:
+    - "Banco Bolivariano"
+    - "La transferencia se realizará de inmediato"
+    - "Motivo"
+
+fields:
+  amount:
+    - "Transferencia\\s+realizada[^$S\\d]{0,40}[S$]\\s*([\\d,.]+)"
+    - "(?:^|\\n)\\s*[S$]\\s*([\\d,.]+)"
+
+  date:
+    - "Fecha\\s*(?:\\r?\\n)?\\s*(\\d{1,2}\\s+[a-záéíóú]+\\.?\\s+\\d{4})"
+    - "\\b(\\d{1,2}/\\d{1,2}/\\d{4})\\b"
+
+  reference_number:
+    - "Comprobante\\s*(?:\\r?\\n)?\\s*(\\d{6,20})"
+
+  origin_account:
+    - "(?:^|\\n)\\s*(?:Ahorros|Corriente)[^\\r\\n\\d]*([0-9]{3,4})\\s*-\\s*Banco\\s+Bolivariano"
+
+  destination_account:
+    - "Para\\s*(?:\\r?\\n).*?\\r?\\n\\s*(?:Ahorros|Corriente)[^\\r\\n\\d]*([0-9]{3,4})\\s*-\\s*Banco"
+
+  sender_name:
+    - "(?:^|\\n)\\s*De\\s*(?:\\r?\\n)\\s*([^\\r\\n]{3,100})\\s*\\r?\\n\\s*(?:Ahorros|Corriente)"
+
+  receiver_name:
+    - "(?:^|\\n)\\s*Para\\s*(?:\\r?\\n)\\s*([^\\r\\n]{3,100})\\s*\\r?\\n\\s*(?:Ahorros|Corriente)"

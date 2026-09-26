@@ -117,6 +117,32 @@ curl -X POST http://localhost:8000/ocr/scan \
   -F "file=@comprobante.jpg"
 ```
 
+Si el formato ya es conocido, puede indicarse el `id` del template para usar
+una sola pasada optimizada. Si faltan campos o la confianza es baja, el
+servicio vuelve automáticamente al flujo completo:
+
+```bash
+curl -X POST \
+  "http://localhost:8000/ocr/scan?templateId=jep_transferencia" \
+  -F "file=@comprobante.jpg"
+```
+
+Las lecturas idénticas se guardan temporalmente en un caché LRU local al
+proceso. El caché conserva únicamente el texto y los campos extraídos, no la
+imagen cargada.
+
+Para ignorar expresamente un resultado previo y volver a ejecutar el OCR:
+
+```bash
+curl -X POST \
+  "http://localhost:8000/ocr/scan?refresh=true" \
+  -F "file=@comprobante.jpg"
+```
+
+La respuesta incluye `cache_hit` y `fast_path` para facilitar el diagnóstico.
+Los resultados sin template, sin monto o con campos obligatorios incompletos
+no se almacenan en el caché.
+
 Respuesta:
 
 ```json
@@ -173,6 +199,8 @@ curl -X POST http://localhost:8000/ocr/movements/scan \
 | `OCR_TESSERACT_CMD` | *(vacío)* | Ruta opcional al binario `tesseract` si no está en `PATH` |
 | `OCR_TIMEOUT_SECONDS` | `8` | Timeout máximo por imagen OCR |
 | `OCR_MAX_DIM` | `1600` | Lado máximo de imagen antes de OCR |
+| `OCR_CACHE_MAX_ENTRIES` | `128` | Máximo de resultados OCR en el caché local; `0` lo desactiva |
+| `OCR_CACHE_TTL_SECONDS` | `3600` | Vigencia de cada resultado cacheado; `0` lo desactiva |
 | `MAX_FILE_SIZE_MB` | `10` | Límite de tamaño de archivo para carga |
 
 ---

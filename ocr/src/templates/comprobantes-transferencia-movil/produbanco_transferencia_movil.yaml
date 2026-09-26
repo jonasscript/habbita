@@ -1,0 +1,75 @@
+# Comprobante generado desde la app móvil de Produbanco Grupo Promerica.
+
+id: produbanco_transferencia_movil
+name: Produbanco - Transferencia exitosa (App móvil)
+bank_name: Produbanco
+payment_type: transfer
+strict_fields: true
+
+ocr:
+  language: spa
+  psm: 4
+  min_confidence: 0.60
+  required_fields:
+    - amount
+    - date
+    - reference_number
+    - origin_account
+    - destination_account
+    - sender_name
+    - receiver_name
+  field_regions:
+    origin_account:
+      # Los puntos de la cuenta enmascarada pueden hacer que la lectura general
+      # devuelva "2ee". Se prueban primero los dígitos finales y luego dos
+      # franjas más amplias para tolerar escalados/capturas con distinto margen.
+      region: [0.48, 0.80, 0.82, 0.90]
+      regions:
+        - [0.30, 0.78, 0.90, 0.91]
+        - [0.18, 0.76, 0.96, 0.94]
+      psm: 7
+      psms: [6, 11, 13]
+      scale: 3
+      contrast: 1.8
+      whitelist: "0123456789"
+      always: false
+      priority: true
+
+defaults:
+  currency: USD
+
+identify:
+  required:
+    - "Transferencia exitosa"
+    - "Interbancaria En Línea"
+    - "Comprobante Nro"
+  optional:
+    - "Produbanco"
+    - "Grupo Promerica"
+    - "Cuenta Digital Nro"
+
+fields:
+  amount:
+    - "Transferencia\\s+exitosa[^$S\\d]{0,30}[S$]\\s*([\\d,.]+)"
+    - "(?:^|\\n)\\s*[S$]\\s*([\\d,.]+)"
+
+  date:
+    - "(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\\s+(\\d{1,2}\\s+[a-záéíóú]+\\.?\\s+\\d{4})"
+    - "\\b(\\d{1,2}/\\d{1,2}/\\d{4})\\b"
+
+  reference_number:
+    - "Comprobante\\s+Nro\\.?\\s*(\\d{8,20})"
+
+  origin_account:
+    - "Cuenta\\s+Digital\\s+Nro\\.?[^\\r\\n]*?([0-9]{3,4})\\s*(?:$|\\n)"
+    # Respaldo para el recorte numérico: "2638", "2 638" o "638" → "638".
+    - "(?:^|\\n)\\s*\\d?[^\\r\\n\\d]*(\\d{3})\\s*(?:$|\\n)"
+
+  destination_account:
+    - "(?:Ahorros|Corriente)\\s+Nro\\.?[^\\r\\n]*?([0-9]{3,4})\\s*(?:$|\\n)"
+
+  sender_name:
+    - "(?:^|\\n)\\s*De:\\s*([^\\r\\n]{3,100})"
+
+  receiver_name:
+    - "(?:^|\\n)\\s*Para:\\s*(.*?)\\s*\\r?\\n\\s*Banco\\s+Pichincha"

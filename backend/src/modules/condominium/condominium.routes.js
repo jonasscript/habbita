@@ -23,6 +23,7 @@ const {
   generatePaymentRecordReceiptPdf,
 } = require('../../services/pdf.service');
 const { newId }  = require('../../utils/id');
+const { normalizeDateToIso } = require('../../utils/date-normalization');
 const config     = require('../../config/config');
 
 const MONTHS_ES = [
@@ -73,6 +74,22 @@ let condoConfigCache = null;
 let condoConfigCacheAt = 0;
 let condoPeriodsCache = null;
 let condoPeriodsCacheAt = 0;
+
+function getExternalServiceErrorMessage(payload, fallback) {
+  const value = payload?.error ?? payload?.detail ?? payload?.message;
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (Array.isArray(value)) {
+    const messages = value
+      .map(item => item?.msg || item?.message)
+      .filter(Boolean);
+    if (messages.length) return messages.join('; ');
+  }
+  if (value && typeof value === 'object') {
+    if (typeof value.msg === 'string') return value.msg;
+    if (typeof value.message === 'string') return value.message;
+  }
+  return fallback;
+}
 
 function cloudinaryPathPart(value, fallback = 'archivo') {
   const cleaned = String(value || fallback)
@@ -140,19 +157,23 @@ function nameTokens(value) {
 }
 
 function findOwnerMatches(senderName, payments) {
-  const senderTokens = new Set(nameTokens(senderName));
-  if (!senderTokens.size) return [];
-  return payments.filter(payment => nameTokens(payment.ownerName).some(token => senderTokens.has(token)));
+  const senderTokens = [...new Set(nameTokens(senderName))];
+  if (!senderTokens.length) return [];
+  return payments.filter(payment => {
+    const ownerTokens = new Set(nameTokens(payment.ownerName));
+    const commonTokens = senderTokens.filter(token => ownerTokens.has(token)).length;
+    if (senderTokens.length === 1) return commonTokens === 1;
+    return commonTokens >= 2 && commonTokens / senderTokens.length >= 0.5;
+  });
 }
 
-function numericAmount(value) {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  const normalized = String(value || '').trim().replace(/[$\s]/g, '');
-  if (!normalized) return null;
-  const amount = normalized.includes(',') && normalized.includes('.')
-    ? Number(normalized.replace(/,/g, ''))
-    : Number(normalized.replace(',', '.'));
-  return Number.isFinite(amount) ? amount : null;
+function uniquePaymentsByOwner(payments) {
+  const ownerIds = new Set();
+  return payments.filter(payment => {
+    if (!payment?.ownerId || ownerIds.has(payment.ownerId)) return false;
+    ownerIds.add(payment.ownerId);
+    return true;
+  });
 }
 
 // Las salvaguardas de migración se mantienen para instalaciones antiguas,
@@ -1110,15 +1131,7 @@ function parseMovementDate(value) {
       return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
     }
   }
-  const date = cleanImportText(value);
-  const iso = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-  if (iso) return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
-  const slash = date.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{2,4})$/);
-  if (slash) {
-    const year = slash[3].length === 2 ? `20${slash[3]}` : slash[3];
-    return `${year}-${slash[2].padStart(2, '0')}-${slash[1].padStart(2, '0')}`;
-  }
-  return null;
+  return normalizeDateToIso(value);
 }
 
 function getMovementRowValue(row, names) {
@@ -1273,6 +1286,19 @@ async function loadMovementPatternsForTransactions(transactions) {
     [values]
   );
   return rows;
+}
+
+async function findLearnedSenderMatches(senderName, payments, loadedPatterns = null) {
+  const payerName = cleanImportText(senderName);
+  if (!payerName) return [];
+
+  const transaction = { rawColumns: { payerName } };
+  const patterns = loadedPatterns || await loadMovementPatternsForTransactions([transaction]);
+  return uniquePaymentsByOwner(
+    scoreMovementPatternMatches(transaction, payments, patterns)
+      .filter(candidate => candidate.score >= 2.5)
+      .map(candidate => candidate.payment)
+  );
 }
 
 async function loadExistingBankMovementReferences(periodId) {
@@ -1663,7 +1689,7 @@ async function deleteProofIfUnreferenced(publicId) {
   if (!rows[0].referenced) await deleteFromCloudinary(publicId);
 }
 
-function toOcrOwnerMatch(row) {
+function toOcrOwnerMatch(row, matchReason = null) {
   return {
     paymentId: row.paymentId,
     paymentStatus: row.paymentStatus,
@@ -1676,6 +1702,7 @@ function toOcrOwnerMatch(row) {
       fullName: row.ownerName,
       apartmentNumber: row.apartmentNumber,
     },
+    ...(matchReason ? { matchReason } : {}),
   };
 }
 
@@ -7342,8 +7369,8 @@ router.post('/owners/:id/mora/payments', authorizePermission('condo_morosidad.re
 // ── OCR de comprobantes ────────────────────────────────────────
 
 // POST /condominium/ocr/scan
-// Recibe el archivo desde la web y lo reenvía al servicio OCR. Así el
-// navegador no necesita conocer ni tener acceso a una segunda URL base.
+// Recibe un comprobante y lo reenvía al servicio OCR. La carga masiva crea
+// una petición independiente por archivo para mantener acotado cada trabajo.
 router.post('/ocr/scan', authorizeAnyPermission('condo_period_detail.scan_ocr', 'condo_payments.scan_ocr'), uploadSingle, async (req, res) => {
   if (!req.file) throw new AppError('Archivo requerido', 400);
 
@@ -7370,43 +7397,45 @@ router.post('/ocr/scan', authorizeAnyPermission('condo_period_detail.scan_ocr', 
   } catch (_) {
     throw new AppError('El servicio OCR devolvió una respuesta inválida', 502);
   }
-  if (!ocrResponse.ok || !ocrResult.success) {
-    throw new AppError(ocrResult.error || 'No se pudo leer el comprobante', 422);
+  const ocrPayload = ocrResult?.data && typeof ocrResult.data === 'object'
+    ? ocrResult.data
+    : ocrResult;
+  if (!ocrResponse.ok || ocrResult?.success === false || ocrPayload?.success === false) {
+    const message = getExternalServiceErrorMessage(
+      ocrPayload,
+      getExternalServiceErrorMessage(ocrResult, 'No se pudo leer el comprobante'),
+    );
+    throw new AppError(message, 422);
   }
 
-  const extractedData = ocrResult.extracted_data || {};
+  const rawExtractedData = ocrPayload?.extracted_data || ocrPayload?.extractedData || {};
+  const extractedData = {
+    ...rawExtractedData,
+    // El contrato del backend expone siempre fechas ISO, sin importar el
+    // formato textual producido por el banco o por el OCR.
+    date: normalizeDateToIso(rawExtractedData.date),
+  };
   let matches = [];
   let suggestedMatches = [];
 
-  // El período es opcional para conservar un endpoint OCR reutilizable. Al
-  // recibirlo, la respuesta ya incluye el pago del período que puede confirmarse.
-  if (req.body.periodId) {
-    const { rows } = await query(
-      `SELECT ap.id AS "paymentId", ap.status AS "paymentStatus",
-              ap.aliquot_amount::float AS "aliquotAmount",
-              ap.mora_at_billing::float AS "moraAtBilling",
-              ap.paid_amount::float AS "amountPaid",
-              (ap.aliquot_amount + COALESCE((
-                SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id
-              ), 0))::float AS "totalDue",
-              o.id AS "ownerId", o.name AS "ownerName", o.unit_number AS "apartmentNumber"
-       FROM aliquot_payments ap
-       JOIN condo_owners o ON o.id = ap.owner_id
-       WHERE ap.period_id = $1
-       ORDER BY o.unit_number`,
-      [req.body.periodId]
-    );
-    matches = findOwnerMatches(extractedData.sender_name, rows).map(toOcrOwnerMatch);
-    if (!matches.length) {
-      suggestedMatches = findPaymentAmountMatches(numericAmount(extractedData.amount), rows).map(toOcrOwnerMatch);
-    }
+  if (req.body.periodId && extractedData.sender_name) {
+    const periodPayments = await loadPeriodPaymentMatches(req.body.periodId);
+    const directMatches = uniquePaymentsByOwner(findOwnerMatches(extractedData.sender_name, periodPayments));
+    const learnedMatches = await findLearnedSenderMatches(extractedData.sender_name, periodPayments);
+    const directOwnerIds = new Set(directMatches.map(payment => payment.ownerId));
+    matches = directMatches.map(payment => toOcrOwnerMatch(payment, 'Coincidencia por nombre del remitente'));
+    suggestedMatches = learnedMatches
+      .filter(payment => !directOwnerIds.has(payment.ownerId))
+      .map(payment => toOcrOwnerMatch(payment, 'Propiedad asociada a pagos anteriores de este remitente'));
   }
 
-  success(res, {
-    filename: ocrResult.filename || req.file.originalname,
+  return success(res, {
+    success: true,
+    filename: ocrPayload?.filename || req.file.originalname,
     extractedData,
-    cacheHit: Boolean(ocrResult.cache_hit),
-    fastPath: Boolean(ocrResult.fast_path),
+    cacheHit: Boolean(ocrPayload?.cache_hit ?? ocrPayload?.cacheHit),
+    fastPath: Boolean(ocrPayload?.fast_path ?? ocrPayload?.fastPath),
+    error: null,
     matches,
     suggestedMatches,
   });
@@ -9716,7 +9745,7 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
   const sourceReference = sourceType === 'BANK_MOVEMENT'
     ? movementReferenceFromRow(movementRowData)
     : null;
-  if (sourceType === 'BANK_MOVEMENT') {
+  if (sourceType === 'BANK_MOVEMENT' || data.ocrSenderName) {
     await ensureBankMovementSchema();
   }
   const sourceLabel = sourceType === 'BANK_MOVEMENT'
@@ -9816,6 +9845,16 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
         ownerId: ap.owner_id,
         periodId: ap.period_id,
         movementRowData,
+        registeredBy: req.user.id,
+      });
+    } else if (data.ocrSenderName) {
+      // Los comprobantes confirmados alimentan la misma base de aprendizaje
+      // usada por movimientos. Así un remitente puede sugerir otro predio que
+      // ya pagó anteriormente, sin depender del valor del comprobante.
+      await learnBankMovementPatterns(client, {
+        ownerId: ap.owner_id,
+        periodId: ap.period_id,
+        movementRowData: { payerName: data.ocrSenderName },
         registeredBy: req.user.id,
       });
     }

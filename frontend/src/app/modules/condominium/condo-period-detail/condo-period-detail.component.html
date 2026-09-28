@@ -859,7 +859,7 @@
           <div class="bulk-intro">
             <div>
               <strong>{{ monthName }} {{ period.year }}</strong>
-              <p>Los comprobantes y movimientos se revisan uno por uno. Confirma cada coincidencia antes de registrarla en la alícuota.</p>
+              <p>Procesa hasta 50 comprobantes, uno por petición y con concurrencia controlada. Revisa cada resultado antes de registrarlo en la alícuota.</p>
             </div>
             <label *appCan="periodDetailPermissions.scanOcr" for="detail-bulk-receipts" class="p-button p-component">
               <i class="pi pi-upload p-button-icon p-button-icon-left"></i>
@@ -870,7 +870,7 @@
           </div>
 
           @if (bulkProcessing) {
-            <div class="bulk-processing"><i class="pi pi-spin pi-spinner"></i> Leyendo comprobantes con OCR, uno a la vez…</div>
+            <div class="bulk-processing"><i class="pi pi-spin pi-spinner"></i> Extrayendo la información de los comprobantes…</div>
           }
 
           @if (bulkReceipts.length === 0) {
@@ -926,13 +926,21 @@
                   </td>
                   <td>
                     <div class="flex flex-column gap-2">
-                      <input pInputText type="number" [(ngModel)]="receipt.amount" min="0.01" step="0.01"
-                        class="text-right w-full" placeholder="Monto" />
-                      <input pInputText [(ngModel)]="receipt.paymentDate" class="w-full" placeholder="YYYY-MM-DD" />
-                      @if (!receipt.amount) {
-                        <small class="receipt-warning">Ingresa el valor.</small>
-                      } @else if (!isReceiptDateInPeriod(receipt)) {
-                        <small class="receipt-warning">Fecha fuera del período.</small>
+                      @if (receipt.status === 'queued' || receipt.status === 'scanning') {
+                        <div class="flex flex-column align-items-center justify-content-center gap-2 p-3 border-1 border-blue-200 border-round bg-blue-50 text-blue-700 text-center text-sm font-semibold"
+                          style="min-height:4.5rem">
+                          <i class="pi pi-spin pi-spinner text-xl"></i>
+                          <span>Extrayendo información…</span>
+                        </div>
+                      } @else {
+                        <input pInputText type="number" [(ngModel)]="receipt.amount" min="0.01" step="0.01"
+                          class="text-right w-full" placeholder="Monto" />
+                        <input pInputText [(ngModel)]="receipt.paymentDate" class="w-full" placeholder="YYYY-MM-DD" />
+                        @if (!receipt.amount) {
+                          <small class="receipt-warning">Ingresa el valor.</small>
+                        } @else if (!isReceiptDateInPeriod(receipt)) {
+                          <small class="receipt-warning">Fecha fuera del período.</small>
+                        }
                       }
                     </div>
                   </td>
@@ -960,8 +968,10 @@
                           [appendTo]="'body'">
                         </button>
                       </div>
+                    } @else if (receipt.status === 'queued' || receipt.status === 'scanning') {
+                      <span class="text-color-secondary text-sm">Buscando coincidencias por remitente…</span>
                     } @else {
-                      <span class="receipt-warning"><i class="pi pi-exclamation-triangle"></i> Sin coincidencias por patrón, nombre o monto.</span>
+                      <span class="receipt-warning"><i class="pi pi-exclamation-triangle"></i> Sin coincidencias por nombre del remitente.</span>
                     }
 
                     @if (receipt.showManualAssignment) {
@@ -1053,7 +1063,12 @@
             <ng-template pTemplate="body" let-candidate>
               <tr>
                 <td><strong>{{ unitDisplay(candidate.owner.apartmentNumber) }}</strong></td>
-                <td>{{ candidate.owner.fullName }}</td>
+                <td>
+                  {{ candidate.owner.fullName }}
+                  @if (candidate.matchReason) {
+                    <small class="block text-color-secondary mt-1">{{ candidate.matchReason }}</small>
+                  }
+                </td>
                 <td>{{ candidatePaymentPending(candidate) | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
                 <td>
                   <p-tag [value]="candidate.paymentStatus === 'PAID' ? 'Pagado' : 'Pendiente'"
@@ -1073,6 +1088,25 @@
           </p-table>
         </div>
       }
+    </p-dialog>
+
+    <p-dialog [(visible)]="showBulkReadComplete" header="Comprobantes leídos" [modal]="true"
+      [style]="{ width: '460px', maxWidth: '94vw' }" [draggable]="false" [appendTo]="'body'">
+      <div class="flex align-items-start gap-3 py-2">
+        <i class="pi pi-check-circle text-green-600 text-3xl"></i>
+        <div>
+          <strong class="block text-900">Lectura OCR finalizada</strong>
+          <p class="mt-2 mb-2 text-color-secondary line-height-3">Por favor, verifica los datos extraídos y las coincidencias antes de confirmar cada pago.</p>
+          <small class="text-color-secondary">
+            {{ bulkReadCompletedCount }} leído(s) correctamente
+            @if (bulkReadErrorCount) { · {{ bulkReadErrorCount }} con error }
+          </small>
+        </div>
+      </div>
+      <ng-template pTemplate="footer">
+        <button pButton type="button" label="Entendido" icon="pi pi-check"
+          (click)="showBulkReadComplete = false"></button>
+      </ng-template>
     </p-dialog>
 
     <!-- Diálogo de cargos adicionales -->

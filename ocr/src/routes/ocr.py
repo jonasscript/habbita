@@ -10,7 +10,58 @@ from src.utils.image_processor import pdf_to_images, preprocess_image
 
 router = APIRouter(prefix="/ocr", tags=["OCR"])
 
-_ALLOWED_MIME_TYPES = {"image/jpeg", "image/jpg", "image/png", "application/pdf"}
+_ALLOWED_MIME_TYPES = {
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/webp",
+    "application/pdf",
+}
+
+
+def _validate_receipt_file(file: UploadFile) -> str:
+    content_type = (file.content_type or "").lower()
+    if content_type not in _ALLOWED_MIME_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=(
+                f"Unsupported media type '{content_type}'. "
+                "Accepted: image/jpeg, image/png, image/webp, application/pdf"
+            ),
+        )
+    return content_type
+
+
+def _scan_receipt_bytes(
+    contents: bytes,
+    content_type: str,
+    template_id: str | None,
+    refresh: bool,
+):
+    # PDF rendering, image normalisation and Tesseract are blocking
+    # operations. The caller executes this function in the thread pool.
+    if not refresh:
+        cached = ocr_service.get_cached_payment_receipt(
+            contents,
+            template_id=template_id,
+        )
+        if cached is not None:
+            return cached
+
+    if content_type == "application/pdf":
+        pages = pdf_to_images(contents)
+        if not pages:
+            raise ValueError("Could not extract any page from the PDF.")
+        image_bytes = preprocess_image(pages[0])
+    else:
+        image_bytes = preprocess_image(contents)
+
+    return ocr_service.scan_payment_receipt(
+        image_bytes,
+        template_id=template_id,
+        cache_source_bytes=contents,
+        bypass_cache=refresh,
+    )
 
 
 @router.post(
@@ -18,13 +69,12 @@ _ALLOWED_MIME_TYPES = {"image/jpeg", "image/jpg", "image/png", "application/pdf"
     response_model=OCRResponse,
     summary="Scan a payment receipt",
     description=(
-        "Upload a payment-receipt image (JPG / PNG) or PDF. "
-        "The service extracts text with Tesseract OCR and returns structured "
-        "payment information (amount, date, reference, bank, etc.)."
+        "Upload one payment-receipt image (JPG / PNG / WEBP) or PDF. "
+        "Each request processes exactly one receipt."
     ),
 )
 async def scan_payment_receipt(
-    file: UploadFile = File(..., description="Receipt image (JPG/PNG) or PDF — max 10 MB"),
+    file: UploadFile = File(..., description="Receipt image or PDF — max 10 MB"),
     template_id: str | None = Query(
         default=None,
         alias="templateId",
@@ -36,20 +86,8 @@ async def scan_payment_receipt(
     ),
     # _client_id: str = Depends(get_current_client),  # Auth disabled: public endpoint.
 ) -> OCRResponse:
-    # ── Content-type guard ────────────────────────────────────────────────
-    content_type = (file.content_type or "").lower()
-    if content_type not in _ALLOWED_MIME_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail=(
-                f"Unsupported media type '{content_type}'. "
-                "Accepted: image/jpeg, image/png, application/pdf"
-            ),
-        )
-
+    content_type = _validate_receipt_file(file)
     contents = await file.read()
-
-    # ── Size guard ────────────────────────────────────────────────────────
     if len(contents) > settings.max_file_size_bytes:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -57,34 +95,13 @@ async def scan_payment_receipt(
         )
 
     try:
-        def _scan():
-            # PDF rendering, image normalisation and Tesseract are blocking
-            # operations. Keep them outside FastAPI's event-loop thread.
-            if not refresh:
-                cached = ocr_service.get_cached_payment_receipt(
-                    contents,
-                    template_id=template_id,
-                )
-                if cached is not None:
-                    return cached
-
-            if content_type == "application/pdf":
-                pages = pdf_to_images(contents)
-                if not pages:
-                    raise ValueError("Could not extract any page from the PDF.")
-                image_bytes = preprocess_image(pages[0])
-            else:
-                image_bytes = preprocess_image(contents)
-
-            return ocr_service.scan_payment_receipt(
-                image_bytes,
-                template_id=template_id,
-                cache_source_bytes=contents,
-                bypass_cache=refresh,
-            )
-
-        extracted, cache_hit, fast_path = await run_in_threadpool(_scan)
-
+        extracted, cache_hit, fast_path = await run_in_threadpool(
+            _scan_receipt_bytes,
+            contents,
+            content_type,
+            template_id,
+            refresh,
+        )
         return OCRResponse(
             success=True,
             filename=file.filename or "unknown",
@@ -92,7 +109,6 @@ async def scan_payment_receipt(
             cache_hit=cache_hit,
             fast_path=fast_path,
         )
-
     except HTTPException:
         raise
     except Exception as exc:

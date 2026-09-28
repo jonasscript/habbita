@@ -162,7 +162,10 @@ Respuesta:
     "sender_name": "JUAN PÉREZ",
     "receiver_name": "EMPRESA SA DE CV",
     "confidence_score": 0.8742
-  }
+  },
+  "cache_hit": false,
+  "fast_path": false,
+  "error": null
 }
 ```
 
@@ -218,7 +221,7 @@ const { data: tokenData } = await axios.post(
   }),
 );
 
-// 2. Escanear un comprobante
+// 2. Escanear un comprobante por petición
 const form = new FormData();
 form.append('file', fileBuffer, { filename: 'comprobante.jpg', contentType: 'image/jpeg' });
 

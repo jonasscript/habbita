@@ -26,6 +26,8 @@ import { HasPermissionDirective } from '../../../shared/directives/has-permissio
 import { AuthService } from '../../../core/services/auth.service';
 
 const MONTHS = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+const MAX_BULK_OCR_RECEIPTS = 50;
+const OCR_REQUEST_CONCURRENCY = 3;
 const EXPENSE_CATEGORY_LABELS: Record<string, string> = {
   MAINTENANCE: 'Mantenimiento',
   SECURITY: 'Seguridad',
@@ -145,6 +147,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   showProofDialog   = false;
   showExtraDialog   = false;
   showBulkUpload    = false;
+  showBulkReadComplete = false;
   showCandidateMatchesDialog = false;
   bulkReceiptSearch = '';
   showProofPreview  = false;
@@ -163,6 +166,8 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   proofPreviewIsPdf = false;
   private proofPreviewObjectUrl: string | null = null;
   bulkProcessing = false;
+  bulkReadCompletedCount = 0;
+  bulkReadErrorCount = 0;
   importingMovements = false;
   showMovementLoading = false;
   bulkReceipts: BulkReceipt[] = [];
@@ -772,6 +777,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
       return;
     }
     this.bulkReceipts = [];
+    this.showBulkReadComplete = false;
     this.showBulkUpload = true;
   }
 
@@ -780,11 +786,36 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     const input = event.target as HTMLInputElement;
     const files = Array.from(input.files || []);
     if (!files.length || !this.period) return;
+
+    const currentReceiptCount = this.bulkReceipts.filter(receipt =>
+      !receipt.source || receipt.source === 'receipt'
+    ).length;
+    const availableSlots = Math.max(0, MAX_BULK_OCR_RECEIPTS - currentReceiptCount);
+    const acceptedFiles = files.slice(0, availableSlots);
+    const rejectedCount = files.length - acceptedFiles.length;
+
+    if (!acceptedFiles.length) {
+      input.value = '';
+      this.msg.add({
+        severity: 'warn',
+        summary: 'Máximo alcanzado',
+        detail: `Solo se permiten ${MAX_BULK_OCR_RECEIPTS} comprobantes por carga.`,
+      });
+      return;
+    }
+
     this.bulkReceipts = [
       ...this.bulkReceipts,
-      ...files.map(file => ({ file, source: 'receipt' as const, status: 'queued' as const })),
+      ...acceptedFiles.map(file => ({ file, source: 'receipt' as const, status: 'queued' as const })),
     ];
     input.value = '';
+    if (rejectedCount > 0) {
+      this.msg.add({
+        severity: 'warn',
+        summary: 'Límite de comprobantes',
+        detail: `Se agregaron ${acceptedFiles.length}. Se omitieron ${rejectedCount} porque el máximo por carga es ${MAX_BULK_OCR_RECEIPTS}.`,
+      });
+    }
     void this.processBulkQueue();
   }
 
@@ -988,21 +1019,46 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     const periodId = this.period?.id;
     if (this.bulkProcessing || !periodId) return;
     this.bulkProcessing = true;
+    let processedCount = 0;
+    let errorCount = 0;
     try {
-      for (const receipt of [...this.bulkReceipts]) {
-        if (receipt.status !== 'queued') continue;
-        receipt.status = 'scanning';
-        try {
-          await this.scanReceipt(receipt, periodId);
-          this.bulkReceipts = this.sortBulkReceiptsByMatches(this.bulkReceipts);
-        } catch (err: any) {
-          receipt.status = 'error';
-          receipt.error = err.error?.message || 'No se pudo leer el comprobante.';
-        }
+      // Cada comprobante viaja en su propia petición. Solo mantenemos unas
+      // pocas solicitudes activas para no saturar el servicio OCR.
+      while (true) {
+        const queuedReceipts = this.bulkReceipts
+          .filter(receipt => receipt.status === 'queued')
+          .slice(0, MAX_BULK_OCR_RECEIPTS);
+        if (!queuedReceipts.length) break;
+
+        let nextIndex = 0;
+        const workerCount = Math.min(OCR_REQUEST_CONCURRENCY, queuedReceipts.length);
+        const workers = Array.from({ length: workerCount }, async () => {
+          while (nextIndex < queuedReceipts.length) {
+            const receipt = queuedReceipts[nextIndex++];
+            receipt.status = 'scanning';
+            receipt.error = undefined;
+            try {
+              await this.scanReceipt(receipt, periodId);
+            } catch (err: any) {
+              receipt.status = 'error';
+              receipt.error = err.error?.message || err.message || 'No se pudo leer el comprobante.';
+              errorCount += 1;
+            }
+            processedCount += 1;
+          }
+        });
+        await Promise.all(workers);
+
+        this.bulkReceipts = this.sortBulkReceiptsByMatches(this.bulkReceipts);
       }
     } finally {
       this.bulkReceipts = this.sortBulkReceiptsByMatches(this.bulkReceipts);
       this.bulkProcessing = false;
+      if (processedCount > 0) {
+        this.bulkReadCompletedCount = processedCount - errorCount;
+        this.bulkReadErrorCount = errorCount;
+        this.showBulkReadComplete = true;
+      }
     }
   }
 
@@ -1037,6 +1093,11 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   private async scanReceipt(receipt: BulkReceipt, periodId: string) {
     if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     const scan = await firstValueFrom(this.svc.scanPaymentProof(receipt.file, periodId));
+    if (scan.success === false) throw new Error(scan.error || 'No se pudo leer el comprobante.');
+    this.applyReceiptScan(receipt, scan);
+  }
+
+  private applyReceiptScan(receipt: BulkReceipt, scan: OcrScanResult) {
     receipt.scan = scan;
     receipt.match = scan.matches.length === 1 ? scan.matches[0] : undefined;
     receipt.suggestedByAmount = false;
@@ -1068,7 +1129,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     receipt.error = undefined;
     void this.scanReceipt(receipt, periodId).catch((err: any) => {
       receipt.status = 'error';
-      receipt.error = err.error?.message || 'No se pudo leer el comprobante.';
+      receipt.error = err.error?.message || err.message || 'No se pudo leer el comprobante.';
       this.msg.add({ severity: 'error', summary: 'OCR falló', detail: receipt.error });
     });
   }

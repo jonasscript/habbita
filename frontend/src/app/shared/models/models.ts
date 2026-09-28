@@ -648,13 +648,16 @@ export interface OcrOwnerMatch {
   amountPaid: number;
   totalDue: number;
   owner: Pick<CondoOwner, 'id' | 'fullName' | 'apartmentNumber'>;
+  matchReason?: string;
 }
 
 export interface OcrScanResult {
+  success?: boolean;
   filename: string;
   extractedData: OcrExtractedData;
   cacheHit?: boolean;
   fastPath?: boolean;
+  error?: string | null;
   matches: OcrOwnerMatch[];
   suggestedMatches?: OcrOwnerMatch[];
 }

@@ -24,6 +24,8 @@ import { AliquotPayment, AliquotPaymentRecord, CondoConfig, CondoExpensePeriod, 
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
 import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
 import { AuthService } from '../../../core/services/auth.service';
+import { BillingDataSectionComponent } from '../../../shared/components/billing-data-section/billing-data-section.component';
+import { BillingDataPayload } from '../../../shared/models/models';
 
 const MONTHS = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 const MAX_BULK_OCR_RECEIPTS = 50;
@@ -88,7 +90,7 @@ type MoraPaymentProof = NonNullable<AliquotPayment['moraPaymentProofs']>[number]
   imports: [CommonModule, FormsModule, ReactiveFormsModule, RouterModule,
     TableModule, ButtonModule, DialogModule, InputTextModule,
     CalendarModule, TagModule, TooltipModule, ToastModule, ConfirmDialogModule,
-    FileUploadModule, ImageModule, InputTextareaModule, DropdownModule, MenuModule, HasPermissionDirective],
+    FileUploadModule, ImageModule, InputTextareaModule, DropdownModule, MenuModule, HasPermissionDirective, BillingDataSectionComponent],
   providers: [MessageService, ConfirmationService],
   templateUrl: './condo-period-detail.component.html',
   styleUrl: './condo-period-detail.component.css',
@@ -161,6 +163,12 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
   selectedMoraProofPayment: AliquotPayment | null = null;
   selectedPaymentRecordsPayment: AliquotPayment | null = null;
   selectedFile: File | null = null;
+  paymentBillingData: BillingDataPayload | undefined;
+  paymentBillingValid = true;
+  showOcrBillingDialog = false;
+  ocrBillingData: BillingDataPayload | undefined;
+  ocrBillingValid = true;
+  pendingReceiptForBilling: BulkReceipt | null = null;
   proofPreviewUrl = '';
   proofPreviewResource: SafeResourceUrl | null = null;
   proofPreviewIsPdf = false;
@@ -222,11 +230,15 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     return Math.max(0, payment.totalDue - payment.amountPaid);
   }
 
-  isLegacyRecord(value: { isLegacy?: boolean; dataOrigin?: string; data_origin?: string } | null | undefined): boolean {
-    return !!value?.isLegacy || value?.dataOrigin === 'LEGACY' || value?.data_origin === 'LEGACY';
+  isLegacyRecord(value: { isLegacy?: boolean; isHistorical?: boolean; dataOrigin?: string; data_origin?: string } | null | undefined): boolean {
+    if (value?.isHistorical) return true;
+    if (value?.isLegacy !== undefined) return !!value.isLegacy;
+    if (value?.dataOrigin) return value.dataOrigin === 'LEGACY';
+    return value?.data_origin === 'LEGACY';
   }
 
-  legacyNotice(value?: { legacyNotice?: string | null } | null): string {
+  legacyNotice(value?: { legacyNotice?: string | null; isHistorical?: boolean } | null): string {
+    if (value?.isHistorical && !value?.legacyNotice) return 'Período regularizado mediante un pago anual con descuento.';
     return value?.legacyNotice || 'Información histórica heredada; validar soporte en el sistema anterior.';
   }
 
@@ -1490,17 +1502,24 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     const match = this.receiptMatch(receipt);
     const targetPeriod = receipt.manualPeriod || this.period;
     if (!targetPeriod || !match || !this.canConfirmReceipt(receipt)) return;
-    this.confirm.confirm({
-      header: 'Confirmar pago detectado',
-      message: `Se registrará $${receipt.amount!.toFixed(2)} en la alícuota de ${MONTHS[targetPeriod.month - 1]} ${targetPeriod.year}, ${this.unitDisplay(match.owner.apartmentNumber, false)}, con fecha ${receipt.paymentDate}. Verifica que corresponde a este mes antes de continuar.`,
-      icon: 'pi pi-exclamation-triangle',
-      acceptLabel: `Confirmar ${this.unitDisplay(match.owner.apartmentNumber)}`,
-      rejectLabel: 'Cancelar',
-      accept: () => this.persistReceipt(receipt),
-    });
+    this.pendingReceiptForBilling = receipt;
+    this.ocrBillingData = undefined;
+    this.ocrBillingValid = true;
+    this.showOcrBillingDialog = true;
   }
 
-  private persistReceipt(receipt: BulkReceipt) {
+  confirmReceiptWithBilling() {
+    if (!this.pendingReceiptForBilling || !this.ocrBillingValid) return;
+    const receipt = this.pendingReceiptForBilling;
+    this.showOcrBillingDialog = false;
+    this.persistReceipt(receipt, this.ocrBillingData);
+  }
+
+  onOcrBillingDataChange(data: BillingDataPayload) {
+    this.ocrBillingData = data;
+  }
+
+  private persistReceipt(receipt: BulkReceipt, billingData?: BillingDataPayload) {
     if (!this.can(this.periodDetailPermissions.scanOcr)) return;
     const match = this.receiptMatch(receipt);
     if (!match || !receipt.amount || !receipt.paymentDate) return;
@@ -1515,6 +1534,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
       movementProofPublicId: receipt.movementProofPublicId,
       movementSourceType: receipt.movementSourceType,
       movementRowData: receipt.movementRowData,
+      billingData,
     }).subscribe({
       next: () => {
         receipt.status = 'confirmed';
@@ -1534,6 +1554,8 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
     if (!this.canRegisterPayment) return;
     this.selectedPayment = payment;
     this.selectedFile = null;
+    this.paymentBillingData = undefined;
+    this.paymentBillingValid = true;
     this.paymentForm.reset({
       paymentMonth: this.period ? `${this.period.year}-${String(this.period.month).padStart(2, '0')}` : '',
     });
@@ -1556,6 +1578,7 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
       paymentMonth: paymentMonth!,
       notes: notes ?? undefined,
       file: this.selectedFile,
+      billingData: this.paymentBillingData,
     }).subscribe({
       next: result => this.finishPaymentRegistration(!!this.selectedFile, result?.paymentTransactionId),
       error: (err) => {
@@ -1564,6 +1587,10 @@ export class CondoPeriodDetailComponent implements OnInit, OnDestroy {
         this.uploadingProof = false;
       },
     });
+  }
+
+  onPaymentBillingDataChange(data: BillingDataPayload) {
+    this.paymentBillingData = data;
   }
 
   private finishPaymentRegistration(withProof: boolean, transactionId?: string) {

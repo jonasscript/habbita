@@ -1,0 +1,28 @@
+{
+  "untilDate": "2026-09-30",
+  "periodType": "REGULAR",
+  "onlyClosed": false,
+  "markAsPaid": false,
+  "sourceReference": "OWNER_ALIQUOT_RATE:R-1",
+  "confirm": false,
+  "owners": [
+    {
+      "unitNumber": "R-1",
+      "propertyName": "R-1",
+      "rates": [
+        {
+          "untilDate": "2024-12-31",
+          "hasta": "2024-12-31",
+          "amount": 50,
+          "notes": "Tarifa histórica hasta diciembre de 2024"
+        },
+        {
+          "fromDate": "2025-01-01",
+          "hasta": "2026-09-30",
+          "amount": 88,
+          "notes": "Tarifa desde enero de 2025"
+        }
+      ]
+    }
+  ]
+}

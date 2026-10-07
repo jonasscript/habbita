@@ -32,6 +32,8 @@ import {
 } from '../../../shared/models/models';
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
 import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
+import { BillingDataSectionComponent } from '../../../shared/components/billing-data-section/billing-data-section.component';
+import { BillingDataPayload } from '../../../shared/models/models';
 
 const MONTHS = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
   'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
@@ -95,6 +97,7 @@ interface PaymentMonthDetail {
     CommonModule, FormsModule, ButtonModule, CalendarModule, DialogModule, DropdownModule,
     InputNumberModule, InputTextModule, InputTextareaModule, TableModule, TabViewModule, TagModule, ToastModule, TooltipModule,
     HasPermissionDirective,
+    BillingDataSectionComponent,
   ],
   providers: [MessageService],
   templateUrl: './condo-resident-history.component.html',
@@ -185,6 +188,8 @@ export class CondoResidentHistoryComponent implements OnInit {
   residentPaymentDate = this.todayIso();
   residentPaymentNotes = '';
   residentPaymentFile: File | null = null;
+  residentBillingData: BillingDataPayload | undefined;
+  residentBillingValid = true;
 
   movementOptions = [
     { label: 'Todos', value: 'ALL' },
@@ -542,6 +547,7 @@ export class CondoResidentHistoryComponent implements OnInit {
         const paidByDiscountConfiguration = !!row.paidByDiscountConfiguration;
         const paidByBalance = !!row.paidByBalance;
         const paidByAgreement = !!row.paidByAgreement;
+        const storedPeriodPaidAmount = Math.max(0, Number(row.periodPaidAmount || 0));
         const agreementInitialPaymentAmount = Math.min(netIssuedAmount, Math.max(0, Number(row.agreementInitialPaymentAmount || 0)));
         const agreementPaymentAmount = Math.min(netIssuedAmount, Math.max(0, Number(row.agreementPaymentAmount || agreementInitialPaymentAmount)));
         const paidAmount = paidByAdvance
@@ -549,8 +555,8 @@ export class CondoResidentHistoryComponent implements OnInit {
           : paidByDiscountConfiguration
             ? Number(row.discountConfigurationCoveredAmount || 0)
             : paidByAgreement
-              ? agreementPaymentAmount
-              : this.aliquotPaidAmount(row.paymentId);
+            ? agreementPaymentAmount
+              : Math.max(storedPeriodPaidAmount, this.aliquotPaidAmount(row.paymentId));
         return {
           ...row,
           paidAmount: Math.round(paidAmount * 100) / 100,
@@ -837,11 +843,12 @@ export class CondoResidentHistoryComponent implements OnInit {
     return row.month && row.year ? `${MONTHS[row.month]} ${row.year}` : '—';
   }
 
-  isLegacyRecord(value: { isLegacy?: boolean; dataOrigin?: string } | null | undefined): boolean {
-    return !!value?.isLegacy || value?.dataOrigin === 'LEGACY';
+  isLegacyRecord(value: { isLegacy?: boolean; isHistorical?: boolean; dataOrigin?: string } | null | undefined): boolean {
+    return !!value?.isHistorical || !!value?.isLegacy || value?.dataOrigin === 'LEGACY';
   }
 
-  legacyNotice(value?: { legacyNotice?: string | null } | null): string {
+  legacyNotice(value?: { legacyNotice?: string | null; isHistorical?: boolean } | null): string {
+    if (value?.isHistorical && !value?.legacyNotice) return 'Período regularizado mediante un pago anual con descuento.';
     return value?.legacyNotice || 'Información histórica heredada; validar soporte en el sistema anterior.';
   }
 
@@ -1028,6 +1035,8 @@ export class CondoResidentHistoryComponent implements OnInit {
     this.residentPaymentDate = this.todayIso();
     this.residentPaymentNotes = '';
     this.residentPaymentFile = null;
+    this.residentBillingData = undefined;
+    this.residentBillingValid = true;
     this.showResidentPaymentDialog = true;
   }
 
@@ -1072,6 +1081,7 @@ export class CondoResidentHistoryComponent implements OnInit {
       sourceReference,
       notes,
       file: this.residentPaymentFile,
+      billingData: this.residentBillingData,
     });
 
     request.subscribe({
@@ -1089,6 +1099,10 @@ export class CondoResidentHistoryComponent implements OnInit {
         this.savingResidentPayment = false;
       },
     });
+  }
+
+  onResidentBillingDataChange(data: BillingDataPayload) {
+    this.residentBillingData = data;
   }
 
   openSelectedProofInNewTab() {

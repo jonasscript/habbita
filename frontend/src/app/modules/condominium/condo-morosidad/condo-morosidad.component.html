@@ -273,10 +273,15 @@
               <label class="mora-file-picker"><input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" hidden (change)="onMoraPaymentFileSelected($event)" /><i class="pi pi-upload"></i> Adjuntar comprobante</label>
             }
           </div>
+          <app-billing-data-section
+            [ownerId]="selectedOwner.id"
+            [owner]="selectedOwner"
+            (dataChange)="onMoraBillingDataChange($event)"
+            (validChange)="moraBillingValid = $event" />
           <div class="mora-payment-actions">
             <button pButton label="Cancelar" [outlined]="true" (click)="showMoraPayment=false"></button>
             <button *appCan="'condo_morosidad.manage_mora'" pButton label="Registrar abono" icon="pi pi-check" [loading]="savingMoraPayment"
-              [disabled]="!moraPaymentFile || !moraPaymentAmount"
+              [disabled]="!moraPaymentFile || !moraPaymentAmount || !moraBillingValid"
               (click)="saveMoraPayment()"></button>
           </div>
         }

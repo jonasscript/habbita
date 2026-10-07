@@ -16,8 +16,9 @@ import { TooltipModule } from 'primeng/tooltip';
 import { ConfirmationService, MessageService } from 'primeng/api';
 import { forkJoin } from 'rxjs';
 import { CondominiumService } from '../../../shared/models/condominium.service';
-import { CondoConfig, CondoExpensePeriod, OwnerPaymentRequest } from '../../../shared/models/models';
+import { BillingDataPayload, CondoConfig, CondoExpensePeriod, OwnerPaymentRequest } from '../../../shared/models/models';
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
+import { BillingDataSectionComponent } from '../../../shared/components/billing-data-section/billing-data-section.component';
 
 const MONTHS = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 type RequestStatusFilter = 'PENDING' | 'APPROVED' | 'REJECTED' | null;
@@ -29,7 +30,7 @@ type TagSeverity = 'success' | 'info' | 'secondary' | 'contrast' | 'warning' | '
   imports: [
     CommonModule, FormsModule, RouterModule,
     ButtonModule, ConfirmDialogModule, DialogModule, DropdownModule,
-    InputTextareaModule, InputTextModule, TagModule, TableModule, ToastModule, TooltipModule,
+    InputTextareaModule, InputTextModule, TagModule, TableModule, ToastModule, TooltipModule, BillingDataSectionComponent,
   ],
   providers: [MessageService, ConfirmationService],
   templateUrl: './condo-payment-requests.component.html',
@@ -54,6 +55,10 @@ export class CondoPaymentRequestsComponent implements OnInit {
   proofPreviewUrl = '';
   proofPreviewResource: SafeResourceUrl | null = null;
   selectedProofRequest: OwnerPaymentRequest | null = null;
+  selectedRequestForBilling: OwnerPaymentRequest | null = null;
+  requestBillingData: BillingDataPayload | undefined;
+  requestBillingValid = true;
+  showRequestBillingDialog = false;
 
   statusOptions: { label: string; value: RequestStatusFilter }[] = [
     { label: 'Pendientes', value: 'PENDING' },
@@ -209,6 +214,30 @@ export class CondoPaymentRequestsComponent implements OnInit {
   reviewRequest(request: OwnerPaymentRequest, status: 'APPROVED' | 'REJECTED') {
     if (request.status !== 'PENDING' || this.reviewingRequestId) return;
     const approving = status === 'APPROVED';
+    if (approving) {
+      this.selectedRequestForBilling = request;
+      this.requestBillingData = undefined;
+      this.requestBillingValid = true;
+      this.showRequestBillingDialog = true;
+      return;
+    }
+    this.confirmReview(request, status);
+  }
+
+  onRequestBillingDataChange(data: BillingDataPayload) {
+    this.requestBillingData = data;
+  }
+
+  confirmRequestApproval() {
+    if (!this.selectedRequestForBilling || !this.requestBillingValid) return;
+    const request = this.selectedRequestForBilling;
+    this.showRequestBillingDialog = false;
+    this.confirmReview(request, 'APPROVED', this.requestBillingData);
+  }
+
+  private confirmReview(request: OwnerPaymentRequest, status: 'APPROVED' | 'REJECTED', billingData?: BillingDataPayload) {
+    if (request.status !== 'PENDING' || this.reviewingRequestId) return;
+    const approving = status === 'APPROVED';
     const moraMessage = approving && this.hasMoraApplication(request)
       ? ` Se aplicará primero $${this.moraToApply(request).toFixed(2)} a mora y luego $${this.periodAmountToApply(request).toFixed(2)} al período.`
       : '';
@@ -222,7 +251,7 @@ export class CondoPaymentRequestsComponent implements OnInit {
       rejectLabel: 'Cancelar',
       accept: () => {
         this.reviewingRequestId = request.id;
-        this.svc.reviewPaymentRequest(request.id, { status }).subscribe({
+        this.svc.reviewPaymentRequest(request.id, { status, billingData }).subscribe({
           next: () => {
             this.msg.add({
               severity: approving ? 'success' : 'info',

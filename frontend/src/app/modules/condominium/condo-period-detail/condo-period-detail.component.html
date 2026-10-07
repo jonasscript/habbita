@@ -670,10 +670,15 @@
               <small class="text-color-secondary">Tu perfil puede registrar el pago, pero no adjuntar archivos.</small>
             }
           </div>
+          <app-billing-data-section
+            [ownerId]="selectedPayment.owner?.id || selectedPayment.ownerId"
+            [owner]="selectedPayment.owner || null"
+            (dataChange)="onPaymentBillingDataChange($event)"
+            (validChange)="paymentBillingValid = $event" />
           <div class="dialog-footer">
             <button pButton type="button" label="Cancelar" class="p-button-outlined" (click)="showPaymentDialog = false"></button>
             @if (canRegisterPayment) {
-              <button pButton type="submit" [label]="selectedFile ? 'Registrar y subir' : 'Registrar pago'" [loading]="saving || uploadingProof" [disabled]="paymentForm.invalid || !paymentAmountAllowed"></button>
+              <button pButton type="submit" [label]="selectedFile ? 'Registrar y subir' : 'Registrar pago'" [loading]="saving || uploadingProof" [disabled]="paymentForm.invalid || !paymentAmountAllowed || !paymentBillingValid"></button>
             }
           </div>
         </form>
@@ -690,6 +695,26 @@
         <button pButton label="Cerrar" severity="secondary" [outlined]="true" (click)="showPaymentSuccessDialog = false"></button>
         <button pButton label="Descargar comprobante" icon="pi pi-download" [loading]="downloadingNewPaymentReceipt"
           [disabled]="!registeredPaymentTransactionId" (click)="downloadNewPaymentReceipt()"></button>
+      </ng-template>
+    </p-dialog>
+
+    <p-dialog [(visible)]="showOcrBillingDialog" header="Confirmar pago y datos de facturación" [modal]="true"
+      [style]="{ width: '720px', maxWidth: '96vw' }" [draggable]="false">
+      @if (pendingReceiptForBilling) {
+        <div class="payment-summary mb-3">
+          <span><strong>{{ unitDisplay(receiptMatch(pendingReceiptForBilling)?.owner?.apartmentNumber) }}</strong> — {{ receiptMatch(pendingReceiptForBilling)?.owner?.fullName }}</span>
+          <span>Se registrará: <strong>${{ pendingReceiptForBilling.amount | number:'1.2-2' }}</strong></span>
+          <span>Fecha: {{ pendingReceiptForBilling.paymentDate }}</span>
+        </div>
+        <app-billing-data-section
+          [ownerId]="receiptMatch(pendingReceiptForBilling)?.owner?.id || ''"
+          [owner]="receiptMatch(pendingReceiptForBilling)?.owner || null"
+          (dataChange)="onOcrBillingDataChange($event)"
+          (validChange)="ocrBillingValid = $event" />
+      }
+      <ng-template pTemplate="footer">
+        <button pButton type="button" label="Cancelar" severity="secondary" [outlined]="true" (click)="showOcrBillingDialog = false"></button>
+        <button pButton type="button" label="Confirmar pago" icon="pi pi-check" [disabled]="!ocrBillingValid" (click)="confirmReceiptWithBilling()"></button>
       </ng-template>
     </p-dialog>
 

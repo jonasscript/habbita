@@ -1,0 +1,838 @@
+{
+  "paymentDate": "2026-09-03",
+  "cutoffDate": "2026-08-31",
+  "sourceReference": "HISTORICAL_OWNER_STATEMENTS:2026-08",
+  "confirm": false,
+  "owners": [
+    {
+      "unitNumber": "INM-L3",
+      "periods": [
+        {
+          "year": 2015,
+          "month": 2,
+          "amount": 300
+        },
+        {
+          "year": 2015,
+          "month": 3,
+          "amount": 300
+        },
+        {
+          "year": 2015,
+          "month": 4,
+          "amount": 300
+        },
+        {
+          "year": 2015,
+          "month": 5,
+          "amount": 300
+        },
+        {
+          "year": 2015,
+          "month": 6,
+          "amount": 300
+        },
+        {
+          "year": 2015,
+          "month": 7,
+          "amount": 300
+        },
+        {
+          "year": 2015,
+          "month": 8,
+          "amount": 300
+        },
+        {
+          "year": 2015,
+          "month": 9,
+          "amount": 300
+        },
+        {
+          "year": 2015,
+          "month": 10,
+          "amount": 300
+        },
+        {
+          "year": 2015,
+          "month": 11,
+          "amount": 300
+        },
+        {
+          "year": 2015,
+          "month": 12,
+          "amount": 300
+        },
+        {
+          "year": 2016,
+          "month": 1,
+          "amount": 300
+        },
+        {
+          "year": 2016,
+          "month": 2,
+          "amount": 300
+        },
+        {
+          "year": 2016,
+          "month": 3,
+          "amount": 300
+        },
+        {
+          "year": 2016,
+          "month": 4,
+          "amount": 300
+        },
+        {
+          "year": 2016,
+          "month": 5,
+          "amount": 300
+        },
+        {
+          "year": 2016,
+          "month": 6,
+          "amount": 300
+        },
+        {
+          "year": 2016,
+          "month": 7,
+          "amount": 300
+        },
+        {
+          "year": 2016,
+          "month": 8,
+          "amount": 300
+        },
+        {
+          "year": 2016,
+          "month": 9,
+          "amount": 300
+        },
+        {
+          "year": 2016,
+          "month": 10,
+          "amount": 300
+        },
+        {
+          "year": 2016,
+          "month": 11,
+          "amount": 300
+        },
+        {
+          "year": 2016,
+          "month": 12,
+          "amount": 300
+        },
+        {
+          "year": 2017,
+          "month": 1,
+          "amount": 300
+        },
+        {
+          "year": 2017,
+          "month": 2,
+          "amount": 300
+        },
+        {
+          "year": 2017,
+          "month": 3,
+          "amount": 300
+        },
+        {
+          "year": 2017,
+          "month": 4,
+          "amount": 300
+        },
+        {
+          "year": 2017,
+          "month": 5,
+          "amount": 300
+        },
+        {
+          "year": 2017,
+          "month": 6,
+          "amount": 300
+        },
+        {
+          "year": 2017,
+          "month": 7,
+          "amount": 300
+        },
+        {
+          "year": 2017,
+          "month": 8,
+          "amount": 60
+        },
+        {
+          "year": 2017,
+          "month": 9,
+          "amount": 1579.27
+        },
+        {
+          "year": 2017,
+          "month": 10,
+          "amount": 1579.24
+        },
+        {
+          "year": 2017,
+          "month": 11,
+          "amount": 1579.24
+        },
+        {
+          "year": 2017,
+          "month": 12,
+          "amount": 1579.24
+        },
+        {
+          "year": 2018,
+          "month": 1,
+          "amount": 1579.24
+        },
+        {
+          "year": 2018,
+          "month": 2,
+          "amount": 1579.24
+        },
+        {
+          "year": 2018,
+          "month": 3,
+          "amount": 1579.24
+        },
+        {
+          "year": 2018,
+          "month": 4,
+          "amount": 1579.24
+        },
+        {
+          "year": 2018,
+          "month": 5,
+          "amount": 1579.24
+        },
+        {
+          "year": 2018,
+          "month": 6,
+          "amount": 1579.24
+        },
+        {
+          "year": 2018,
+          "month": 7,
+          "amount": 1579.24
+        },
+        {
+          "year": 2018,
+          "month": 8,
+          "amount": 503.2
+        },
+        {
+          "year": 2018,
+          "month": 9,
+          "amount": 1579.24
+        },
+        {
+          "year": 2018,
+          "month": 10,
+          "amount": 1579.24
+        },
+        {
+          "year": 2018,
+          "month": 11,
+          "amount": 1579.24
+        },
+        {
+          "year": 2018,
+          "month": 12,
+          "amount": 1579.24
+        },
+        {
+          "year": 2019,
+          "month": 1,
+          "amount": 1579.24
+        },
+        {
+          "year": 2019,
+          "month": 2,
+          "amount": 1579.24
+        },
+        {
+          "year": 2019,
+          "month": 3,
+          "amount": 1579.24
+        },
+        {
+          "year": 2019,
+          "month": 4,
+          "amount": 1579.24
+        },
+        {
+          "year": 2019,
+          "month": 5,
+          "amount": 1579.24
+        },
+        {
+          "year": 2019,
+          "month": 6,
+          "amount": 1579.24
+        },
+        {
+          "year": 2019,
+          "month": 7,
+          "amount": 1579.24
+        },
+        {
+          "year": 2019,
+          "month": 8,
+          "amount": 1579.24
+        },
+        {
+          "year": 2019,
+          "month": 9,
+          "amount": 1579.24
+        },
+        {
+          "year": 2019,
+          "month": 10,
+          "amount": 1579.24
+        },
+        {
+          "year": 2019,
+          "month": 11,
+          "amount": 1579.27
+        },
+        {
+          "year": 2019,
+          "month": 12,
+          "amount": 1579.24
+        },
+        {
+          "year": 2020,
+          "month": 1,
+          "amount": 1579.24
+        },
+        {
+          "year": 2020,
+          "month": 2,
+          "amount": 1579.24
+        },
+        {
+          "year": 2020,
+          "month": 3,
+          "amount": 1579.24
+        },
+        {
+          "year": 2020,
+          "month": 4,
+          "amount": 1579.24
+        },
+        {
+          "year": 2020,
+          "month": 5,
+          "amount": 1579.24
+        },
+        {
+          "year": 2020,
+          "month": 6,
+          "amount": 1579.24
+        },
+        {
+          "year": 2020,
+          "month": 7,
+          "amount": 1579.24
+        },
+        {
+          "year": 2020,
+          "month": 8,
+          "amount": 1579.24
+        },
+        {
+          "year": 2020,
+          "month": 9,
+          "amount": 1579.24
+        },
+        {
+          "year": 2020,
+          "month": 10,
+          "amount": 1579.24
+        },
+        {
+          "year": 2020,
+          "month": 11,
+          "amount": 1579.24
+        },
+        {
+          "year": 2020,
+          "month": 12,
+          "amount": 1579.24
+        },
+        {
+          "year": 2021,
+          "month": 1,
+          "amount": 1579.24
+        },
+        {
+          "year": 2021,
+          "month": 2,
+          "amount": 1579.24
+        },
+        {
+          "year": 2021,
+          "month": 3,
+          "amount": 1579.24
+        },
+        {
+          "year": 2021,
+          "month": 4,
+          "amount": 1579.24
+        },
+        {
+          "year": 2021,
+          "month": 5,
+          "amount": 1579.24
+        },
+        {
+          "year": 2021,
+          "month": 6,
+          "amount": 1579.24
+        },
+        {
+          "year": 2021,
+          "month": 7,
+          "amount": 1579.24
+        },
+        {
+          "year": 2021,
+          "month": 8,
+          "amount": 1579.24
+        },
+        {
+          "year": 2021,
+          "month": 9,
+          "amount": 1579.24
+        },
+        {
+          "year": 2021,
+          "month": 10,
+          "amount": 1579.24
+        },
+        {
+          "year": 2021,
+          "month": 11,
+          "amount": 1579.24
+        },
+        {
+          "year": 2021,
+          "month": 12,
+          "amount": 1579.24
+        },
+        {
+          "year": 2022,
+          "month": 1,
+          "amount": 1579.24
+        },
+        {
+          "year": 2022,
+          "month": 2,
+          "amount": 1579.24
+        },
+        {
+          "year": 2022,
+          "month": 3,
+          "amount": 1579.24
+        },
+        {
+          "year": 2022,
+          "month": 4,
+          "amount": 1579.24
+        },
+        {
+          "year": 2022,
+          "month": 5,
+          "amount": 1579.24
+        },
+        {
+          "year": 2022,
+          "month": 6,
+          "amount": 1579.24
+        },
+        {
+          "year": 2022,
+          "month": 7,
+          "amount": 1579.24
+        },
+        {
+          "year": 2022,
+          "month": 8,
+          "amount": 1579.24
+        },
+        {
+          "year": 2022,
+          "month": 9,
+          "amount": 1579.24
+        },
+        {
+          "year": 2022,
+          "month": 10,
+          "amount": 1579.24
+        },
+        {
+          "year": 2022,
+          "month": 11,
+          "amount": 1579.24
+        },
+        {
+          "year": 2022,
+          "month": 12,
+          "amount": 1579.24
+        },
+        {
+          "year": 2023,
+          "month": 1,
+          "amount": 1579.24
+        },
+        {
+          "year": 2023,
+          "month": 2,
+          "amount": 1579.24
+        },
+        {
+          "year": 2023,
+          "month": 3,
+          "amount": 1579.24
+        },
+        {
+          "year": 2023,
+          "month": 4,
+          "amount": 1579.24
+        },
+        {
+          "year": 2023,
+          "month": 5,
+          "amount": 1579.24
+        },
+        {
+          "year": 2023,
+          "month": 6,
+          "amount": 1579.24
+        },
+        {
+          "year": 2023,
+          "month": 7,
+          "amount": 1579.24
+        },
+        {
+          "year": 2023,
+          "month": 8,
+          "amount": 1579.24
+        },
+        {
+          "year": 2023,
+          "month": 9,
+          "amount": 1579.24
+        },
+        {
+          "year": 2023,
+          "month": 10,
+          "amount": 1579.24
+        },
+        {
+          "year": 2023,
+          "month": 11,
+          "amount": 1258.4
+        },
+        {
+          "year": 2023,
+          "month": 12,
+          "amount": 1215.74
+        },
+        {
+          "year": 2024,
+          "month": 1,
+          "amount": 1258.4
+        },
+        {
+          "year": 2024,
+          "month": 2,
+          "amount": 1184.36
+        },
+        {
+          "year": 2024,
+          "month": 3,
+          "amount": 1184.36
+        },
+        {
+          "year": 2024,
+          "month": 4,
+          "amount": 1184.36
+        },
+        {
+          "year": 2024,
+          "month": 5,
+          "amount": 1169.58
+        },
+        {
+          "year": 2024,
+          "month": 6,
+          "amount": 1159.68
+        },
+        {
+          "year": 2024,
+          "month": 7,
+          "amount": 1135
+        },
+        {
+          "year": 2024,
+          "month": 8,
+          "amount": 1110.32
+        },
+        {
+          "year": 2024,
+          "month": 9,
+          "amount": 1060.96
+        },
+        {
+          "year": 2024,
+          "month": 10,
+          "amount": 1060.96
+        },
+        {
+          "year": 2024,
+          "month": 11,
+          "amount": 1036.28
+        },
+        {
+          "year": 2024,
+          "month": 12,
+          "amount": 937.56
+        },
+        {
+          "year": 2025,
+          "month": 1,
+          "amount": 937.56
+        },
+        {
+          "year": 2025,
+          "month": 2,
+          "amount": 937.56
+        },
+        {
+          "year": 2025,
+          "month": 3,
+          "amount": 912.88
+        },
+        {
+          "year": 2025,
+          "month": 4,
+          "amount": 912.88
+        },
+        {
+          "year": 2025,
+          "month": 5,
+          "amount": 863.52
+        },
+        {
+          "year": 2025,
+          "month": 6,
+          "amount": 863.52
+        },
+        {
+          "year": 2025,
+          "month": 7,
+          "amount": 863.52
+        },
+        {
+          "year": 2025,
+          "month": 8,
+          "amount": 814.16
+        },
+        {
+          "year": 2025,
+          "month": 9,
+          "amount": 789.48
+        },
+        {
+          "year": 2025,
+          "month": 10,
+          "amount": 789.48
+        },
+        {
+          "year": 2025,
+          "month": 11,
+          "amount": 789.48
+        },
+        {
+          "year": 2025,
+          "month": 12,
+          "amount": 740.12
+        },
+        {
+          "year": 2026,
+          "month": 1,
+          "amount": 740.12
+        },
+        {
+          "year": 2026,
+          "month": 2,
+          "amount": 616.72
+        },
+        {
+          "year": 2026,
+          "month": 3,
+          "amount": 567.36
+        },
+        {
+          "year": 2026,
+          "month": 4,
+          "amount": 542.68
+        },
+        {
+          "year": 2026,
+          "month": 5,
+          "amount": 468.64
+        },
+        {
+          "year": 2026,
+          "month": 6,
+          "amount": 433.96
+        },
+        {
+          "year": 2026,
+          "month": 7,
+          "amount": 394.6
+        },
+        {
+          "year": 2026,
+          "month": 8,
+          "amount": 345.24
+        }
+      ]
+    },
+    {
+      "unitNumber": "RIV-L2",
+      "periods": [
+        {
+          "year": 2024,
+          "month": 8,
+          "amount": 2261.5
+        },
+        {
+          "year": 2024,
+          "month": 9,
+          "amount": 2261.5
+        },
+        {
+          "year": 2024,
+          "month": 10,
+          "amount": 2261.5
+        },
+        {
+          "year": 2024,
+          "month": 11,
+          "amount": 2261.5
+        },
+        {
+          "year": 2024,
+          "month": 12,
+          "amount": 2261.5
+        },
+        {
+          "year": 2025,
+          "month": 1,
+          "amount": 2261.5
+        },
+        {
+          "year": 2025,
+          "month": 2,
+          "amount": 2261.5
+        },
+        {
+          "year": 2025,
+          "month": 3,
+          "amount": 2261.5
+        },
+        {
+          "year": 2025,
+          "month": 4,
+          "amount": 2261.5
+        },
+        {
+          "year": 2025,
+          "month": 5,
+          "amount": 2261.5
+        },
+        {
+          "year": 2025,
+          "month": 6,
+          "amount": 2261.5
+        },
+        {
+          "year": 2025,
+          "month": 7,
+          "amount": 2261.5
+        },
+        {
+          "year": 2025,
+          "month": 8,
+          "amount": 2261.5
+        },
+        {
+          "year": 2025,
+          "month": 9,
+          "amount": 2261.5
+        },
+        {
+          "year": 2025,
+          "month": 10,
+          "amount": 2261.5
+        },
+        {
+          "year": 2025,
+          "month": 11,
+          "amount": 2261.5
+        },
+        {
+          "year": 2025,
+          "month": 12,
+          "amount": 2261.5
+        },
+        {
+          "year": 2026,
+          "month": 1,
+          "amount": 2261.5
+        },
+        {
+          "year": 2026,
+          "month": 2,
+          "amount": 2261.5
+        },
+        {
+          "year": 2026,
+          "month": 3,
+          "amount": 2261.5
+        },
+        {
+          "year": 2026,
+          "month": 4,
+          "amount": 2261.5
+        },
+        {
+          "year": 2026,
+          "month": 5,
+          "amount": 2261.5
+        },
+        {
+          "year": 2026,
+          "month": 6,
+          "amount": 2261.5
+        },
+        {
+          "year": 2026,
+          "month": 7,
+          "amount": 2261.5
+        },
+        {
+          "year": 2026,
+          "month": 8,
+          "amount": 2261.5
+        }
+      ]
+    }
+  ]
+}

@@ -14,9 +14,10 @@ import { PaginatorModule } from 'primeng/paginator';
 import { ToastModule } from 'primeng/toast';
 import { MessageService } from 'primeng/api';
 import { CondominiumService } from '../../../shared/models/condominium.service';
-import { CondoConfig, CondoOwner } from '../../../shared/models/models';
+import { BillingDataPayload, CondoConfig, CondoOwner } from '../../../shared/models/models';
 import { terminologyFromConfig, unitDisplay } from '../../../shared/models/condo-terminology';
 import { HasPermissionDirective } from '../../../shared/directives/has-permission.directive';
+import { BillingDataSectionComponent } from '../../../shared/components/billing-data-section/billing-data-section.component';
 
 const MONTHS = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 type MoraSortMode = 'UNIT_ASC' | 'MORA_DESC' | 'MORA_ASC' | 'OWNER_ASC';
@@ -26,7 +27,7 @@ type MoraDebtPeriod = NonNullable<CondoOwner['debtPeriods']>[number];
   selector: 'app-condo-morosidad',
   standalone: true,
   imports: [CommonModule, FormsModule, TableModule, TagModule, CardModule, ButtonModule,
-    DialogModule, InputNumberModule, InputTextModule, SidebarModule, PaginatorModule, ToastModule, HasPermissionDirective],
+    DialogModule, InputNumberModule, InputTextModule, SidebarModule, PaginatorModule, ToastModule, HasPermissionDirective, BillingDataSectionComponent],
   providers: [MessageService],
   templateUrl: './condo-morosidad.component.html',
   styleUrl: './condo-morosidad.component.css',
@@ -55,6 +56,8 @@ export class CondoMorosidadComponent implements OnInit {
   moraPaymentDate = new Date().toISOString().slice(0, 10);
   moraPaymentNotes = '';
   moraPaymentFile: File | null = null;
+  moraBillingData: BillingDataPayload | undefined;
+  moraBillingValid = true;
   savingMoraPayment = false;
   proofPreviewUrl = '';
   proofPreviewResource: SafeResourceUrl | null = null;
@@ -201,6 +204,8 @@ export class CondoMorosidadComponent implements OnInit {
     this.moraPaymentDate = new Date().toISOString().slice(0, 10);
     this.moraPaymentNotes = '';
     this.moraPaymentFile = null;
+    this.moraBillingData = undefined;
+    this.moraBillingValid = true;
     this.showMoraPayment = true;
   }
 
@@ -216,6 +221,7 @@ export class CondoMorosidadComponent implements OnInit {
       amount: this.moraPaymentAmount,
       paymentDate: this.moraPaymentDate,
       notes: this.moraPaymentNotes || undefined,
+      billingData: this.moraBillingData,
     }).subscribe({
       next: result => {
         this.savingMoraPayment = false;
@@ -230,6 +236,10 @@ export class CondoMorosidadComponent implements OnInit {
         this.msg.add({ severity: 'error', summary: 'No se registró el abono', detail: err.error?.message || 'Intenta nuevamente.' });
       },
     });
+  }
+
+  onMoraBillingDataChange(data: BillingDataPayload) {
+    this.moraBillingData = data;
   }
 
   openProofPreview(url: string) {

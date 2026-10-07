@@ -913,6 +913,7 @@ CREATE TABLE IF NOT EXISTS aliquot_payments (
   notes             TEXT,
   data_origin       VARCHAR(20)    NOT NULL DEFAULT 'NUBBIK'
                        CHECK (data_origin IN ('LEGACY','NUBBIK')),
+  is_historical     BOOLEAN       NOT NULL DEFAULT FALSE,
   email_send_status VARCHAR(20)    NOT NULL DEFAULT 'NOT_SENT',
   email_dispatch_id VARCHAR(36),
   email_batch_id    VARCHAR(36),
@@ -984,6 +985,7 @@ CREATE TABLE IF NOT EXISTS condo_discount_configuration_details (
 );
 ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS paid_by_discount_configuration BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS discount_configuration_id VARCHAR(36) REFERENCES condo_discount_configurations(id) ON DELETE SET NULL;
+ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS is_historical BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS idx_discount_configurations_owner_status ON condo_discount_configurations(owner_id,status,created_at);
 CREATE INDEX IF NOT EXISTS idx_discount_configuration_details_config ON condo_discount_configuration_details(configuration_id,applied_at DESC);
 CREATE INDEX IF NOT EXISTS idx_aliquot_payments_discount_configuration ON aliquot_payments(discount_configuration_id) WHERE paid_by_discount_configuration=TRUE;
@@ -998,6 +1000,30 @@ DO $$ BEGIN
   END IF;
 EXCEPTION WHEN OTHERS THEN NULL;
 END $$;
+
+-- Perfil fiscal vigente del predio. Los pagos guardan además una copia
+-- histórica en aliquot_payment_transactions.
+CREATE TABLE IF NOT EXISTS condo_billing_profiles (
+  id                         VARCHAR(36) NOT NULL PRIMARY KEY,
+  owner_id                   VARCHAR(36) NOT NULL UNIQUE REFERENCES condo_owners(id) ON DELETE CASCADE,
+  profile_type               VARCHAR(20) NOT NULL DEFAULT 'OWNER' CHECK (profile_type IN ('OWNER','OTHER')),
+  identification_type        VARCHAR(20) CHECK (identification_type IN ('CEDULA','RUC','PASSPORT')),
+  identification_number      VARCHAR(30),
+  legal_name                 VARCHAR(255),
+  email                      VARCHAR(255),
+  phone                      VARCHAR(30),
+  address                    TEXT,
+  created_by                 VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  updated_by                 VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+  created_at                 TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at                 TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_condo_billing_profiles_owner ON condo_billing_profiles(owner_id);
+DO $$ BEGIN
+  CREATE TRIGGER trg_condo_billing_profiles_updated_at
+    BEFORE UPDATE ON condo_billing_profiles FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='aliquot_payments' AND column_name='extra_notes') THEN
     ALTER TABLE aliquot_payments DROP COLUMN extra_notes;
@@ -1107,7 +1133,16 @@ CREATE TABLE IF NOT EXISTS aliquot_payment_transactions (
   source_reference   VARCHAR(120),
   data_origin        VARCHAR(20)   NOT NULL DEFAULT 'NUBBIK'
                        CHECK (data_origin IN ('LEGACY','NUBBIK')),
+  is_historical      BOOLEAN       NOT NULL DEFAULT FALSE,
   owner_payment_request_id VARCHAR(36),
+  billing_profile_id      VARCHAR(36),
+  billing_profile_type    VARCHAR(20),
+  billing_identification_type VARCHAR(20),
+  billing_identification_number VARCHAR(30),
+  billing_name            VARCHAR(255),
+  billing_email           VARCHAR(255),
+  billing_phone           VARCHAR(30),
+  billing_address         TEXT,
   registered_by      VARCHAR(36),
   created_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
   updated_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
@@ -1117,6 +1152,14 @@ CREATE TABLE IF NOT EXISTS aliquot_payment_transactions (
 
 DO $$ BEGIN
   ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS receipt_number BIGINT;
+  ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_profile_id VARCHAR(36);
+  ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_profile_type VARCHAR(20);
+  ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_identification_type VARCHAR(20);
+  ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_identification_number VARCHAR(30);
+  ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_name VARCHAR(255);
+  ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_email VARCHAR(255);
+  ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_phone VARCHAR(30);
+  ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_address TEXT;
   ALTER TABLE aliquot_payment_transactions ALTER COLUMN receipt_number
     SET DEFAULT nextval('condo_payment_receipt_number_seq');
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_owner
@@ -1127,6 +1170,8 @@ DO $$ BEGIN
     ON aliquot_payment_transactions(owner_payment_request_id);
   CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_data_origin
     ON aliquot_payment_transactions(data_origin);
+  CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_billing_profile
+    ON aliquot_payment_transactions(billing_profile_id);
   CREATE UNIQUE INDEX IF NOT EXISTS uq_aliquot_payment_transactions_receipt_number
     ON aliquot_payment_transactions(receipt_number)
     WHERE receipt_number IS NOT NULL;
@@ -1212,6 +1257,7 @@ CREATE TABLE IF NOT EXISTS aliquot_payment_records (
   source_reference   VARCHAR(120),
   data_origin        VARCHAR(20)   NOT NULL DEFAULT 'NUBBIK'
                        CHECK (data_origin IN ('LEGACY','NUBBIK')),
+  is_historical      BOOLEAN       NOT NULL DEFAULT FALSE,
   registered_by      VARCHAR(36),
   created_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
   updated_by         VARCHAR(36)   REFERENCES users(id) ON DELETE SET NULL,
@@ -2145,11 +2191,7 @@ FROM (VALUES
   ('EMPLEADO', 'Empleado', 'Acceso básico autenticado.'),
   ('PROPIETARIO', 'Propietario', 'Acceso al portal de propietarios para consultar y cargar comprobantes.')
 ) AS seed(code, name, description)
-ON CONFLICT (code) DO UPDATE SET
-  name = EXCLUDED.name,
-  description = EXCLUDED.description,
-  is_system = TRUE,
-  is_active = TRUE;
+ON CONFLICT (code) DO NOTHING;
 
 ALTER TABLE users
   ADD COLUMN IF NOT EXISTS role_id VARCHAR(36) REFERENCES roles(id);
@@ -2229,10 +2271,7 @@ FROM (VALUES
   ('login_attempts', 'Intentos de login', 'Auditoria, bloqueos y configuracion de intentos de inicio de sesion'),
   ('api_rate_limits', 'Rate limit de APIs', 'Auditoria, bloqueos de IP y configuracion de limites de APIs')
 ) AS seed(code, name, description)
-ON CONFLICT (code) DO UPDATE SET
-  name = EXCLUDED.name,
-  description = EXCLUDED.description,
-  is_active = TRUE;
+ON CONFLICT (code) DO NOTHING;
 
 INSERT INTO permission_actions (id, code, name, description)
 SELECT pg_temp.rbac_seed_id('action:' || seed.code), seed.code, seed.name, seed.description
@@ -2253,10 +2292,7 @@ FROM (VALUES
   ('scan_ocr', 'OCR', 'Procesar OCR o lectura de movimientos'),
   ('download_pdf', 'PDF', 'Descargar documentos PDF')
 ) AS seed(code, name, description)
-ON CONFLICT (code) DO UPDATE SET
-  name = EXCLUDED.name,
-  description = EXCLUDED.description,
-  is_active = TRUE;
+ON CONFLICT (code) DO NOTHING;
 
 INSERT INTO permissions (id, key, name, description, component_id, action_id)
 SELECT pg_temp.rbac_seed_id('permission:' || c.code || '.' || a.code),
@@ -2267,12 +2303,7 @@ SELECT pg_temp.rbac_seed_id('permission:' || c.code || '.' || a.code),
        a.id
 FROM permission_components c
 CROSS JOIN permission_actions a
-ON CONFLICT (key) DO UPDATE SET
-  name = EXCLUDED.name,
-  description = EXCLUDED.description,
-  component_id = EXCLUDED.component_id,
-  action_id = EXCLUDED.action_id,
-  is_active = TRUE;
+ON CONFLICT (key) DO NOTHING;
 
 INSERT INTO menu_options (id, name, label, path, icon, parent_id, sort_order, is_navigation)
 SELECT pg_temp.rbac_seed_id('menu:' || seed.name), seed.name, seed.label, seed.path, seed.icon,
@@ -2321,14 +2352,7 @@ FROM (VALUES
   ('security_login_attempts', 'Intentos de login', '/security/login-attempts', 'pi-shield', 'security', 106, TRUE),
   ('security_api_rate_limits', 'Rate limit APIs', '/security/api-rate-limits', 'pi-ban', 'security', 107, TRUE)
 ) AS seed(name, label, path, icon, parent_name, sort_order, is_navigation)
-ON CONFLICT (name) DO UPDATE SET
-  label = EXCLUDED.label,
-  path = EXCLUDED.path,
-  icon = EXCLUDED.icon,
-  parent_id = EXCLUDED.parent_id,
-  sort_order = EXCLUDED.sort_order,
-  is_navigation = EXCLUDED.is_navigation,
-  is_active = TRUE;
+ON CONFLICT (name) DO NOTHING;
 
 INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id
@@ -2440,7 +2464,7 @@ CREATE INDEX IF NOT EXISTS idx_role_menu_options_menu ON role_menu_options(menu_
 -- Complemento de seguridad/navegación para instalaciones nuevas.
 INSERT INTO permission_components (id, code, name, description)
 VALUES ('1a67cf70-bf79-4fe4-a869-4d7768937fe1', 'condo_agreements', 'Convenios', 'Convenios notariados y cuotas de cartera vencida')
-ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, is_active = TRUE;
+ON CONFLICT (code) DO NOTHING;
 INSERT INTO permissions (id, key, name, description, component_id, action_id)
 SELECT substr(md5('permission:condo_agreements.' || a.code), 1, 8) || '-' || substr(md5('permission:condo_agreements.' || a.code), 9, 4) || '-' || substr(md5('permission:condo_agreements.' || a.code), 13, 4) || '-' || substr(md5('permission:condo_agreements.' || a.code), 17, 4) || '-' || substr(md5('permission:condo_agreements.' || a.code), 21, 12),
   'condo_agreements.' || a.code, c.name || ' - ' || a.name, a.description || ' en ' || c.name, c.id, a.id
@@ -2449,7 +2473,7 @@ ON CONFLICT (key) DO NOTHING;
 INSERT INTO menu_options (id, name, label, path, icon, parent_id, sort_order, is_navigation)
 SELECT '56c8b4f3-8125-48df-8eaf-af68d44ce778', 'condominium_agreements', 'Convenios', '/condominium/convenios', 'pi-file-edit', mo.id, 87, TRUE
 FROM menu_options mo WHERE mo.name = 'condominium'
-ON CONFLICT (name) DO UPDATE SET is_active = TRUE, is_navigation = TRUE;
+ON CONFLICT (name) DO NOTHING;
 INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id FROM roles r JOIN permissions p ON TRUE JOIN permission_components c ON c.id = p.component_id
 WHERE r.code IN ('ADMIN','ADMINISTRADOR') AND c.code = 'condo_agreements' ON CONFLICT DO NOTHING;
@@ -2460,20 +2484,20 @@ WHERE r.code IN ('ADMIN','ADMINISTRADOR') ON CONFLICT DO NOTHING;
 -- Pagos adelantados (también se replica en la migración 045 para bases ya existentes).
 INSERT INTO permission_actions (id, code, name, description)
 VALUES ('c7899c43-5607-4d02-879a-d9feab2158b5', 'detail', 'Ver detalle', 'Consultar el detalle de una operación')
-ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, is_active = TRUE;
+ON CONFLICT (code) DO NOTHING;
 INSERT INTO permission_components (id, code, name, description)
 VALUES ('2398d358-1e7f-4aa5-bf22-9486c5652853', 'condo_advance_payments', 'Pagos adelantados', 'Registro y aplicación de pagos adelantados')
-ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description, is_active = TRUE;
+ON CONFLICT (code) DO NOTHING;
 INSERT INTO permissions (id, key, name, description, component_id, action_id)
 SELECT substr(md5('permission:condo_advance_payments.' || a.code), 1, 8) || '-' || substr(md5('permission:condo_advance_payments.' || a.code), 9, 4) || '-' || substr(md5('permission:condo_advance_payments.' || a.code), 13, 4) || '-' || substr(md5('permission:condo_advance_payments.' || a.code), 17, 4) || '-' || substr(md5('permission:condo_advance_payments.' || a.code), 21, 12),
   'condo_advance_payments.' || a.code, c.name || ' - ' || a.name, a.description || ' en ' || c.name, c.id, a.id
 FROM permission_components c CROSS JOIN permission_actions a
 WHERE c.code = 'condo_advance_payments' AND a.code IN ('view','create','detail','upload')
 ON CONFLICT (key) DO NOTHING;
-INSERT INTO menu_options (id, name, label, path, icon, parent_id, sort_order, is_navigation)
-SELECT '770d173d-7e79-4098-9022-4702e6e0e927', 'condominium_advance_payments', 'Pagos adelantados', '/condominium/pagos-adelantados', 'pi-wallet', mo.id, 88, TRUE
+INSERT INTO menu_options (id, name, label, path, icon, parent_id, sort_order, is_navigation, is_active)
+SELECT '770d173d-7e79-4098-9022-4702e6e0e927', 'condominium_advance_payments', 'Pagos adelantados', '/condominium/pagos-adelantados', 'pi-wallet', mo.id, 88, TRUE, FALSE
 FROM menu_options mo WHERE mo.name = 'condominium'
-ON CONFLICT (name) DO UPDATE SET is_active = TRUE, is_navigation = TRUE;
+ON CONFLICT (name) DO NOTHING;
 INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id FROM roles r JOIN permissions p ON TRUE JOIN permission_components c ON c.id = p.component_id
 WHERE r.code IN ('ADMIN','ADMINISTRADOR') AND c.code = 'condo_advance_payments' ON CONFLICT DO NOTHING;
@@ -2484,17 +2508,17 @@ WHERE r.code IN ('ADMIN','ADMINISTRADOR') ON CONFLICT DO NOTHING;
 -- Configuración de descuentos: reemplaza la navegación de pagos adelantados.
 INSERT INTO permission_components (id,code,name,description)
 VALUES ('6ab3cf52-d2d9-45fe-aab9-d6c6a02b7933','condo_discount_configurations','Configuración de descuentos','Reserva de saldo a favor para períodos futuros con descuento')
-ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name,description=EXCLUDED.description,is_active=TRUE;
+ON CONFLICT (code) DO NOTHING;
 INSERT INTO permissions (id,key,name,description,component_id,action_id)
 SELECT substr(md5('permission:condo_discount_configurations.'||a.code),1,8)||'-'||substr(md5('permission:condo_discount_configurations.'||a.code),9,4)||'-'||substr(md5('permission:condo_discount_configurations.'||a.code),13,4)||'-'||substr(md5('permission:condo_discount_configurations.'||a.code),17,4)||'-'||substr(md5('permission:condo_discount_configurations.'||a.code),21,12),
        'condo_discount_configurations.'||a.code,c.name||' - '||a.name,a.description||' en '||c.name,c.id,a.id
 FROM permission_components c CROSS JOIN permission_actions a
 WHERE c.code='condo_discount_configurations' AND a.code IN ('view','create','detail')
-ON CONFLICT (key) DO UPDATE SET name=EXCLUDED.name,description=EXCLUDED.description,component_id=EXCLUDED.component_id,action_id=EXCLUDED.action_id,is_active=TRUE;
+ON CONFLICT (key) DO NOTHING;
 INSERT INTO menu_options (id,name,label,path,icon,parent_id,sort_order,is_navigation)
 SELECT '7dbd72c2-f154-4a6d-a572-e16d548a8527','condominium_discount_configurations','Configuración de descuentos','/condominium/configuracion-descuentos','pi-percentage',mo.id,88,TRUE
 FROM menu_options mo WHERE mo.name='condominium'
-ON CONFLICT (name) DO UPDATE SET label=EXCLUDED.label,path=EXCLUDED.path,icon=EXCLUDED.icon,parent_id=EXCLUDED.parent_id,sort_order=EXCLUDED.sort_order,is_navigation=TRUE,is_active=TRUE;
+ON CONFLICT (name) DO NOTHING;
 INSERT INTO role_permissions(role_id,permission_id)
 SELECT rp.role_id,target.id FROM role_permissions rp JOIN permissions legacy ON legacy.id=rp.permission_id
 JOIN permissions target ON target.key='condo_discount_configurations.'||split_part(legacy.key,'.',2)
@@ -2508,4 +2532,6 @@ WHERE r.code IN ('ADMIN','ADMINISTRADOR') ON CONFLICT DO NOTHING;
 INSERT INTO role_menu_options(role_id,menu_option_id)
 SELECT r.id,m.id FROM roles r JOIN menu_options m ON m.name='condominium_discount_configurations'
 WHERE r.code IN ('ADMIN','ADMINISTRADOR') ON CONFLICT DO NOTHING;
-UPDATE menu_options SET is_active=FALSE WHERE name='condominium_advance_payments';
+-- No se modifica el estado de menús existentes. En una instalación nueva,
+-- el menú de pagos adelantados se crea inactivo, como estaba definido
+-- originalmente, y puede habilitarse desde RBAC.

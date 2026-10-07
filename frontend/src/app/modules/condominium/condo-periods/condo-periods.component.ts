@@ -771,7 +771,9 @@ export class CondoPeriodsComponent implements OnInit {
   }
 
   isLegacy(period: CondoExpensePeriod): boolean {
-    return !!period.isLegacy || period.dataOrigin === 'LEGACY' || period.data_origin === 'LEGACY';
+    if (period.isLegacy !== undefined) return !!period.isLegacy;
+    if (period.dataOrigin) return period.dataOrigin === 'LEGACY';
+    return period.data_origin === 'LEGACY';
   }
 
   legacyNotice(period: CondoExpensePeriod): string {

@@ -1,0 +1,58 @@
+<section class="billing-section">
+  <div class="billing-heading">
+    <div>
+      <strong>Datos de facturación</strong>
+      <small>Se guardarán con este pago para una futura facturación.</small>
+    </div>
+    @if (loading) { <p-progressSpinner [style]="{ width: '22px', height: '22px' }" strokeWidth="5" /> }
+  </div>
+
+  <div class="billing-options">
+    <label class="billing-option" [class.selected]="mode === 'OWNER'">
+      <input type="radio" name="billing-mode-{{ ownerId }}" [checked]="mode === 'OWNER'" (change)="selectMode('OWNER')" />
+      <span>
+        <strong>Usar datos del propietario</strong>
+        <small>{{ owner?.fullName || 'Datos registrados del propietario' }}</small>
+      </span>
+    </label>
+    <label class="billing-option" [class.selected]="mode === 'OTHER'">
+      <input type="radio" name="billing-mode-{{ ownerId }}" [checked]="mode === 'OTHER'" (change)="selectMode('OTHER')" />
+      <span>
+        <strong>Facturar a otra persona o empresa</strong>
+        <small>Este perfil quedará guardado para futuros pagos del predio.</small>
+      </span>
+    </label>
+  </div>
+
+  @if (mode === 'OWNER') {
+    <div class="billing-summary">
+      <i class="pi pi-user"></i>
+      <div>
+        <strong>{{ displayName }}</strong>
+        <span>{{ identificationNumber || 'Sin identificación registrada' }} · {{ email || 'Sin correo registrado' }}</span>
+      </div>
+    </div>
+  } @else {
+    <div class="billing-form">
+      <label>Tipo de identificación *
+        <p-dropdown [options]="identificationOptions" [(ngModel)]="identificationType" (ngModelChange)="emit()" optionLabel="label" optionValue="value" styleClass="w-full" appendTo="body" />
+      </label>
+      <label>Número de identificación *
+        <input pInputText [(ngModel)]="identificationNumber" (ngModelChange)="emit()" maxlength="30" class="w-full" />
+      </label>
+      <label class="wide">Nombre o razón social *
+        <input pInputText [(ngModel)]="legalName" (ngModelChange)="emit()" maxlength="255" class="w-full" />
+      </label>
+      <label>Correo electrónico
+        <input pInputText type="email" [(ngModel)]="email" (ngModelChange)="emit()" maxlength="255" class="w-full" />
+      </label>
+      <label>Teléfono
+        <input pInputText [(ngModel)]="phone" (ngModelChange)="emit()" maxlength="30" class="w-full" />
+      </label>
+      <label class="wide">Dirección
+        <input pInputText [(ngModel)]="address" (ngModelChange)="emit()" maxlength="500" class="w-full" />
+      </label>
+    </div>
+    @if (!valid) { <small class="billing-error">Completa tipo, número y nombre. Si ingresas correo, debe tener un formato válido.</small> }
+  }
+</section>

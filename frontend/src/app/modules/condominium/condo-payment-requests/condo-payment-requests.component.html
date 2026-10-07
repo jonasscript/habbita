@@ -241,3 +241,24 @@
     </div>
   }
 </p-dialog>
+
+<p-dialog [(visible)]="showRequestBillingDialog" header="Aprobar pago y datos de facturación" [modal]="true"
+  [style]="{ width: '720px', maxWidth: '96vw' }" [draggable]="false">
+  @if (selectedRequestForBilling) {
+    <div class="detail-grid mb-3">
+      <div><span class="detail-label">Propietario</span><strong>{{ selectedRequestForBilling.ownerName }}</strong></div>
+      <div><span class="detail-label">Predio</span><strong>{{ unitDisplay(selectedRequestForBilling.unitNumber) }}</strong></div>
+      <div><span class="detail-label">Monto</span><strong>{{ selectedRequestForBilling.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></div>
+      <div><span class="detail-label">Fecha de pago</span><strong>{{ selectedRequestForBilling.paymentDate | date:'dd/MM/yyyy' }}</strong></div>
+    </div>
+    <app-billing-data-section
+      [ownerId]="selectedRequestForBilling.ownerId"
+      (dataChange)="onRequestBillingDataChange($event)"
+      (validChange)="requestBillingValid = $event" />
+  }
+  <ng-template pTemplate="footer">
+    <button pButton type="button" label="Cancelar" severity="secondary" [outlined]="true" (click)="showRequestBillingDialog = false"></button>
+    <button pButton type="button" label="Aprobar y registrar" icon="pi pi-check" [loading]="!!reviewingRequestId"
+      [disabled]="!requestBillingValid || !!reviewingRequestId" (click)="confirmRequestApproval()"></button>
+  </ng-template>
+</p-dialog>

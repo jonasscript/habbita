@@ -1,0 +1,267 @@
+{
+  "paymentDate": "2026-10-02",
+  "untilDate": "2025-12-31",
+  "periodType": "REGULAR",
+  "sourceReference": "HISTORICAL_CLOSED_PERIOD_ASSIGNMENT:2025-12",
+  "confirm": false,
+  "owners": [
+    {
+      "unitNumber": "A-8"
+    },
+    {
+      "unitNumber": "A-9"
+    },
+    {
+      "unitNumber": "C-2"
+    },
+    {
+      "unitNumber": "C-10"
+    },
+    {
+      "unitNumber": "C-11"
+    },
+    {
+      "unitNumber": "D-31"
+    },
+    {
+      "unitNumber": "E-11"
+    },
+    {
+      "unitNumber": "E-12"
+    },
+    {
+      "unitNumber": "E-19"
+    },
+    {
+      "unitNumber": "E-22"
+    },
+    {
+      "unitNumber": "E-26"
+    },
+    {
+      "unitNumber": "F-2"
+    },
+    {
+      "unitNumber": "F-7"
+    },
+    {
+      "unitNumber": "F-14"
+    },
+    {
+      "unitNumber": "F-19"
+    },
+    {
+      "unitNumber": "F-23"
+    },
+    {
+      "unitNumber": "F-25"
+    },
+    {
+      "unitNumber": "F-28"
+    },
+    {
+      "unitNumber": "G-1"
+    },
+    {
+      "unitNumber": "G-13"
+    },
+    {
+      "unitNumber": "G-16"
+    },
+    {
+      "unitNumber": "G-17"
+    },
+    {
+      "unitNumber": "I-2"
+    },
+    {
+      "unitNumber": "I-4"
+    },
+    {
+      "unitNumber": "I-10"
+    },
+    {
+      "unitNumber": "I-13"
+    },
+    {
+      "unitNumber": "J-3"
+    },
+    {
+      "unitNumber": "J-4"
+    },
+    {
+      "unitNumber": "J-10"
+    },
+    {
+      "unitNumber": "K-6"
+    },
+    {
+      "unitNumber": "K-13"
+    },
+    {
+      "unitNumber": "LPF-9"
+    },
+    {
+      "unitNumber": "LPF-13"
+    },
+    {
+      "unitNumber": "LPF-17"
+    },
+    {
+      "unitNumber": "LPF-20"
+    },
+    {
+      "unitNumber": "LPR-9"
+    },
+    {
+      "unitNumber": "LPR-S"
+    },
+    {
+      "unitNumber": "M-4"
+    },
+    {
+      "unitNumber": "M-9"
+    },
+    {
+      "unitNumber": "N-3"
+    },
+    {
+      "unitNumber": "N-5"
+    },
+    {
+      "unitNumber": "N-9"
+    },
+    {
+      "unitNumber": "O-3"
+    },
+    {
+      "unitNumber": "O-9"
+    },
+    {
+      "unitNumber": "O-15"
+    },
+    {
+      "unitNumber": "Q-5"
+    },
+    {
+      "unitNumber": "Q-8"
+    },
+    {
+      "unitNumber": "Q-10"
+    },
+    {
+      "unitNumber": "Q-12"
+    },
+    {
+      "unitNumber": "Q-14"
+    },
+    {
+      "unitNumber": "Q-15."
+    },
+    {
+      "unitNumber": "Q-15."
+    },
+    {
+      "unitNumber": "Q-25"
+    },
+    {
+      "unitNumber": "S-3"
+    },
+    {
+      "unitNumber": "S-4"
+    },
+    {
+      "unitNumber": "S-5"
+    },
+    {
+      "unitNumber": "S-9"
+    },
+    {
+      "unitNumber": "S-10."
+    },
+    {
+      "unitNumber": "T-1"
+    },
+    {
+      "unitNumber": "T-2"
+    },
+    {
+      "unitNumber": "T-3"
+    },
+    {
+      "unitNumber": "T-11"
+    },
+    {
+      "unitNumber": "U-7"
+    },
+    {
+      "unitNumber": "U-8"
+    },
+    {
+      "unitNumber": "V-4"
+    },
+    {
+      "unitNumber": "V-21"
+    },
+    {
+      "unitNumber": "V-22"
+    },
+    {
+      "unitNumber": "V-27"
+    },
+    {
+      "unitNumber": "W-4"
+    },
+    {
+      "unitNumber": "W-10"
+    },
+    {
+      "unitNumber": "X-5"
+    },
+    {
+      "unitNumber": "X-7"
+    },
+    {
+      "unitNumber": "X-9"
+    },
+    {
+      "unitNumber": "X-10"
+    },
+    {
+      "unitNumber": "X-12"
+    },
+    {
+      "unitNumber": "Y-2"
+    },
+    {
+      "unitNumber": "Y-4"
+    },
+    {
+      "unitNumber": "Y-10"
+    },
+    {
+      "unitNumber": "Y-15"
+    },
+    {
+      "unitNumber": "Z-10"
+    },
+    {
+      "unitNumber": "Z-13"
+    },
+    {
+      "unitNumber": "Z-16"
+    },
+    {
+      "unitNumber": "Z-17"
+    },
+    {
+      "unitNumber": "Z-18"
+    },
+    {
+      "unitNumber": "Z-24"
+    },
+    {
+      "unitNumber": "Z-33"
+    }
+  ]
+}

@@ -15,13 +15,14 @@ import { MessageService } from 'primeng/api';
 import { forkJoin } from 'rxjs';
 import { AuthService } from '../../../core/services/auth.service';
 import { CondominiumService } from '../../../shared/models/condominium.service';
-import { CondoOwner, PaymentAgreement, PaymentAgreementEligiblePeriod, PaymentAgreementInstallment } from '../../../shared/models/models';
+import { BillingDataPayload, CondoOwner, PaymentAgreement, PaymentAgreementEligiblePeriod, PaymentAgreementInstallment } from '../../../shared/models/models';
+import { BillingDataSectionComponent } from '../../../shared/components/billing-data-section/billing-data-section.component';
 
 const MONTHS = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 
 @Component({
   selector: 'app-condo-agreements', standalone: true,
-  imports: [CommonModule, FormsModule, ButtonModule, DialogModule, DropdownModule, InputNumberModule, InputTextModule, InputTextareaModule, TableModule, TabViewModule, TagModule, ToastModule],
+  imports: [CommonModule, FormsModule, ButtonModule, DialogModule, DropdownModule, InputNumberModule, InputTextModule, InputTextareaModule, TableModule, TabViewModule, TagModule, ToastModule, BillingDataSectionComponent],
   providers: [MessageService], templateUrl: './condo-agreements.component.html', styleUrl: './condo-agreements.component.css',
 })
 export class CondoAgreementsComponent implements OnInit {
@@ -49,6 +50,8 @@ export class CondoAgreementsComponent implements OnInit {
   initialPaymentReference = '';
   initialPaymentNotes = '';
   initialPaymentProof: File | null = null;
+  initialBillingData: BillingDataPayload | undefined;
+  initialBillingValid = true;
   agreementNumber = '';
   notarizedDocument: File | null = null;
   notarizedAt = new Date().toISOString().slice(0, 10);
@@ -73,6 +76,7 @@ export class CondoAgreementsComponent implements OnInit {
       .reduce((total, application) => total + Number(application.amount || 0), 0);
   }
   get ownerOptions() { return this.owners.map(o => ({ label: `${o.apartmentNumber} — ${o.fullName}`, value: o.id })); }
+  get selectedOwner() { return this.owners.find(owner => owner.id === this.selectedOwnerId) || null; }
   get selectedPeriods() { return this.eligiblePeriods.filter(p => this.selectedPeriodIds.includes(p.paymentId)); }
   get selectedPeriodCount() { return this.selectedPeriodIds.length; }
   get eligiblePeriodCount() { return this.eligiblePeriods.length; }
@@ -226,7 +230,7 @@ export class CondoAgreementsComponent implements OnInit {
     this.showInitialPaymentDialog = true;
   }
   confirmInitialPaymentDraft() {
-    if (!this.initialPaymentDate) return;
+    if (!this.initialPaymentDate || !this.initialBillingValid) return;
     this.initialPaymentConfigured = true;
     this.showInitialPaymentDialog = false;
   }
@@ -236,6 +240,7 @@ export class CondoAgreementsComponent implements OnInit {
     input.value = '';
   }
   clearInitialPaymentProof() { this.initialPaymentProof = null; }
+  onInitialBillingDataChange(data: BillingDataPayload) { this.initialBillingData = data; }
   private resetInitialPaymentDraft() {
     this.showInitialPaymentDialog = false;
     this.initialPaymentConfigured = false;
@@ -243,6 +248,8 @@ export class CondoAgreementsComponent implements OnInit {
     this.initialPaymentReference = '';
     this.initialPaymentNotes = '';
     this.initialPaymentProof = null;
+    this.initialBillingData = undefined;
+    this.initialBillingValid = true;
   }
   previousStep() { this.wizardStep = Math.max(0, this.wizardStep - 1); }
   nextStep() {
@@ -284,6 +291,7 @@ export class CondoAgreementsComponent implements OnInit {
         sourceReference: this.initialPaymentReference || null,
         paymentNotes: this.initialPaymentNotes || null,
         proof: this.initialPaymentProof,
+        billingData: this.initialBillingData,
       } : undefined).subscribe({
         next: created => { this.saving = false; this.visible = false; this.toast.add({ severity: 'success', summary: 'Convenio creado', detail: `${created.agreementNumber}: la cartera fue liquidada legalmente.` }); this.load(); },
         error: err => { this.saving = false; this.toast.add({ severity: 'error', summary: 'No se creó el convenio', detail: err.error?.message || 'Revisa la información.' }); },

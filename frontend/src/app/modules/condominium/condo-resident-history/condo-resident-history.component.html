@@ -550,12 +550,18 @@
           }
         </span>
       </div>
+
+      <app-billing-data-section
+        [ownerId]="statement.owner.id"
+        [owner]="statement.owner"
+        (dataChange)="onResidentBillingDataChange($event)"
+        (validChange)="residentBillingValid = $event" />
     </div>
   }
   <ng-template pTemplate="footer">
     <button pButton label="Cancelar" [outlined]="true" severity="secondary" (click)="showResidentPaymentDialog = false"></button>
     <button pButton label="Registrar pago" icon="pi pi-check" [loading]="savingResidentPayment"
-      [disabled]="!residentPaymentValid" (click)="registerResidentPayment()"></button>
+      [disabled]="!residentPaymentValid || !residentBillingValid" (click)="registerResidentPayment()"></button>
   </ng-template>
 </p-dialog>
 
@@ -657,6 +663,18 @@
         <div style="display:flex; flex-direction:column; gap:.15rem; padding-top:.45rem; border-top:1px solid #dbe3ee"><span style="color:#64748b; font-size:.78rem">Pago recibido</span><b style="color:#047857; font-size:1.05rem">{{ selectedMoraTransaction.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</b></div>
       </div>
     </div>
+
+    @if (selectedMoraTransaction.billingName || selectedMoraTransaction.billingIdentificationNumber) {
+      <div style="margin-bottom:.8rem; padding:.75rem; border:1px solid #dbe3ee; border-radius:10px; background:#fff">
+        <strong style="display:block; color:#0f172a; margin-bottom:.35rem">Datos de facturación guardados</strong>
+        <span style="color:#475569; font-size:.85rem">
+          {{ selectedMoraTransaction.billingName || '—' }} ·
+          {{ selectedMoraTransaction.billingIdentificationType || '—' }} {{ selectedMoraTransaction.billingIdentificationNumber || '—' }}
+        </span>
+        @if (selectedMoraTransaction.billingEmail) { <span style="display:block; color:#64748b; font-size:.8rem">{{ selectedMoraTransaction.billingEmail }}</span> }
+        @if (selectedMoraTransaction.billingAddress) { <span style="display:block; color:#64748b; font-size:.8rem">{{ selectedMoraTransaction.billingAddress }}</span> }
+      </div>
+    }
 
     @if (selectedPaymentMonthDetails.length > 0) {
       <p-table [value]="selectedPaymentMonthDetails" stripedRows styleClass="p-datatable-sm">

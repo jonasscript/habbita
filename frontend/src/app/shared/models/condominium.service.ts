@@ -9,7 +9,7 @@ import {
   CondoPeriodFixedFee, MovementImportResult, OcrScanResult, PaymentExtra, ProvisionCatalogItem,
   OwnerPaymentRequest, ResidentStatement, PaymentAgreement, PaymentAgreementEligiblePeriod,
   AdvancePayment, AdvancePaymentOwnerContext, AdvancePaymentDiscountType,
-  DiscountConfiguration, DiscountConfigurationOwnerContext, DiscountConfigurationDiscountType,
+  DiscountConfiguration, DiscountConfigurationOwnerContext, DiscountConfigurationDiscountType, BillingDataPayload, BillingProfile,
 } from '../models/models';
 
 export interface AliquotEmailJobStatus {
@@ -222,7 +222,7 @@ export class CondominiumService extends ApiService {
     initialPaymentAmount?: number;
     notaryReference?: string | null; notes?: string | null;
   }, notarizedDocument: File, initialPayment?: {
-    paymentDate: string; sourceReference?: string | null; paymentNotes?: string | null; proof?: File | null;
+    paymentDate: string; sourceReference?: string | null; paymentNotes?: string | null; proof?: File | null; billingData?: BillingDataPayload;
   }): Observable<{ id: string; agreementNumber: string; totalAmount: number; initialPaymentTransactionId?: string | null }> {
     const formData = new FormData();
     formData.append('notarizedDocument', notarizedDocument);
@@ -239,6 +239,7 @@ export class CondominiumService extends ApiService {
       formData.append('initialPaymentDate', initialPayment.paymentDate);
       if (initialPayment.sourceReference) formData.append('initialPaymentReference', initialPayment.sourceReference);
       if (initialPayment.paymentNotes) formData.append('initialPaymentNotes', initialPayment.paymentNotes);
+      if (initialPayment.billingData) formData.append('billingData', JSON.stringify(initialPayment.billingData));
       if (initialPayment.proof) formData.append('initialPaymentProof', initialPayment.proof);
     }
     return this.postFormData(initialPayment ? '/condominium/agreements/with-initial-payment' : '/condominium/agreements', formData);
@@ -273,6 +274,21 @@ export class CondominiumService extends ApiService {
     discountValue?: number; notes?: string;
   }): Observable<DiscountConfiguration> {
     return this.post('/condominium/discount-configurations', data);
+  }
+  createAnnualDiscountPayments(data: {
+    paymentDate: string; periodYear?: number; periods?: number;
+    discountType: DiscountConfigurationDiscountType; discountValue?: number;
+    applyHistoricalPeriods?: boolean; sourceReference?: string; notes?: string;
+    owners: Array<{ ownerId?: string; unitNumber?: string; baseAmount?: number; amountPaid?: number; notes?: string }>;
+  }): Observable<{
+    paymentDate: string; periodYear: number; totalOwners: number;
+    owners: Array<{
+      ownerId: string; unitNumber: string; transactionId: string;
+      baseAmount: number; discountTotal: number; amountPaid: number;
+      historicalApplications: number; periodsPending: number;
+    }>;
+  }> {
+    return this.post('/condominium/annual-discount-payments', data);
   }
   downloadNoDebtCertificate(ownerId: string): Observable<Blob> {
     return this.http.get(`${this.BASE}/condominium/owners/${ownerId}/no-debt-certificate.pdf`, { responseType: 'blob' });
@@ -338,7 +354,11 @@ export class CondominiumService extends ApiService {
   }
   getPayment(id: string): Observable<AliquotPayment> { return this.get(`/condominium/payments/${id}`); }
 
-  registerPayment(id: string, data: { amountPaid: number; paymentDate: string; paymentMonth: string; sourceReference?: string; notes?: string; file?: File | null }): Observable<AliquotPayment> {
+  getBillingProfile(ownerId: string): Observable<BillingProfile> {
+    return this.get(`/condominium/owners/${ownerId}/billing-profile`);
+  }
+
+  registerPayment(id: string, data: { amountPaid: number; paymentDate: string; paymentMonth: string; sourceReference?: string; notes?: string; file?: File | null; billingData?: BillingDataPayload }): Observable<AliquotPayment> {
     if (data.file) {
       const formData = new FormData();
       formData.append('file', data.file);
@@ -346,6 +366,7 @@ export class CondominiumService extends ApiService {
       formData.append('paymentDate', data.paymentDate);
       if (data.sourceReference) formData.append('sourceReference', data.sourceReference);
       if (data.notes) formData.append('notes', data.notes);
+      if (data.billingData) formData.append('billingData', JSON.stringify(data.billingData));
       return this.postFormData(`/condominium/payments/${id}/register`, formData);
     }
 
@@ -354,6 +375,7 @@ export class CondominiumService extends ApiService {
       paymentDate: data.paymentDate,
       sourceReference: data.sourceReference,
       notes: data.notes,
+      billingData: data.billingData,
     });
   }
 
@@ -369,6 +391,7 @@ export class CondominiumService extends ApiService {
   reviewPaymentRequest(id: string, data: {
     status: 'APPROVED' | 'REJECTED';
     reviewNotes?: string;
+    billingData?: BillingDataPayload;
   }): Observable<any> {
     return this.patch(`/condominium/payment-requests/${id}/review`, data);
   }
@@ -381,17 +404,18 @@ export class CondominiumService extends ApiService {
     return this.postFormData(`/condominium/payments/${paymentId}/proof`, formData);
   }
 
-  registerMoraPayment(ownerId: string, file: File, data: { amount: number; paymentDate: string; sourceReference?: string; notes?: string }): Observable<any> {
+  registerMoraPayment(ownerId: string, file: File, data: { amount: number; paymentDate: string; sourceReference?: string; notes?: string; billingData?: BillingDataPayload }): Observable<any> {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('amount', String(data.amount));
     formData.append('paymentDate', data.paymentDate);
     if (data.sourceReference) formData.append('sourceReference', data.sourceReference);
     if (data.notes) formData.append('notes', data.notes);
+    if (data.billingData) formData.append('billingData', JSON.stringify(data.billingData));
     return this.postFormData(`/condominium/owners/${ownerId}/mora/payments`, formData);
   }
 
-  registerOwnerPayment(ownerId: string, data: { amount: number; paymentDate: string; sourceReference?: string; notes?: string; file?: File | null }): Observable<any> {
+  registerOwnerPayment(ownerId: string, data: { amount: number; paymentDate: string; sourceReference?: string; notes?: string; file?: File | null; billingData?: BillingDataPayload }): Observable<any> {
     if (data.file) {
       const formData = new FormData();
       formData.append('file', data.file);
@@ -399,6 +423,7 @@ export class CondominiumService extends ApiService {
       formData.append('paymentDate', data.paymentDate);
       if (data.sourceReference) formData.append('sourceReference', data.sourceReference);
       if (data.notes) formData.append('notes', data.notes);
+      if (data.billingData) formData.append('billingData', JSON.stringify(data.billingData));
       return this.postFormData(`/condominium/owners/${ownerId}/register-payment`, formData);
     }
 
@@ -407,6 +432,7 @@ export class CondominiumService extends ApiService {
       paymentDate: data.paymentDate,
       sourceReference: data.sourceReference,
       notes: data.notes,
+      billingData: data.billingData,
     });
   }
 
@@ -436,6 +462,7 @@ export class CondominiumService extends ApiService {
     movementProofUrl?: string; movementProofPublicId?: string;
     movementSourceType?: 'OCR' | 'BANK_MOVEMENT';
     movementRowData?: Record<string, unknown>;
+    billingData?: BillingDataPayload;
   }): Observable<AliquotPayment> {
     const formData = new FormData();
     if (file) formData.append('file', file);
@@ -447,6 +474,7 @@ export class CondominiumService extends ApiService {
     if (data.movementProofPublicId) formData.append('movementProofPublicId', data.movementProofPublicId);
     if (data.movementSourceType) formData.append('movementSourceType', data.movementSourceType);
     if (data.movementRowData) formData.append('movementRowData', JSON.stringify(data.movementRowData));
+    if (data.billingData) formData.append('billingData', JSON.stringify(data.billingData));
     return this.postFormData(`/condominium/payments/${paymentId}/ocr-confirm`, formData);
   }
 

@@ -241,9 +241,16 @@
     <label>Observaciones <textarea pInputTextarea [(ngModel)]="initialPaymentNotes" rows="3" maxlength="500" placeholder="Opcional"></textarea></label>
     <label>Comprobante de pago <input pInputText type="file" accept="image/*,application/pdf,.pdf" (change)="onInitialPaymentProofSelect($event)" /></label>
     @if (initialPaymentProof) { <div class="selected-proof"><i class="pi pi-paperclip"></i><span>{{ initialPaymentProof.name }}</span><button pButton type="button" icon="pi pi-times" [text]="true" severity="secondary" (click)="clearInitialPaymentProof()"></button></div> }
+    @if (selectedOwner) {
+      <app-billing-data-section
+        [ownerId]="selectedOwner.id"
+        [owner]="selectedOwner"
+        (dataChange)="onInitialBillingDataChange($event)"
+        (validChange)="initialBillingValid = $event" />
+    }
   </div>
   <ng-template pTemplate="footer">
     <button pButton type="button" label="Cancelar" severity="secondary" [outlined]="true" (click)="showInitialPaymentDialog=false"></button>
-    <button pButton type="button" label="Guardar datos del abono" icon="pi pi-check" [disabled]="!initialPaymentDate" (click)="confirmInitialPaymentDraft()"></button>
+    <button pButton type="button" label="Guardar datos del abono" icon="pi pi-check" [disabled]="!initialPaymentDate || !initialBillingValid" (click)="confirmInitialPaymentDraft()"></button>
   </ng-template>
 </p-dialog>

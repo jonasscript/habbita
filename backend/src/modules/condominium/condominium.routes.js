@@ -1,5 +1,6 @@
 const { Router } = require('express');
 const { z }      = require('zod');
+const crypto     = require('crypto');
 const multer     = require('multer');
 const XLSX       = require('xlsx');
 const ExcelJS    = require('exceljs');
@@ -206,6 +207,9 @@ async function ensureCondoBrandingConfigSchema() {
       ALTER TABLE IF EXISTS aliquot_payments ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK';
       ALTER TABLE IF EXISTS aliquot_payment_transactions ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK';
       ALTER TABLE IF EXISTS aliquot_payment_records ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK';
+      ALTER TABLE IF EXISTS aliquot_payment_transactions ADD COLUMN IF NOT EXISTS is_historical BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE IF EXISTS aliquot_payment_records ADD COLUMN IF NOT EXISTS is_historical BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE IF EXISTS aliquot_payments ADD COLUMN IF NOT EXISTS is_historical BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE IF EXISTS mora_payment_records ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK';
     `).catch((err) => {
       condoBrandingConfigSchemaReady = null;
@@ -340,7 +344,10 @@ async function getCondoPeriodsCached() {
   }
 
   const { rows } = await query(
-    `WITH payment_summary AS (
+    `WITH config_origin AS (
+       SELECT operation_start_date FROM condo_config LIMIT 1
+     ),
+     payment_summary AS (
        SELECT
          period_id,
          COUNT(*)::int AS total_payments,
@@ -357,14 +364,30 @@ async function getCondoPeriodsCached() {
        GROUP BY period_id
      )
      SELECT cep.*,
-            cep.data_origin AS "dataOrigin",
-            cep.data_origin = 'LEGACY' AS "isLegacy",
-            CASE WHEN cep.data_origin = 'LEGACY' THEN $1 ELSE NULL END AS "legacyNotice",
+            CASE
+              WHEN config_origin.operation_start_date IS NOT NULL
+               AND MAKE_DATE(cep.year::int, cep.month::int, 1) < config_origin.operation_start_date
+                THEN 'LEGACY'
+              WHEN config_origin.operation_start_date IS NOT NULL THEN 'NUBBIK'
+              ELSE cep.data_origin
+            END AS "dataOrigin",
+            CASE
+              WHEN config_origin.operation_start_date IS NOT NULL
+                THEN MAKE_DATE(cep.year::int, cep.month::int, 1) < config_origin.operation_start_date
+              ELSE cep.data_origin = 'LEGACY'
+            END AS "isLegacy",
+            CASE
+              WHEN config_origin.operation_start_date IS NOT NULL
+               AND MAKE_DATE(cep.year::int, cep.month::int, 1) < config_origin.operation_start_date
+                THEN $1
+              ELSE NULL
+            END AS "legacyNotice",
             COALESCE(ps.total_payments, 0) AS total_payments,
             COALESCE(ps.paid_count, 0) AS paid_count,
             COALESCE(ps.total_collected, 0)::float AS total_collected,
             COALESCE(ffs.fixed_fee_total, 0)::float AS fixed_fee_total
      FROM condo_expense_periods cep
+     CROSS JOIN config_origin
      LEFT JOIN payment_summary ps ON ps.period_id = cep.id
      LEFT JOIN fixed_fee_summary ffs ON ffs.period_id = cep.id
      ORDER BY cep.year DESC, cep.month DESC, cep.period_type ASC`,
@@ -689,6 +712,7 @@ const MAX_MOVEMENT_EXCEL_COLUMNS = 80;
 const MOVEMENT_REQUIRED_COLUMNS = ['Fecha', 'Tipo', 'Monto'];
 let bankMovementSchemaReady = null;
 let paymentTransactionSchemaReady = null;
+let billingDataSchemaReady = null;
 let advancePaymentSchemaReady = null;
 let ownerBalanceSchemaReady = null;
 let discountConfigurationSchemaReady = null;
@@ -774,7 +798,7 @@ async function ensurePaymentTransactionSchema() {
         proof_public_id    TEXT,
         notes              TEXT,
         source_type        VARCHAR(20)   NOT NULL DEFAULT 'MANUAL'
-                             CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT','OWNER_REQUEST','DIRECT_MORA','IMPORT')),
+                             CHECK (source_type IN ('MANUAL','OCR','PROOF','BANK_MOVEMENT','OWNER_REQUEST','DIRECT_MORA','IMPORT','AGREEMENT_INITIAL')),
         source_reference   VARCHAR(120),
         data_origin        VARCHAR(20)   NOT NULL DEFAULT 'NUBBIK'
                              CHECK (data_origin IN ('LEGACY','NUBBIK')),
@@ -791,10 +815,20 @@ async function ensurePaymentTransactionSchema() {
       ALTER TABLE mora_payment_records ADD COLUMN IF NOT EXISTS transaction_id VARCHAR(36);
       ALTER TABLE owner_payment_requests ADD COLUMN IF NOT EXISTS payment_transaction_id VARCHAR(36);
       ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK';
+      ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS is_historical BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_profile_id VARCHAR(36);
+      ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_profile_type VARCHAR(20);
+      ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_identification_type VARCHAR(20);
+      ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_identification_number VARCHAR(30);
+      ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_name VARCHAR(255);
+      ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_email VARCHAR(255);
+      ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_phone VARCHAR(30);
+      ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS billing_address TEXT;
       ALTER TABLE aliquot_payment_transactions ADD COLUMN IF NOT EXISTS receipt_number BIGINT;
       ALTER TABLE aliquot_payment_transactions ALTER COLUMN receipt_number
         SET DEFAULT nextval('condo_payment_receipt_number_seq');
       ALTER TABLE aliquot_payment_records ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK';
+      ALTER TABLE aliquot_payment_records ADD COLUMN IF NOT EXISTS is_historical BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE mora_payment_records ADD COLUMN IF NOT EXISTS data_origin VARCHAR(20) NOT NULL DEFAULT 'NUBBIK';
 
       CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_owner
@@ -811,6 +845,8 @@ async function ensurePaymentTransactionSchema() {
         ON owner_payment_requests(payment_transaction_id);
       CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_data_origin
         ON aliquot_payment_transactions(data_origin);
+      CREATE INDEX IF NOT EXISTS idx_aliquot_payment_transactions_billing_profile
+        ON aliquot_payment_transactions(billing_profile_id);
       CREATE UNIQUE INDEX IF NOT EXISTS uq_aliquot_payment_transactions_receipt_number
         ON aliquot_payment_transactions(receipt_number)
         WHERE receipt_number IS NOT NULL;
@@ -829,6 +865,158 @@ async function ensurePaymentTransactionSchema() {
     });
   }
   return paymentTransactionSchemaReady;
+}
+
+const BILLING_IDENTIFICATION_TYPES = ['CEDULA', 'RUC', 'PASSPORT'];
+
+const billingDataInputSchema = z.object({
+  mode: z.enum(['OWNER', 'OTHER']).default('OWNER'),
+  identificationType: z.enum(BILLING_IDENTIFICATION_TYPES).nullable().optional(),
+  identificationNumber: z.string().trim().max(30).nullable().optional(),
+  legalName: z.string().trim().max(255).nullable().optional(),
+  email: z.string().trim().max(255).nullable().refine(value => !value || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value), 'Correo electrónico inválido').optional(),
+  phone: z.string().trim().max(30).nullable().optional(),
+  address: z.string().trim().max(500).nullable().optional(),
+});
+
+function parseBillingDataInput(value) {
+  if (value === undefined || value === null || value === '') return null;
+  let parsed = value;
+  if (typeof value === 'string') {
+    try { parsed = JSON.parse(value); } catch (_) { throw new AppError('Datos de facturación inválidos.', 400); }
+  }
+  const data = billingDataInputSchema.parse(parsed);
+  if (data.mode === 'OTHER') {
+    if (!data.identificationType || !data.identificationNumber || !data.legalName) {
+      throw new AppError('Para facturar a otra persona debe indicar tipo, número de identificación y nombre o razón social.', 400);
+    }
+  }
+  return data;
+}
+
+function inferBillingIdentificationType(documentNumber) {
+  const value = String(documentNumber || '').trim();
+  if (/^\d{13}$/.test(value)) return 'RUC';
+  if (/^\d{10}$/.test(value)) return 'CEDULA';
+  return 'PASSPORT';
+}
+
+async function ensureBillingDataSchema() {
+  if (!billingDataSchemaReady) {
+    billingDataSchemaReady = runCondominiumSchemaSafeguard(`
+      CREATE TABLE IF NOT EXISTS condo_billing_profiles (
+        id                         VARCHAR(36) NOT NULL PRIMARY KEY,
+        owner_id                   VARCHAR(36) NOT NULL UNIQUE REFERENCES condo_owners(id) ON DELETE CASCADE,
+        profile_type               VARCHAR(20) NOT NULL DEFAULT 'OWNER' CHECK (profile_type IN ('OWNER','OTHER')),
+        identification_type        VARCHAR(20) CHECK (identification_type IN ('CEDULA','RUC','PASSPORT')),
+        identification_number      VARCHAR(30),
+        legal_name                 VARCHAR(255),
+        email                      VARCHAR(255),
+        phone                      VARCHAR(30),
+        address                    TEXT,
+        created_by                 VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        updated_by                 VARCHAR(36) REFERENCES users(id) ON DELETE SET NULL,
+        created_at                 TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at                 TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_condo_billing_profiles_owner ON condo_billing_profiles(owner_id);
+      DO $$ BEGIN
+        CREATE TRIGGER trg_condo_billing_profiles_updated_at
+          BEFORE UPDATE ON condo_billing_profiles FOR EACH ROW EXECUTE PROCEDURE set_updated_at();
+      EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+    `).catch((err) => {
+      billingDataSchemaReady = null;
+      throw err;
+    });
+  }
+  return billingDataSchemaReady;
+}
+
+function billingProfilePayload(row) {
+  if (!row) return null;
+  return {
+    id: row.id || null,
+    ownerId: row.ownerId || row.owner_id,
+    mode: row.profileType || row.profile_type || 'OWNER',
+    identificationType: row.identificationType || row.identification_type || null,
+    identificationNumber: row.identificationNumber || row.identification_number || null,
+    legalName: row.legalName || row.legal_name || null,
+    email: row.email || null,
+    phone: row.phone || null,
+    address: row.address || null,
+    createdAt: row.createdAt || row.created_at || null,
+    updatedAt: row.updatedAt || row.updated_at || null,
+  };
+}
+
+async function resolveBillingData(client, { ownerId, input = null, registeredBy }) {
+  await ensureBillingDataSchema();
+  const [ownerRes, profileRes] = await Promise.all([
+    client.query('SELECT id, name, document_number, email, phone FROM condo_owners WHERE id = $1', [ownerId]),
+    client.query(`SELECT id, owner_id AS "ownerId", profile_type AS "profileType",
+                         identification_type AS "identificationType", identification_number AS "identificationNumber",
+                         legal_name AS "legalName", email, phone, address,
+                         created_at AS "createdAt", updated_at AS "updatedAt"
+                    FROM condo_billing_profiles WHERE owner_id = $1`, [ownerId]),
+  ]);
+  const owner = ownerRes.rows[0];
+  if (!owner) throw new AppError('Propietario no encontrado', 404);
+  const current = profileRes.rows[0];
+  const parsed = parseBillingDataInput(input);
+
+  let data;
+  if (!parsed && current) {
+    data = billingProfilePayload(current);
+  } else if (!parsed || parsed.mode === 'OWNER') {
+    const currentOwnerProfile = current?.profileType === 'OWNER' ? current : null;
+    data = {
+      mode: 'OWNER',
+      identificationType: parsed?.identificationType || currentOwnerProfile?.identificationType || inferBillingIdentificationType(owner.document_number),
+      identificationNumber: parsed?.identificationNumber || currentOwnerProfile?.identificationNumber || owner.document_number || null,
+      legalName: parsed?.legalName || currentOwnerProfile?.legalName || owner.name || null,
+      email: parsed?.email || currentOwnerProfile?.email || owner.email || null,
+      phone: parsed?.phone || currentOwnerProfile?.phone || owner.phone || null,
+      address: parsed?.address || currentOwnerProfile?.address || null,
+    };
+  } else {
+    data = {
+      mode: 'OTHER',
+      identificationType: parsed.identificationType,
+      identificationNumber: parsed.identificationNumber,
+      legalName: parsed.legalName,
+      email: parsed.email || null,
+      phone: parsed.phone || null,
+      address: parsed.address || null,
+    };
+  }
+
+  const normalized = {
+    mode: data.mode,
+    identificationType: data.identificationType || null,
+    identificationNumber: data.identificationNumber || null,
+    legalName: data.legalName || null,
+    email: data.email || null,
+    phone: data.phone || null,
+    address: data.address || null,
+  };
+  const profileId = current?.id || newId();
+  await client.query(
+    `INSERT INTO condo_billing_profiles
+       (id, owner_id, profile_type, identification_type, identification_number, legal_name, email, phone, address, created_by, updated_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)
+     ON CONFLICT (owner_id) DO UPDATE SET
+       profile_type = EXCLUDED.profile_type,
+       identification_type = EXCLUDED.identification_type,
+       identification_number = EXCLUDED.identification_number,
+       legal_name = EXCLUDED.legal_name,
+       email = EXCLUDED.email,
+       phone = EXCLUDED.phone,
+       address = EXCLUDED.address,
+       updated_by = EXCLUDED.updated_by`,
+    [profileId, ownerId, normalized.mode, normalized.identificationType, normalized.identificationNumber,
+      normalized.legalName, normalized.email, normalized.phone, normalized.address, registeredBy]
+  );
+  return { profileId, ...normalized };
 }
 
 // Compatibilidad para instalaciones existentes que todavía no han ejecutado
@@ -1003,6 +1191,7 @@ async function ensureDiscountConfigurationSchema() {
       );
       ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS paid_by_discount_configuration BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS discount_configuration_id VARCHAR(36) REFERENCES condo_discount_configurations(id) ON DELETE SET NULL;
+      ALTER TABLE aliquot_payments ADD COLUMN IF NOT EXISTS is_historical BOOLEAN NOT NULL DEFAULT FALSE;
       CREATE INDEX IF NOT EXISTS idx_discount_configurations_owner_status ON condo_discount_configurations(owner_id, status, created_at);
       CREATE INDEX IF NOT EXISTS idx_discount_configuration_reservations_config ON condo_discount_configuration_reservations(configuration_id, status);
       CREATE INDEX IF NOT EXISTS idx_discount_configuration_details_config ON condo_discount_configuration_details(configuration_id, applied_at DESC);
@@ -1100,6 +1289,7 @@ async function ensureAgreementInitialPaymentSchema() {
 async function ensureResidentFinancialSchemas() {
   await ensureCondoBrandingConfigSchema();
   await ensurePaymentTransactionSchema();
+  await ensureBillingDataSchema();
   await ensureAdvancePaymentSchema();
   await ensureOwnerBalanceSchema();
   await ensureDiscountConfigurationSchema();
@@ -1958,26 +2148,35 @@ async function createAliquotPaymentTransaction(client, {
   ownerId, amount, paymentDate, paymentMethod = 'UNKNOWN',
   proofUrl = null, proofPublicId = null, notes = null,
   sourceType = 'MANUAL', sourceReference = null,
-  ownerPaymentRequestId = null, registeredBy, dataOrigin = null,
+  ownerPaymentRequestId = null, registeredBy, dataOrigin = null, billingData = null,
 }) {
   await ensurePaymentTransactionSchema();
+  const billing = await resolveBillingData(client, {
+    ownerId,
+    input: billingData,
+    registeredBy,
+  });
   const transactionId = newId();
   await client.query(
     `INSERT INTO aliquot_payment_transactions
        (id, owner_id, amount, payment_date, payment_method, proof_url,
         proof_public_id, notes, source_type, source_reference,
-        data_origin, owner_payment_request_id, registered_by, created_by, updated_by)
+        data_origin, owner_payment_request_id, registered_by, created_by, updated_by,
+        billing_profile_id, billing_profile_type, billing_identification_type,
+        billing_identification_number, billing_name, billing_email, billing_phone, billing_address)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
        COALESCE($13::text, CASE
          WHEN (SELECT operation_start_date FROM condo_config LIMIT 1) IS NOT NULL
           AND $4::date < (SELECT operation_start_date FROM condo_config LIMIT 1) THEN 'LEGACY'
          ELSE 'NUBBIK'
        END),
-       $11,$12,$12,$12)`,
+       $11,$12,$12,$12,$14,$15,$16,$17,$18,$19,$20,$21)`,
     [
       transactionId, ownerId, amount, paymentDate, paymentMethod, proofUrl,
       proofPublicId, notes, sourceType, sourceReference, ownerPaymentRequestId,
-      registeredBy, dataOrigin,
+      registeredBy, dataOrigin, billing.profileId, billing.mode,
+      billing.identificationType, billing.identificationNumber, billing.legalName,
+      billing.email, billing.phone, billing.address,
     ]
   );
   return transactionId;
@@ -2113,30 +2312,49 @@ async function applyOwnerBalancesToPeriod(client, { periodId, userId }) {
 // Aplica primero las configuraciones activas. El dinero ya fue apartado de
 // condo_owner_balances al crear la configuración, por lo que esta operación
 // sólo consume las reservas y nunca mezcla saldo reservado con saldo libre.
-async function applyDiscountConfigurationsToPeriod(client, { periodId, userId }) {
+async function applyDiscountConfigurationsToPeriod(client, {
+  periodId,
+  userId,
+  ownerIds = null,
+  paymentDate = new Date().toISOString().slice(0, 10),
+  isHistorical = false,
+}) {
   await ensureDiscountConfigurationSchema();
   const payments = await client.query(
     `SELECT ap.id, ap.owner_id, ap.paid_amount::float AS paid_amount,
             (ap.aliquot_amount + COALESCE((SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id), 0))::float AS total_due
        FROM aliquot_payments ap
-      WHERE ap.period_id = $1 AND ap.status IN ('PENDING', 'PARTIAL')
+      WHERE ap.period_id = $1
+        AND (ap.status IN ('PENDING', 'PARTIAL') OR ($3::boolean AND ap.status = 'OVERDUE'))
         AND ap.paid_by_discount_configuration = FALSE
+        AND ($2::text[] IS NULL OR ap.owner_id = ANY($2::text[]))
       ORDER BY ap.owner_id
       FOR UPDATE OF ap`,
-    [periodId]
+    [periodId, ownerIds, isHistorical]
   );
-  const paymentDate = new Date().toISOString().slice(0, 10);
   let applications = 0;
   for (const payment of payments.rows) {
     const configRes = await client.query(
-      `SELECT * FROM condo_discount_configurations
-        WHERE owner_id=$1 AND status IN ('ACTIVE','PARTIALLY_USED')
+      `SELECT dc.*,
+              (SELECT tx.payment_date
+                 FROM condo_discount_configuration_reservations r
+                 JOIN condo_owner_balances b ON b.id=r.balance_id
+                 JOIN aliquot_payment_transactions tx ON tx.id=b.source_transaction_id
+                WHERE r.configuration_id=dc.id
+                ORDER BY r.created_at, r.id
+                LIMIT 1) AS source_payment_date
+         FROM condo_discount_configurations dc
+        WHERE dc.owner_id=$1 AND dc.status IN ('ACTIVE','PARTIALLY_USED')
           AND periods_used < periods_total AND available_reserved_amount > .01
-        ORDER BY created_at, id
-        LIMIT 1 FOR UPDATE`, [payment.owner_id]
+        ORDER BY dc.created_at, dc.id
+          LIMIT 1 FOR UPDATE OF dc`, [payment.owner_id]
     );
     const config = configRes.rows[0];
     if (!config) continue;
+    const sourcePaymentDate = config.source_payment_date
+      ? (config.source_payment_date instanceof Date ? config.source_payment_date.toISOString().slice(0, 10) : String(config.source_payment_date).slice(0, 10))
+      : paymentDate;
+    const applicationPaymentDate = isHistorical ? paymentDate : sourcePaymentDate;
     const original = roundMoney(Number(payment.total_due) - Number(payment.paid_amount || 0));
     if (original <= 0.01) continue;
     const alreadyDiscounted = await client.query(
@@ -2172,9 +2390,11 @@ async function applyDiscountConfigurationsToPeriod(client, { periodId, userId })
     }
     let pendingReserve = reservedUsed;
     const reservations = await client.query(
-      `SELECT * FROM condo_discount_configuration_reservations
-        WHERE configuration_id=$1 AND status='ACTIVE' AND reserved_amount-consumed_amount > .01
-        ORDER BY created_at, id FOR UPDATE`, [config.id]
+      `SELECT r.*, b.source_transaction_id
+         FROM condo_discount_configuration_reservations r
+         JOIN condo_owner_balances b ON b.id = r.balance_id
+        WHERE r.configuration_id=$1 AND r.status='ACTIVE' AND r.reserved_amount-r.consumed_amount > .01
+        ORDER BY r.created_at, r.id FOR UPDATE`, [config.id]
     );
     for (const reservation of reservations.rows) {
       if (pendingReserve <= 0.01) break;
@@ -2192,6 +2412,24 @@ async function applyDiscountConfigurationsToPeriod(client, { periodId, userId })
          VALUES ($1,$2,$3,$4)`, [newId(), detailId, reservation.id, amount]
       );
       pendingReserve = roundMoney(pendingReserve - amount);
+
+      const recordId = await createAliquotPaymentRecord(client, {
+        paymentId: payment.id,
+        ownerId: payment.owner_id,
+        periodId,
+        amount,
+        amountForPeriod: amount,
+        paymentDate: applicationPaymentDate,
+        notes: 'Aplicación de saldo reservado por configuración de descuento.',
+        sourceType: 'BALANCE',
+        sourceReference: config.id,
+        transactionId: reservation.source_transaction_id,
+        registeredBy: userId,
+      });
+      await client.query(
+        `UPDATE aliquot_payment_records SET is_historical=$1 WHERE id=$2`,
+        [isHistorical, recordId]
+      );
     }
     const nextUsed = Number(config.periods_used) + 1;
     const nextAvailable = Math.max(0, roundMoney(Number(config.available_reserved_amount) - reservedUsed));
@@ -2208,8 +2446,9 @@ async function applyDiscountConfigurationsToPeriod(client, { periodId, userId })
       `UPDATE aliquot_payments
           SET paid_amount=$1,payment_date=$2,status=$3,paid_by_discount_configuration=TRUE,
               discount_configuration_id=$4,
+              is_historical=CASE WHEN $6::boolean THEN TRUE ELSE is_historical END,
               notes=CONCAT_WS(E'\\n',notes,'Pagado por configuración de descuento'),updated_by=$5
-        WHERE id=$6`, [paidAmount, paymentDate, paymentStatus, config.id, userId, payment.id]
+        WHERE id=$7`, [paidAmount, applicationPaymentDate, paymentStatus, config.id, userId, isHistorical, payment.id]
     );
     applications += 1;
   }
@@ -4659,7 +4898,7 @@ const advancePaymentPayloadSchema = z.object({
   discountType: z.enum(['NONE', 'PERCENTAGE', 'FIXED']).default('NONE'),
   discountValue: z.preprocess(value => value === '' || value === undefined ? 0 : Number(value), z.number().min(0)).default(0),
   amountPaid: z.preprocess(value => Number(value), z.number().nonnegative()),
-  sourceReference: z.string().trim().max(120).optional(),
+  sourceReference: z.string().trim().max(80).optional(),
   notes: z.string().trim().max(2000).optional(),
 });
 
@@ -4671,6 +4910,396 @@ const discountConfigurationPayloadSchema = z.object({
   discountValue: z.preprocess(value => value === '' || value === undefined ? 0 : Number(value), z.number().min(0)).default(0),
   notes: z.string().trim().max(2000).optional(),
 });
+
+// Importación de regularización anual. La fecha vive en la cabecera para que
+// todos los predios reciban exactamente la misma fecha de pago.
+const annualDiscountPaymentPayloadSchema = z.object({
+  paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de pago inválida'),
+  periodYear: z.coerce.number().int().min(1990).max(2200).optional(),
+  periods: z.coerce.number().int().min(1).max(120).default(12),
+  discountType: z.enum(['NONE', 'PERCENTAGE', 'FIXED']).default('PERCENTAGE'),
+  discountValue: z.preprocess(value => value === '' || value === undefined ? 0 : Number(value), z.number().min(0)).default(0),
+  applyHistoricalPeriods: z.boolean().default(true),
+  sourceReference: z.string().trim().max(120).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  owners: z.array(z.object({
+    ownerId: z.string().trim().min(1).max(36).optional(),
+    unitNumber: z.string().trim().min(1).max(80).optional(),
+    baseAmount: z.preprocess(value => value === undefined || value === '' ? undefined : Number(value), z.number().positive().optional()),
+    amountPaid: z.preprocess(value => value === undefined || value === '' ? undefined : Number(value), z.number().positive().optional()),
+    notes: z.string().trim().max(1000).optional(),
+  }).refine(item => item.ownerId || item.unitNumber, {
+    message: 'Cada elemento debe incluir ownerId o unitNumber',
+  })).min(1).max(1000),
+});
+
+const historicalStatementPeriodSchema = z.object({
+  year: z.coerce.number().int().min(2000).max(2200),
+  month: z.coerce.number().int().min(1).max(12),
+  amount: z.preprocess(value => Number(value), z.number().positive().max(99999999.99)),
+  notes: z.string().trim().max(500).optional(),
+});
+
+const historicalOwnerStatementSchema = z.object({
+  ownerId: z.string().trim().min(1).max(36).optional(),
+  unitNumber: z.string().trim().min(1).max(80).optional(),
+  periods: z.array(historicalStatementPeriodSchema).min(1).max(500),
+}).refine(item => item.ownerId || item.unitNumber, {
+  message: 'Cada propietario debe incluir ownerId o unitNumber',
+});
+
+const historicalOwnerStatementsPayloadSchema = z.object({
+  paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de pago inválida'),
+  cutoffDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de corte inválida').default('2026-08-31'),
+  sourceReference: z.string().trim().max(80).default('HISTORICAL_OWNER_STATEMENTS:2026-08'),
+  notes: z.string().trim().max(2000).optional(),
+  confirm: z.boolean().default(false),
+  owners: z.array(historicalOwnerStatementSchema).min(1).max(100),
+});
+
+const closedPeriodAssignmentPayloadSchema = z.object({
+  paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de pago inválida'),
+  untilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de corte inválida').default('2025-12-31'),
+  periodType: z.enum(['REGULAR', 'EXTRAORDINARY']).default('REGULAR'),
+  sourceReference: z.string().trim().max(80).default('HISTORICAL_CLOSED_PERIOD_ASSIGNMENT:2025-12'),
+  notes: z.string().trim().max(2000).optional(),
+  confirm: z.boolean().default(false),
+  owners: z.array(z.object({
+    ownerId: z.string().trim().min(1).max(36).optional(),
+    unitNumber: z.string().trim().min(1).max(80).optional(),
+  }).refine(item => item.ownerId || item.unitNumber, {
+    message: 'Cada propietario debe incluir ownerId o unitNumber',
+  })).min(1).max(1000),
+});
+
+const ownerTotalDebtPeriodsPayloadSchema = z.object({
+  unitNumber: z.string().trim().min(1).max(80),
+  totalDebt: z.preprocess(
+    value => parseImportAmount(value),
+    z.number().nonnegative().max(99999999.99)
+  ),
+  untilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de corte inválida'),
+  periodType: z.enum(['REGULAR', 'EXTRAORDINARY']).default('REGULAR'),
+  sourceReference: z.string().trim().max(120).default('OWNER_TOTAL_DEBT_HISTORICAL'),
+  notes: z.string().trim().max(2000).optional(),
+  confirm: z.boolean().default(false),
+});
+
+const ownerAliquotRatePayloadSchema = z.object({
+  untilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de corte inválida'),
+  periodType: z.enum(['REGULAR', 'EXTRAORDINARY']).default('REGULAR'),
+  onlyClosed: z.boolean().default(false),
+  markAsPaid: z.boolean().default(false),
+  sourceReference: z.string().trim().max(120).default('OWNER_ALIQUOT_RATE_ASSIGNMENT'),
+  notes: z.string().trim().max(2000).optional(),
+  confirm: z.boolean().default(false),
+  owners: z.array(z.object({
+    unitNumber: z.string().trim().min(1).max(80),
+    propertyName: z.string().trim().min(1).max(200),
+    rates: z.array(z.object({
+      fromDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha inicial de tarifa inválida').optional(),
+      untilDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha final de tarifa inválida').optional(),
+      hasta: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha hasta de tarifa inválida').optional(),
+      amount: z.preprocess(value => Number(value), z.number().positive().max(99999999.99)),
+      notes: z.string().trim().max(1000).optional(),
+    }).refine(rate => rate.fromDate || rate.untilDate || rate.hasta, {
+      message: 'Cada tarifa debe incluir fromDate, untilDate o hasta',
+    })).min(1).max(120),
+  })).min(1).max(1000),
+});
+
+const deleteOwnerPeriodsPayloadSchema = z.object({
+  unitNumber: z.string().trim().min(1).max(80),
+  confirm: z.boolean().default(false),
+});
+
+function isExactIsoDate(value) {
+  return normalizeDateToIso(value) === value;
+}
+
+function historicalPeriodKey(year, month) {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-01`;
+}
+
+function historicalStableId(...parts) {
+  return crypto.createHash('md5').update(parts.map(part => String(part)).join(':')).digest('hex');
+}
+
+async function getOwnerTotalDebtPeriods(db, { ownerId, untilDate, periodType = 'REGULAR' }) {
+  const executeQuery = typeof db === 'function' ? db : db.query.bind(db);
+  const { rows } = await executeQuery(
+    `SELECT
+       cep.id,
+       cep.month::int AS month,
+       cep.year::int AS year,
+       cep.period_type AS "periodType",
+       cep.period_concept AS "periodConcept",
+       cep.billing_mode AS "billingMode",
+       cep.default_fixed_fee::float AS "defaultFixedFee",
+       cep.status,
+       cep.data_origin AS "dataOrigin",
+       pff.id AS "fixedFeeId",
+       pff.amount::float AS "fixedFeeAmount",
+       ap.id AS "paymentId",
+       ap.paid_amount::float AS "paidAmount",
+       ap.status AS "paymentStatus"
+     FROM condo_expense_periods cep
+     LEFT JOIN condo_period_fixed_fees pff
+       ON pff.period_id = cep.id AND pff.owner_id = $1
+     LEFT JOIN aliquot_payments ap
+       ON ap.period_id = cep.id AND ap.owner_id = $1
+     WHERE cep.period_type = $2
+       AND cep.status = 'CLOSED'
+       AND MAKE_DATE(cep.year, cep.month, 1)
+           <= DATE_TRUNC('month', $3::date)::date
+     ORDER BY cep.year ASC, cep.month ASC, cep.created_at ASC, cep.id ASC`,
+    [ownerId, periodType, untilDate]
+  );
+
+  return rows.map(row => ({
+    ...row,
+    periodKey: `${String(row.year).padStart(4, '0')}-${String(row.month).padStart(2, '0')}-01:${row.id}`,
+    monthKey: `${String(row.year).padStart(4, '0')}-${String(row.month).padStart(2, '0')}-01`,
+    periodType,
+    willCreate: false,
+  }));
+}
+
+async function getLatestOpenOwnerPeriod(db, { ownerId, periodType = 'REGULAR' }) {
+  const executeQuery = typeof db === 'function' ? db : db.query.bind(db);
+  const { rows } = await executeQuery(
+    `SELECT
+       cep.id,
+       cep.month::int AS month,
+       cep.year::int AS year,
+       cep.period_type AS "periodType",
+       cep.period_concept AS "periodConcept",
+       cep.status,
+       cep.data_origin AS "dataOrigin",
+       ap.id AS "paymentId",
+       ap.paid_amount::float AS "paidAmount",
+       ap.payment_date AS "paymentDate",
+       pff.amount::float AS "fixedFeeAmount"
+     FROM condo_expense_periods cep
+     LEFT JOIN condo_period_fixed_fees pff
+       ON pff.period_id = cep.id AND pff.owner_id = $1
+     LEFT JOIN aliquot_payments ap
+       ON ap.period_id = cep.id AND ap.owner_id = $1
+     WHERE cep.period_type = $2
+       AND cep.status <> 'CLOSED'
+       AND MAKE_DATE(cep.year, cep.month, 1)
+           <= DATE_TRUNC('month', CURRENT_DATE)::date
+     ORDER BY cep.year DESC, cep.month DESC, cep.created_at DESC, cep.id DESC
+     LIMIT 1`,
+    [ownerId, periodType]
+  );
+
+  return rows[0] || null;
+}
+
+function buildOwnerTotalDebtPlan(periods, totalDebt, fixedFee) {
+  let remainingDebt = roundMoney(totalDebt);
+  const rows = periods.map(period => ({
+    ...period,
+    amount: roundMoney(fixedFee),
+  }));
+
+  for (const period of [...rows].sort((a, b) => b.periodKey.localeCompare(a.periodKey))) {
+    const pendingAmount = roundMoney(Math.min(remainingDebt, period.amount));
+    const paidAmount = roundMoney(period.amount - pendingAmount);
+    period.pendingAmount = pendingAmount;
+    period.paidAmount = paidAmount;
+    period.paymentStatus = pendingAmount <= 0.01
+      ? 'PAID'
+      : pendingAmount >= period.amount - 0.01
+        ? 'OVERDUE'
+        : 'PARTIAL';
+    period.paymentDate = paidAmount > 0.01 ? lastDayOfMonthISO(period.year, period.month) : null;
+    remainingDebt = roundMoney(remainingDebt - pendingAmount);
+  }
+
+  return {
+    rows: rows.sort((a, b) => a.periodKey.localeCompare(b.periodKey)),
+    remainingDebt: Math.max(0, remainingDebt),
+    allocatedDebt: roundMoney(totalDebt - Math.max(0, remainingDebt)),
+    historicalPaidAmount: roundMoney(rows.reduce((sum, row) => sum + row.paidAmount, 0)),
+  };
+}
+
+function buildOwnerTotalDebtOpenPeriodPlan(period, fixedFee) {
+  if (!period) return null;
+
+  const amount = roundMoney(fixedFee);
+  const paidAmount = roundMoney(Math.min(amount, Math.max(0, Number(period.paidAmount || 0))));
+  const pendingAmount = roundMoney(Math.max(0, amount - paidAmount));
+  const paymentStatus = paidAmount >= amount - 0.01
+    ? 'PAID'
+    : paidAmount > 0.01 ? 'PARTIAL' : 'PENDING';
+
+  return {
+    ...period,
+    amount,
+    paidAmount,
+    pendingAmount,
+    paymentStatus,
+    paymentDate: paidAmount > 0.01 ? period.paymentDate : null,
+    willCreate: !period.paymentId,
+    isOpenPeriod: true,
+    includedInDebtAllocation: false,
+  };
+}
+
+async function getClosedPeriodsForOwner(db, { ownerId, untilDate, periodType = 'REGULAR', lock = false }) {
+  const lockClause = lock ? 'FOR UPDATE OF cep' : '';
+  const executeQuery = typeof db === 'function' ? db : db.query.bind(db);
+  const { rows } = await executeQuery(
+    `SELECT
+       cep.id,
+       cep.month,
+       cep.year,
+       cep.period_type,
+       cep.billing_mode,
+       cep.default_fixed_fee,
+       cep.total_expenses,
+       cep.grand_total,
+       cep.data_origin,
+       o.fixed_fee_override,
+       o.fixed_fee_notes,
+       o.participation_pct,
+       pff.id AS fixed_fee_id,
+       pff.amount AS fixed_fee_amount,
+       pff.source AS fixed_fee_source,
+       ap.id AS payment_id,
+       ap.paid_amount,
+       ROUND((
+         COALESCE(
+           pff.amount,
+           CASE WHEN cep.billing_mode = 'FIXED_FEE'
+             THEN COALESCE(o.fixed_fee_override, cep.default_fixed_fee, cfg.default_fixed_fee, 0)
+             ELSE (
+               CASE WHEN COALESCE(cep.grand_total, 0) > 0
+                 THEN cep.grand_total
+                 ELSE cep.total_expenses
+               END
+             ) * COALESCE(o.participation_pct, 0) / 100
+           END
+         )
+       )::numeric, 2)::float AS amount
+     FROM condo_expense_periods cep
+     JOIN condo_owners o ON o.id = $1
+     CROSS JOIN (
+       SELECT COALESCE((SELECT default_fixed_fee FROM condo_config LIMIT 1), 0) AS default_fixed_fee
+     ) cfg
+     LEFT JOIN condo_period_fixed_fees pff
+       ON pff.period_id = cep.id AND pff.owner_id = o.id
+     LEFT JOIN aliquot_payments ap
+       ON ap.period_id = cep.id AND ap.owner_id = o.id
+    WHERE cep.status = 'CLOSED'
+      AND cep.period_type = $2
+      AND MAKE_DATE(cep.year::int, cep.month::int, 1) <= DATE_TRUNC('month', $3::date)::date
+    ORDER BY cep.year ASC, cep.month ASC, cep.id ASC
+    ${lockClause}`,
+    [ownerId, periodType, untilDate]
+  );
+  return rows;
+}
+
+async function getExistingPeriodsForOwnerRateAssignment(db, {
+  ownerId,
+  untilDate,
+  periodType = 'REGULAR',
+  onlyClosed = false,
+  lock = false,
+}) {
+  const executeQuery = typeof db === 'function' ? db : db.query.bind(db);
+  const lockClause = lock ? 'FOR UPDATE OF cep' : '';
+  const statusClause = onlyClosed ? "AND cep.status = 'CLOSED'" : '';
+  const { rows } = await executeQuery(
+    `SELECT
+       cep.id,
+       cep.month,
+       cep.year,
+       cep.period_type,
+       cep.status,
+       cep.data_origin,
+       pff.id AS fixed_fee_id,
+       pff.amount AS fixed_fee_amount,
+       ap.id AS payment_id,
+       ap.aliquot_amount,
+       ap.paid_amount,
+       ap.status AS payment_status,
+       ap.payment_date
+     FROM condo_expense_periods cep
+     LEFT JOIN condo_period_fixed_fees pff
+       ON pff.period_id = cep.id AND pff.owner_id = $1
+     LEFT JOIN aliquot_payments ap
+       ON ap.period_id = cep.id AND ap.owner_id = $1
+    WHERE cep.period_type = $2
+      ${statusClause}
+      AND MAKE_DATE(cep.year::int, cep.month::int, 1) <= DATE_TRUNC('month', $3::date)::date
+    ORDER BY cep.year ASC, cep.month ASC, cep.id ASC
+    ${lockClause}`,
+    [ownerId, periodType, untilDate]
+  );
+  return rows;
+}
+
+async function getOwnerPeriodDeletionTargets(db, ownerId) {
+  const executeQuery = typeof db === 'function' ? db : db.query.bind(db);
+  const { rows } = await executeQuery(
+    `WITH target_periods AS (
+       SELECT period_id FROM condo_period_fixed_fees WHERE owner_id = $1
+       UNION
+       SELECT period_id FROM aliquot_payments WHERE owner_id = $1
+     )
+     SELECT
+       tp.period_id AS "periodId",
+       cep.year,
+       cep.month,
+       cep.status AS "periodStatus",
+       cep.period_type AS "periodType",
+       pff.id AS "fixedFeeId",
+       pff.amount::float AS "fixedFeeAmount",
+       ap.id AS "paymentId",
+       ap.status AS "paymentStatus",
+       ap.aliquot_amount::float AS "aliquotAmount",
+       ap.paid_amount::float AS "paidAmount",
+       COALESCE(records.records_count, 0)::int AS "paymentRecordsCount"
+     FROM target_periods tp
+     JOIN condo_expense_periods cep ON cep.id = tp.period_id
+     LEFT JOIN condo_period_fixed_fees pff
+       ON pff.period_id = tp.period_id AND pff.owner_id = $1
+     LEFT JOIN aliquot_payments ap
+       ON ap.period_id = tp.period_id AND ap.owner_id = $1
+     LEFT JOIN LATERAL (
+       SELECT COUNT(*)::int AS records_count
+       FROM aliquot_payment_records pr
+       WHERE pr.payment_id = ap.id OR (pr.period_id = tp.period_id AND pr.owner_id = $1)
+     ) records ON TRUE
+    ORDER BY cep.year ASC, cep.month ASC, tp.period_id ASC`,
+    [ownerId]
+  );
+  return rows;
+}
+
+function monthKeyFromIsoDate(value) {
+  return `${value.slice(0, 7)}-01`;
+}
+
+function rateForPeriod(period, rates) {
+  const periodKey = historicalPeriodKey(Number(period.year), Number(period.month));
+  return rates.find(rate => {
+    const fromKey = rate.fromKey || (rate.fromDate ? monthKeyFromIsoDate(rate.fromDate) : null);
+    const untilKey = rate.untilKey || (
+      rate.hasta
+        ? monthKeyFromIsoDate(rate.hasta)
+        : rate.untilDate
+          ? monthKeyFromIsoDate(rate.untilDate)
+          : null
+    );
+    return (!fromKey || periodKey >= fromKey) && (!untilKey || periodKey <= untilKey);
+  }) || null;
+}
 
 async function getAdvancePaymentDetail(advanceId) {
   await ensureAdvancePaymentSchema();
@@ -4831,6 +5460,1455 @@ router.post('/discount-configurations', authorizePermission('condo_discount_conf
     await client.query('ROLLBACK');
     throw err;
   } finally { client.release(); }
+});
+
+// POST /condominium/annual-discount-payments
+// Registra una transacción única por predio, reserva el valor neto del año y
+// regulariza los períodos ya emitidos. Los períodos que todavía no existen
+// quedan cubiertos por la misma configuración cuando sean generados.
+router.post('/annual-discount-payments', authorizeAnyPermission('condo_discount_configurations.create', 'condo_owners.import'), async (req, res) => {
+  await ensureCondoBrandingConfigSchema();
+  await ensureOwnerBalanceSchema();
+  await ensureDiscountConfigurationSchema();
+  const data = annualDiscountPaymentPayloadSchema.parse(req.body);
+  if (data.discountType === 'NONE' && data.discountValue > 0) {
+    throw new AppError('No puede indicar descuento cuando selecciona Sin descuento.', 400);
+  }
+  if (data.discountType === 'PERCENTAGE' && data.discountValue > 100) {
+    throw new AppError('El porcentaje de descuento debe estar entre 0 y 100.', 400);
+  }
+
+  const periodYear = data.periodYear || Number(data.paymentDate.slice(0, 4));
+  const client = await getClient();
+  const resultOwners = [];
+  try {
+    await client.query('BEGIN');
+
+    const configRes = await client.query('SELECT billing_mode, default_fixed_fee FROM condo_config LIMIT 1');
+    const condoConfig = configRes.rows[0] || {};
+    const fixedMode = effectiveBillingMode(condoConfig) === 'FIXED_FEE';
+    const periodsRes = await client.query(
+      `SELECT * FROM condo_expense_periods
+        WHERE year = $1 AND period_type = 'REGULAR'
+        ORDER BY month ASC
+        LIMIT $2`,
+      [periodYear, data.periods]
+    );
+    const annualPeriods = periodsRes.rows;
+
+    for (const ownerInput of data.owners) {
+      const ownerRes = ownerInput.ownerId
+        ? await client.query('SELECT * FROM condo_owners WHERE id=$1 FOR UPDATE', [ownerInput.ownerId])
+        : await client.query('SELECT * FROM condo_owners WHERE unit_number=$1 FOR UPDATE', [ownerInput.unitNumber]);
+      const owner = ownerRes.rows[0];
+      if (!owner) {
+        throw new AppError(`Propietario no encontrado: ${ownerInput.ownerId || ownerInput.unitNumber}`, 404);
+      }
+      if (ownerInput.ownerId && ownerInput.unitNumber && String(owner.unit_number) !== String(ownerInput.unitNumber)) {
+        throw new AppError(`El ownerId ${ownerInput.ownerId} no corresponde al predio ${ownerInput.unitNumber}.`, 400);
+      }
+      if (Number(owner.mora_amount || 0) > 0.01) {
+        throw new AppError(`El propietario ${owner.unit_number} mantiene valores en mora.`, 400);
+      }
+      const agreement = await client.query(
+        `SELECT id FROM condo_payment_agreements WHERE owner_id=$1 AND status='ACTIVE' LIMIT 1 FOR UPDATE`,
+        [owner.id]
+      );
+      if (agreement.rows[0]) {
+        throw new AppError(`El propietario ${owner.unit_number} tiene un convenio de pago vigente.`, 400);
+      }
+
+      const unitFee = Number(owner.fixed_fee_override ?? condoConfig.default_fixed_fee ?? 0);
+      let baseAmount;
+      if (fixedMode) {
+        baseAmount = roundMoney(unitFee * data.periods);
+        if (baseAmount <= 0) throw new AppError(`La cuota fija del propietario ${owner.unit_number} debe ser mayor a cero.`, 400);
+        if (ownerInput.baseAmount !== undefined && Math.abs(ownerInput.baseAmount - baseAmount) > 0.01) {
+          throw new AppError(`El monto base del predio ${owner.unit_number} debe ser $${baseAmount.toFixed(2)}.`, 400);
+        }
+      } else {
+        if (ownerInput.baseAmount === undefined) {
+          throw new AppError(`Para el predio ${owner.unit_number} debes enviar baseAmount en cobro por porcentaje.`, 400);
+        }
+        baseAmount = roundMoney(ownerInput.baseAmount);
+      }
+
+      const discountTotal = data.discountType === 'PERCENTAGE'
+        ? roundMoney(baseAmount * data.discountValue / 100)
+        : data.discountType === 'FIXED' ? roundMoney(data.discountValue) : 0;
+      if (discountTotal > baseAmount) {
+        throw new AppError(`El descuento del predio ${owner.unit_number} no puede superar el monto base.`, 400);
+      }
+      const finalAmount = roundMoney(baseAmount - discountTotal);
+      const amountPaid = ownerInput.amountPaid === undefined ? finalAmount : roundMoney(ownerInput.amountPaid);
+      if (amountPaid <= 0.01) throw new AppError(`El pago del predio ${owner.unit_number} debe ser mayor a cero.`, 400);
+      if (Math.abs(amountPaid - finalAmount) > 0.01) {
+        throw new AppError(`El monto pagado del predio ${owner.unit_number} debe ser $${finalAmount.toFixed(2)}.`, 400);
+      }
+
+      // No se expone el ID interno del propietario ni de la configuración.
+      // La referencia pública solo identifica el tipo y el año del proceso.
+      const sourceReference = `ANNUAL_DISCOUNT:${periodYear}`;
+      const duplicate = await client.query(
+        `SELECT id FROM aliquot_payment_transactions
+          WHERE owner_id=$1
+            AND (source_reference=$2 OR source_reference LIKE $2 || ':%')
+          LIMIT 1 FOR UPDATE`,
+        [owner.id, sourceReference]
+      );
+      if (duplicate.rows[0]) {
+        throw new AppError(`Ya existe un pago anual para el predio ${owner.unit_number} con la referencia indicada.`, 409);
+      }
+
+      const transactionId = await createAliquotPaymentTransaction(client, {
+        ownerId: owner.id,
+        amount: amountPaid,
+        paymentDate: data.paymentDate,
+        paymentMethod: 'BANK_TRANSFER',
+        notes: [data.notes, ownerInput.notes, 'Pago anual con descuento'].filter(Boolean).join(' — '),
+        sourceType: 'IMPORT',
+        sourceReference,
+        registeredBy: req.user.id,
+      });
+      await client.query('UPDATE aliquot_payment_transactions SET is_historical=TRUE WHERE id=$1', [transactionId]);
+
+      const balance = await createOwnerBalance(client, {
+        ownerId: owner.id,
+        sourceTransactionId: transactionId,
+        amount: amountPaid,
+        userId: req.user.id,
+      });
+      if (!balance) throw new AppError(`No se pudo crear el saldo reservado del predio ${owner.unit_number}.`, 400);
+
+      const configurationId = newId();
+      await client.query(
+        `INSERT INTO condo_discount_configurations
+           (id,owner_id,periods_total,base_amount,gross_amount,discount_type,discount_value,discount_total,reserved_amount,available_reserved_amount,notes,created_by,updated_by)
+         VALUES ($1,$2,$3,$4,$4,$5,$6,$7,$8,$8,$9,$10,$10)`,
+        [configurationId, owner.id, data.periods, baseAmount, data.discountType, data.discountValue,
+          discountTotal, amountPaid, [data.notes, 'Creada por importación de pago anual'].filter(Boolean).join(' — '), req.user.id]
+      );
+      await client.query(
+        `UPDATE condo_owner_balances
+            SET available_amount=0,status='CONSUMED',updated_by=$1
+          WHERE id=$2`,
+        [req.user.id, balance.id]
+      );
+      await client.query(
+        `INSERT INTO condo_discount_configuration_reservations
+           (id,configuration_id,balance_id,reserved_amount,created_by,updated_by)
+         VALUES ($1,$2,$3,$4,$5,$5)`,
+        [newId(), configurationId, balance.id, amountPaid, req.user.id]
+      );
+
+      let historicalApplications = 0;
+      if (data.applyHistoricalPeriods) {
+        for (const period of annualPeriods) {
+          if (fixedMode) {
+            const periodAmount = roundMoney(owner.fixed_fee_override ?? period.default_fixed_fee ?? condoConfig.default_fixed_fee ?? 0);
+            if (periodAmount <= 0) throw new AppError(`El período ${period.month}/${period.year} no tiene cuota fija para ${owner.unit_number}.`, 400);
+            await client.query(
+              `INSERT INTO condo_period_fixed_fees
+                 (id,period_id,owner_id,amount,source,notes,created_by,updated_by)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$7)
+               ON CONFLICT (period_id,owner_id) DO NOTHING`,
+              [newId(), period.id, owner.id, periodAmount, owner.fixed_fee_override !== null ? 'OWNER_OVERRIDE' : 'DEFAULT', owner.fixed_fee_notes || null, req.user.id]
+            );
+          }
+          const periodBase = Number(period.grand_total || 0) > 0 ? Number(period.grand_total) : Number(period.total_expenses || 0);
+          const periodAmount = fixedMode
+            ? roundMoney(owner.fixed_fee_override ?? period.default_fixed_fee ?? condoConfig.default_fixed_fee ?? 0)
+            : roundMoney(periodBase * Number(owner.participation_pct || 0) / 100);
+          await client.query(
+            `INSERT INTO aliquot_payments
+               (id,period_id,owner_id,aliquot_amount,mora_at_billing,data_origin,created_by,updated_by)
+             VALUES ($1,$2,$3,$4,0,$5,$6,$6)
+             ON CONFLICT (period_id,owner_id) DO NOTHING`,
+            [newId(), period.id, owner.id, periodAmount, period.data_origin || DATA_ORIGIN_NUBBIK, req.user.id]
+          );
+          historicalApplications += await applyDiscountConfigurationsToPeriod(client, {
+            periodId: period.id,
+            userId: req.user.id,
+            ownerIds: [owner.id],
+            paymentDate: data.paymentDate,
+            isHistorical: true,
+          });
+        }
+      }
+
+      resultOwners.push({
+        ownerId: owner.id,
+        unitNumber: owner.unit_number,
+        transactionId,
+        baseAmount,
+        discountTotal,
+        amountPaid,
+        historicalApplications,
+        periodsPending: Math.max(0, data.periods - historicalApplications),
+      });
+    }
+
+    await client.query('COMMIT');
+    invalidateCondoPeriodsCache();
+    success(res, {
+      paymentDate: data.paymentDate,
+      periodYear,
+      owners: resultOwners,
+      totalOwners: resultOwners.length,
+    }, 201, 'Pagos anuales registrados; los períodos futuros quedarán cubiertos al generarse');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
+// POST /condominium/historical-owner-statements
+// Importa una lista de períodos históricos con monto variable por propietario.
+// La petición en modo preview (confirm=false) no modifica la base. Para
+// guardar se debe reenviar exactamente el mismo JSON con confirm=true.
+router.post('/historical-owner-statements', authorizeAnyPermission('condo_owners.import', 'condo_payments.register_payment'), async (req, res) => {
+  await ensureCondoBrandingConfigSchema();
+  await ensurePaymentTransactionSchema();
+  await ensureBankMovementSchema();
+
+  const data = historicalOwnerStatementsPayloadSchema.parse(req.body);
+  if (!isExactIsoDate(data.paymentDate)) throw new AppError('Fecha de pago inválida.', 400);
+  if (!isExactIsoDate(data.cutoffDate)) throw new AppError('Fecha de corte inválida.', 400);
+
+  const cutoffMonth = `${data.cutoffDate.slice(0, 7)}-01`;
+  const seenOwnerKeys = new Set();
+  const normalizedOwners = [];
+
+  for (const ownerInput of data.owners) {
+    const ownerRes = ownerInput.ownerId
+      ? await query('SELECT id, unit_number, name FROM condo_owners WHERE id=$1', [ownerInput.ownerId])
+      : await query('SELECT id, unit_number, name FROM condo_owners WHERE unit_number=$1', [ownerInput.unitNumber]);
+    const owner = ownerRes.rows[0];
+    if (!owner) throw new AppError(`Propietario no encontrado: ${ownerInput.ownerId || ownerInput.unitNumber}`, 404);
+    if (ownerInput.ownerId && ownerInput.unitNumber && String(owner.unit_number) !== String(ownerInput.unitNumber)) {
+      throw new AppError(`El ownerId ${ownerInput.ownerId} no corresponde al predio ${ownerInput.unitNumber}.`, 400);
+    }
+    if (seenOwnerKeys.has(owner.id)) {
+      throw new AppError(`El propietario ${owner.unit_number} está repetido en la solicitud.`, 400);
+    }
+    seenOwnerKeys.add(owner.id);
+
+    const seenPeriodKeys = new Set();
+    const periods = ownerInput.periods.map(period => {
+      const periodKey = historicalPeriodKey(period.year, period.month);
+      if (periodKey > cutoffMonth) {
+        throw new AppError(`El período ${period.year}-${String(period.month).padStart(2, '0')} supera la fecha de corte ${data.cutoffDate}.`, 400);
+      }
+      if (seenPeriodKeys.has(periodKey)) {
+        throw new AppError(`El período ${period.year}-${String(period.month).padStart(2, '0')} está repetido para ${owner.unit_number}.`, 400);
+      }
+      seenPeriodKeys.add(periodKey);
+      return {
+        year: period.year,
+        month: period.month,
+        amount: roundMoney(period.amount),
+        notes: period.notes || null,
+        periodKey,
+      };
+    }).sort((a, b) => a.periodKey.localeCompare(b.periodKey));
+
+    normalizedOwners.push({
+      ownerId: owner.id,
+      unitNumber: owner.unit_number,
+      ownerName: owner.name,
+      periods,
+      totalAmount: roundMoney(periods.reduce((sum, period) => sum + period.amount, 0)),
+    });
+  }
+
+  const preview = {
+    paymentDate: data.paymentDate,
+    cutoffDate: data.cutoffDate,
+    sourceReference: data.sourceReference,
+    owners: normalizedOwners.map(owner => ({
+      ownerId: owner.ownerId,
+      unitNumber: owner.unitNumber,
+      ownerName: owner.ownerName,
+      periods: owner.periods,
+      periodsCount: owner.periods.length,
+      totalAmount: owner.totalAmount,
+    })),
+    totalPeriods: normalizedOwners.reduce((sum, owner) => sum + owner.periods.length, 0),
+    totalAmount: roundMoney(normalizedOwners.reduce((sum, owner) => sum + owner.totalAmount, 0)),
+  };
+
+  if (!data.confirm) {
+    return success(res, {
+      preview: true,
+      inserted: false,
+      requiresConfirmation: true,
+      ...preview,
+    }, 200, 'Vista previa generada; no se insertaron pagos. Reenvía el JSON con confirm=true para registrar los pagos');
+  }
+
+  const configRes = await query('SELECT operation_start_date FROM condo_config LIMIT 1');
+  const operationStartDate = normalizeDateToIso(configRes.rows[0]?.operation_start_date) || configRes.rows[0]?.operation_start_date || null;
+  const transactionDataOrigin = operationStartDate && data.paymentDate < operationStartDate
+    ? DATA_ORIGIN_LEGACY
+    : DATA_ORIGIN_NUBBIK;
+  const client = await getClient();
+  const resultOwners = [];
+
+  try {
+    await client.query('BEGIN');
+
+    for (const owner of normalizedOwners) {
+      const appliedPeriods = [];
+
+      for (const period of owner.periods) {
+        const periodId = historicalStableId('historical-statement:period', period.periodKey, 'REGULAR');
+        const periodDataOrigin = operationStartDate && period.periodKey < operationStartDate.slice(0, 7) + '-01'
+          ? DATA_ORIGIN_LEGACY
+          : DATA_ORIGIN_NUBBIK;
+        const periodNotes = [
+          data.notes,
+          period.notes,
+          `Importación histórica ${data.sourceReference}`,
+        ].filter(Boolean).join(' — ');
+
+        const periodRes = await client.query(
+          `INSERT INTO condo_expense_periods
+             (id, month, year, period_type, period_concept, billing_mode,
+              default_fixed_fee, total_expenses, grand_total, status, data_origin,
+              notes, generated_at, closed_at, created_by, updated_by)
+           VALUES ($1,$2,$3,'REGULAR','Gastos Comunes (Alicuota Ordinaria)','FIXED_FEE',
+                   0,0,0,'CLOSED'::period_status,$4,$5,NOW(),NOW(),$6,$6)
+           ON CONFLICT (month, year, period_type, period_concept) DO UPDATE SET
+             status='CLOSED'::period_status,
+             data_origin=EXCLUDED.data_origin,
+             notes=CASE
+               WHEN condo_expense_periods.notes IS NULL OR condo_expense_periods.notes = '' THEN EXCLUDED.notes
+               WHEN condo_expense_periods.notes LIKE '%' || $7 || '%' THEN condo_expense_periods.notes
+               ELSE condo_expense_periods.notes || E'\\n' || EXCLUDED.notes
+             END,
+             generated_at=COALESCE(condo_expense_periods.generated_at,EXCLUDED.generated_at),
+             closed_at=COALESCE(condo_expense_periods.closed_at,EXCLUDED.closed_at),
+             updated_by=EXCLUDED.updated_by
+           RETURNING id, data_origin`,
+          [periodId, period.month, period.year, periodDataOrigin, periodNotes, req.user.id, data.sourceReference]
+        );
+        const savedPeriod = periodRes.rows[0];
+
+        const fixedFeeId = historicalStableId('historical-statement:fixed-fee', owner.ownerId, savedPeriod.id);
+        await client.query(
+          `INSERT INTO condo_period_fixed_fees
+             (id, period_id, owner_id, amount, source, notes, created_by, updated_by)
+           VALUES ($1,$2,$3,$4,'OWNER_OVERRIDE',$5,$6,$6)
+           ON CONFLICT (period_id, owner_id) DO UPDATE SET
+             amount=EXCLUDED.amount,
+             source='OWNER_OVERRIDE',
+             notes=EXCLUDED.notes,
+             updated_by=EXCLUDED.updated_by`,
+          [fixedFeeId, savedPeriod.id, owner.ownerId, period.amount, periodNotes, req.user.id]
+        );
+
+        const paymentId = historicalStableId('historical-statement:payment', owner.ownerId, savedPeriod.id);
+        const paymentNotes = [periodNotes, 'Pago histórico importado'].filter(Boolean).join(' — ');
+        await client.query(
+          `INSERT INTO aliquot_payments
+             (id, period_id, owner_id, aliquot_amount, mora_at_billing, paid_amount,
+              payment_date, status, notes, data_origin, is_historical, created_by, updated_by)
+           VALUES ($1,$2,$3,$4,0,$4,$5,'PAID'::payment_status,$6,$7,TRUE,$8,$8)
+           ON CONFLICT (period_id, owner_id) DO UPDATE SET
+             aliquot_amount=EXCLUDED.aliquot_amount,
+             paid_amount=EXCLUDED.paid_amount,
+             payment_date=EXCLUDED.payment_date,
+             status='PAID'::payment_status,
+             notes=CASE
+               WHEN aliquot_payments.notes IS NULL OR aliquot_payments.notes = '' THEN EXCLUDED.notes
+               WHEN aliquot_payments.notes LIKE '%Pago histórico importado%' THEN aliquot_payments.notes
+               ELSE aliquot_payments.notes || E'\\n' || EXCLUDED.notes
+             END,
+             data_origin=EXCLUDED.data_origin,
+             is_historical=TRUE,
+             updated_by=EXCLUDED.updated_by`,
+          [paymentId, savedPeriod.id, owner.ownerId, period.amount, data.paymentDate, paymentNotes, savedPeriod.data_origin, req.user.id]
+        );
+
+        appliedPeriods.push({
+          periodId: savedPeriod.id,
+          paymentId,
+          year: period.year,
+          month: period.month,
+          amount: period.amount,
+          dataOrigin: savedPeriod.data_origin,
+        });
+      }
+
+      const transactionId = historicalStableId('historical-statement:transaction', data.sourceReference, owner.ownerId);
+      const transactionReference = `${data.sourceReference}:${owner.unitNumber}`.slice(0, 120);
+      const transactionNotes = [data.notes, 'Importación histórica consolidada', `Corte ${data.cutoffDate}`].filter(Boolean).join(' — ');
+      await client.query(
+        `INSERT INTO aliquot_payment_transactions
+           (id, owner_id, amount, payment_date, payment_method, notes, source_type,
+            source_reference, data_origin, is_historical, registered_by, created_by, updated_by)
+         VALUES ($1,$2,$3,$4,'UNKNOWN',$5,'IMPORT',$6,$7,TRUE,$8,$8,$8)
+         ON CONFLICT (id) DO UPDATE SET
+           amount=EXCLUDED.amount,
+           payment_date=EXCLUDED.payment_date,
+           notes=EXCLUDED.notes,
+           source_type='IMPORT',
+           source_reference=EXCLUDED.source_reference,
+           data_origin=EXCLUDED.data_origin,
+           is_historical=TRUE,
+           updated_by=EXCLUDED.updated_by`,
+        [transactionId, owner.ownerId, owner.totalAmount, data.paymentDate, transactionNotes, transactionReference, transactionDataOrigin, req.user.id]
+      );
+
+      for (const applied of appliedPeriods) {
+        const recordId = historicalStableId('historical-statement:record', applied.paymentId);
+        await client.query(
+          `INSERT INTO aliquot_payment_records
+             (id, transaction_id, payment_id, owner_id, period_id, amount,
+              amount_for_period, amount_for_mora, payment_date, notes, source_type,
+              source_reference, data_origin, is_historical, registered_by, created_by, updated_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$6,0,$7,$8,'IMPORT',$9,$10,TRUE,$11,$11,$11)
+           ON CONFLICT (id) DO UPDATE SET
+             transaction_id=EXCLUDED.transaction_id,
+             payment_id=EXCLUDED.payment_id,
+             amount=EXCLUDED.amount,
+             amount_for_period=EXCLUDED.amount_for_period,
+             amount_for_mora=0,
+             payment_date=EXCLUDED.payment_date,
+             notes=EXCLUDED.notes,
+             source_type='IMPORT',
+             source_reference=EXCLUDED.source_reference,
+             data_origin=EXCLUDED.data_origin,
+             is_historical=TRUE,
+             updated_by=EXCLUDED.updated_by`,
+          [recordId, transactionId, applied.paymentId, owner.ownerId, applied.periodId,
+            applied.amount, data.paymentDate, 'Aplicación histórica importada',
+            `${transactionReference}:${applied.year}-${String(applied.month).padStart(2, '0')}`.slice(0, 120),
+            applied.dataOrigin, req.user.id]
+        );
+      }
+
+      resultOwners.push({
+        ownerId: owner.ownerId,
+        unitNumber: owner.unitNumber,
+        transactionId,
+        periodsRegistered: appliedPeriods.length,
+        totalAmount: owner.totalAmount,
+      });
+    }
+
+    await client.query('COMMIT');
+    invalidateCondoPeriodsCache();
+    success(res, {
+      preview: false,
+      paymentDate: data.paymentDate,
+      cutoffDate: data.cutoffDate,
+      sourceReference: data.sourceReference,
+      owners: resultOwners,
+      totalPeriods: resultOwners.reduce((sum, owner) => sum + owner.periodsRegistered, 0),
+      totalAmount: roundMoney(resultOwners.reduce((sum, owner) => sum + owner.totalAmount, 0)),
+    }, 201, 'Períodos y pagos históricos registrados correctamente');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
+// POST /condominium/assign-owner-aliquot-rates
+// Asigna tarifas diferentes a un predio sobre los períodos que ya existen.
+// El primer rango puede omitirse fromDate para cubrir desde el período más antiguo.
+router.post('/assign-owner-aliquot-rates', authorizeAnyPermission('condo_owners.import', 'condo_payments.register_payment'), async (req, res) => {
+  await ensureCondoBrandingConfigSchema();
+  await ensurePaymentTransactionSchema();
+  await ensureBankMovementSchema();
+
+  const data = ownerAliquotRatePayloadSchema.parse(req.body);
+  if (!isExactIsoDate(data.untilDate)) throw new AppError('Fecha de corte inválida.', 400);
+
+  const ownerKeys = new Set();
+  const normalizedOwners = [];
+
+  for (const ownerInput of data.owners) {
+    const ownerRes = await query(
+      'SELECT id, unit_number, name FROM condo_owners WHERE unit_number=$1',
+      [ownerInput.unitNumber]
+    );
+    const owner = ownerRes.rows[0];
+    if (!owner) throw new AppError(`Propietario no encontrado: ${ownerInput.unitNumber}`, 404);
+    if (ownerKeys.has(owner.id)) throw new AppError(`El predio ${owner.unit_number} está repetido en la solicitud.`, 400);
+    ownerKeys.add(owner.id);
+
+    const rates = ownerInput.rates.map(rate => {
+      if (rate.fromDate && !isExactIsoDate(rate.fromDate)) {
+        throw new AppError(`fromDate inválido para ${owner.unit_number}.`, 400);
+      }
+      if (rate.untilDate && !isExactIsoDate(rate.untilDate)) {
+        throw new AppError(`untilDate inválido para ${owner.unit_number}.`, 400);
+      }
+      if (rate.hasta && !isExactIsoDate(rate.hasta)) {
+        throw new AppError(`hasta inválido para ${owner.unit_number}.`, 400);
+      }
+      const fromKey = rate.fromDate ? monthKeyFromIsoDate(rate.fromDate) : null;
+      const untilKey = rate.hasta
+        ? monthKeyFromIsoDate(rate.hasta)
+        : rate.untilDate
+          ? monthKeyFromIsoDate(rate.untilDate)
+          : null;
+      if (fromKey && untilKey && fromKey > untilKey) {
+        throw new AppError(`El rango de tarifa de ${owner.unit_number} tiene fechas invertidas.`, 400);
+      }
+      return {
+        fromDate: rate.fromDate || null,
+        untilDate: rate.untilDate || null,
+        hasta: rate.hasta || null,
+        fromKey,
+        untilKey,
+        amount: roundMoney(rate.amount),
+        notes: rate.notes || null,
+      };
+    }).sort((a, b) => (a.fromKey || '0000-01-01').localeCompare(b.fromKey || '0000-01-01'));
+
+    for (let index = 1; index < rates.length; index += 1) {
+      const previous = rates[index - 1];
+      const current = rates[index];
+      if (!previous.untilKey || !current.fromKey || current.fromKey <= previous.untilKey) {
+        throw new AppError(`Los rangos de tarifa de ${owner.unit_number} se superponen.`, 400);
+      }
+    }
+
+    const openEndedRate = rates.find(rate => !rate.untilKey);
+    const effectiveUntilDate = openEndedRate
+      ? data.untilDate
+      : rates.reduce((latest, rate) => {
+        const candidate = rate.hasta || rate.untilDate;
+        return candidate > latest ? candidate : latest;
+      }, rates[0].hasta || rates[0].untilDate);
+    const periods = await getExistingPeriodsForOwnerRateAssignment(query, {
+      ownerId: owner.id,
+      untilDate: effectiveUntilDate,
+      periodType: data.periodType,
+      onlyClosed: data.onlyClosed,
+    });
+    const pricedPeriods = periods.map(period => ({
+      ...period,
+      rate: rateForPeriod(period, rates),
+      amount: rateForPeriod(period, rates)?.amount || null,
+    }));
+    const uncoveredPeriod = pricedPeriods.find(period => !period.rate);
+    if (uncoveredPeriod) {
+      throw new AppError(
+        `No existe una tarifa para ${owner.unit_number} en ${uncoveredPeriod.year}-${String(uncoveredPeriod.month).padStart(2, '0')}.`,
+        400
+      );
+    }
+
+    normalizedOwners.push({
+      ownerId: owner.id,
+      unitNumber: owner.unit_number,
+      ownerName: owner.name,
+      propertyName: ownerInput.propertyName,
+      rates,
+      effectiveUntilDate,
+      periods: pricedPeriods,
+      totalAmount: roundMoney(pricedPeriods.reduce((sum, period) => sum + Number(period.amount || 0), 0)),
+    });
+  }
+
+  const preview = {
+    untilDate: data.untilDate,
+    periodType: data.periodType,
+    onlyClosed: data.onlyClosed,
+    markAsPaid: data.markAsPaid,
+    sourceReference: data.sourceReference,
+    owners: normalizedOwners.map(owner => ({
+      ownerId: owner.ownerId,
+      unitNumber: owner.unitNumber,
+      propertyName: owner.propertyName,
+      ownerName: owner.ownerName,
+      effectiveUntilDate: owner.effectiveUntilDate,
+      rates: owner.rates.map(rate => ({
+        fromDate: rate.fromDate,
+        untilDate: rate.untilDate,
+        hasta: rate.hasta,
+        amount: rate.amount,
+      })),
+      periods: owner.periods.map(period => ({
+        periodId: period.id,
+        year: Number(period.year),
+        month: Number(period.month),
+        status: period.status,
+        amount: period.amount,
+        existingPayment: period.payment_id ? {
+          paymentId: period.payment_id,
+          status: period.payment_status,
+          paidAmount: Number(period.paid_amount || 0),
+          paymentDate: period.payment_date,
+        } : null,
+      })),
+      periodsCount: owner.periods.length,
+      totalAmount: owner.totalAmount,
+    })),
+    totalOwners: normalizedOwners.length,
+    totalPeriods: normalizedOwners.reduce((sum, owner) => sum + owner.periods.length, 0),
+    totalAmount: roundMoney(normalizedOwners.reduce((sum, owner) => sum + owner.totalAmount, 0)),
+  };
+
+  if (!data.confirm) {
+    return success(res, {
+      preview: true,
+      inserted: false,
+      requiresConfirmation: true,
+      ...preview,
+    }, 200, 'Vista previa generada; no se modificaron alícuotas. Reenvía el JSON con confirm=true para registrar los montos');
+  }
+
+  const configRes = await query('SELECT operation_start_date FROM condo_config LIMIT 1');
+  const operationStartDate = normalizeDateToIso(configRes.rows[0]?.operation_start_date) || configRes.rows[0]?.operation_start_date || null;
+  const client = await getClient();
+  const resultOwners = [];
+
+  try {
+    await client.query('BEGIN');
+
+    for (const ownerInput of normalizedOwners) {
+      const ownerRes = await client.query(
+        'SELECT id, unit_number, name FROM condo_owners WHERE id=$1 FOR UPDATE',
+        [ownerInput.ownerId]
+      );
+      const owner = ownerRes.rows[0];
+      if (!owner) throw new AppError(`Propietario no encontrado: ${ownerInput.unitNumber}`, 404);
+
+      const periods = await getExistingPeriodsForOwnerRateAssignment(client, {
+        ownerId: owner.id,
+        untilDate: ownerInput.effectiveUntilDate,
+        periodType: data.periodType,
+        onlyClosed: data.onlyClosed,
+        lock: true,
+      });
+      if (!periods.length) {
+        throw new AppError(`No existen períodos para ${owner.unit_number} hasta ${ownerInput.effectiveUntilDate}.`, 400);
+      }
+
+      const pricedPeriods = periods.map(period => ({
+        ...period,
+        rate: rateForPeriod(period, ownerInput.rates),
+        amount: rateForPeriod(period, ownerInput.rates)?.amount || null,
+      }));
+      const uncoveredPeriod = pricedPeriods.find(period => !period.rate);
+      if (uncoveredPeriod) {
+        throw new AppError(
+          `No existe una tarifa para ${owner.unit_number} en ${uncoveredPeriod.year}-${String(uncoveredPeriod.month).padStart(2, '0')}.`,
+          400
+        );
+      }
+
+      const totalAmount = roundMoney(pricedPeriods.reduce((sum, period) => sum + Number(period.amount || 0), 0));
+      const appliedPeriods = [];
+      const transactionPaymentDate = historicalPeriodKey(Number(pricedPeriods[0].year), Number(pricedPeriods[0].month));
+      const transactionDataOrigin = operationStartDate && transactionPaymentDate < operationStartDate
+        ? DATA_ORIGIN_LEGACY
+        : DATA_ORIGIN_NUBBIK;
+
+      for (const period of pricedPeriods) {
+        const periodPaymentDate = historicalPeriodKey(Number(period.year), Number(period.month));
+        const periodNotes = [
+          data.notes,
+          `Predio ${ownerInput.propertyName}`,
+          period.rate.notes,
+          `Tarifa asignada ${period.rate.amount.toFixed(2)}`,
+        ].filter(Boolean).join(' — ');
+        const fixedFeeId = historicalStableId('owner-rate:fixed-fee', owner.id, period.id);
+
+        await client.query(
+          `INSERT INTO condo_period_fixed_fees
+             (id, period_id, owner_id, amount, source, notes, created_by, updated_by)
+           VALUES ($1,$2,$3,$4,'OWNER_OVERRIDE',$5,$6,$6)
+           ON CONFLICT (period_id, owner_id) DO UPDATE SET
+             amount=EXCLUDED.amount,
+             source='OWNER_OVERRIDE',
+             notes=EXCLUDED.notes,
+             updated_by=EXCLUDED.updated_by`,
+          [fixedFeeId, period.id, owner.id, period.amount, periodNotes, req.user.id]
+        );
+
+        const paymentId = historicalStableId('owner-rate:payment', owner.id, period.id);
+        let savedPaymentId = paymentId;
+        if (data.markAsPaid) {
+          const paymentNotes = [periodNotes, 'Pago histórico por tarifa de predio'].filter(Boolean).join(' — ');
+          const paymentResult = await client.query(
+            `INSERT INTO aliquot_payments
+               (id, period_id, owner_id, aliquot_amount, mora_at_billing, paid_amount,
+                payment_date, status, notes, data_origin, is_historical, registered_by, created_by, updated_by)
+             VALUES ($1,$2,$3,$4,0,$4,$5,'PAID'::payment_status,$6,$7,TRUE,$8,$8,$8)
+             ON CONFLICT (period_id, owner_id) DO UPDATE SET
+               aliquot_amount=EXCLUDED.aliquot_amount,
+               paid_amount=EXCLUDED.paid_amount,
+               payment_date=EXCLUDED.payment_date,
+               status='PAID'::payment_status,
+               notes=EXCLUDED.notes,
+               data_origin=EXCLUDED.data_origin,
+               is_historical=TRUE,
+               registered_by=EXCLUDED.registered_by,
+               updated_by=EXCLUDED.updated_by
+             RETURNING id`,
+            [paymentId, period.id, owner.id, period.amount, periodPaymentDate, paymentNotes, period.data_origin, req.user.id]
+          );
+          savedPaymentId = paymentResult.rows[0].id;
+        } else {
+          const paymentResult = await client.query(
+            `INSERT INTO aliquot_payments
+               (id, period_id, owner_id, aliquot_amount, mora_at_billing, paid_amount,
+                payment_date, status, notes, data_origin, registered_by, created_by, updated_by)
+             VALUES ($1,$2,$3,$4,0,0,NULL,'PENDING'::payment_status,$5,$6,$7,$7,$7)
+             ON CONFLICT (period_id, owner_id) DO UPDATE SET
+               aliquot_amount=EXCLUDED.aliquot_amount,
+               mora_at_billing=CASE WHEN aliquot_payments.status='PENDING' THEN 0 ELSE aliquot_payments.mora_at_billing END,
+               paid_amount=CASE WHEN aliquot_payments.status='PENDING' THEN 0 ELSE aliquot_payments.paid_amount END,
+               payment_date=CASE WHEN aliquot_payments.status='PENDING' THEN NULL ELSE aliquot_payments.payment_date END,
+               status=CASE WHEN aliquot_payments.status='PENDING' THEN 'PENDING'::payment_status ELSE aliquot_payments.status END,
+               notes=EXCLUDED.notes,
+               data_origin=EXCLUDED.data_origin,
+               registered_by=EXCLUDED.registered_by,
+               updated_by=EXCLUDED.updated_by
+             RETURNING id`,
+            [paymentId, period.id, owner.id, period.amount, periodNotes, period.data_origin, req.user.id]
+          );
+          savedPaymentId = paymentResult.rows[0].id;
+        }
+
+        appliedPeriods.push({
+          periodId: period.id,
+          paymentId: savedPaymentId,
+          year: Number(period.year),
+          month: Number(period.month),
+          paymentDate: periodPaymentDate,
+          amount: period.amount,
+          dataOrigin: period.data_origin,
+        });
+      }
+
+      let transactionId = null;
+      if (data.markAsPaid) {
+        transactionId = historicalStableId('owner-rate:transaction', data.sourceReference, owner.id);
+        const transactionReference = `${data.sourceReference}:${ownerInput.propertyName}`.slice(0, 120);
+        const transactionNotes = [
+          data.notes,
+          `Pago histórico del predio ${ownerInput.propertyName}`,
+          `Hasta ${data.untilDate}`,
+        ].filter(Boolean).join(' — ');
+
+        await client.query(
+          `INSERT INTO aliquot_payment_transactions
+             (id, owner_id, amount, payment_date, payment_method, notes, source_type,
+              source_reference, data_origin, is_historical, registered_by, created_by, updated_by)
+           VALUES ($1,$2,$3,$4,'UNKNOWN',$5,'IMPORT',$6,$7,TRUE,$8,$8,$8)
+           ON CONFLICT (id) DO UPDATE SET
+             amount=EXCLUDED.amount,
+             payment_date=EXCLUDED.payment_date,
+             notes=EXCLUDED.notes,
+             source_type='IMPORT',
+             source_reference=EXCLUDED.source_reference,
+             data_origin=EXCLUDED.data_origin,
+             is_historical=TRUE,
+             registered_by=EXCLUDED.registered_by,
+             updated_by=EXCLUDED.updated_by`,
+          [transactionId, owner.id, totalAmount, transactionPaymentDate, transactionNotes, transactionReference, transactionDataOrigin, req.user.id]
+        );
+
+        for (const applied of appliedPeriods) {
+          const recordId = historicalStableId('owner-rate:record', applied.paymentId);
+          await client.query(
+            `INSERT INTO aliquot_payment_records
+               (id, transaction_id, payment_id, owner_id, period_id, amount,
+                amount_for_period, amount_for_mora, payment_date, notes, source_type,
+                source_reference, data_origin, is_historical, registered_by, created_by, updated_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$6,0,$7,$8,'IMPORT',$9,$10,TRUE,$11,$11,$11)
+             ON CONFLICT (id) DO UPDATE SET
+               transaction_id=EXCLUDED.transaction_id,
+               payment_id=EXCLUDED.payment_id,
+               amount=EXCLUDED.amount,
+               amount_for_period=EXCLUDED.amount_for_period,
+               amount_for_mora=0,
+               payment_date=EXCLUDED.payment_date,
+               notes=EXCLUDED.notes,
+               source_type='IMPORT',
+               source_reference=EXCLUDED.source_reference,
+               data_origin=EXCLUDED.data_origin,
+               is_historical=TRUE,
+               registered_by=EXCLUDED.registered_by,
+               updated_by=EXCLUDED.updated_by`,
+            [recordId, transactionId, applied.paymentId, owner.id, applied.periodId,
+              applied.amount, applied.paymentDate, 'Aplicación histórica por tarifa de predio',
+              `${transactionReference}:${applied.year}-${String(applied.month).padStart(2, '0')}`.slice(0, 120),
+              applied.dataOrigin, req.user.id]
+          );
+        }
+      }
+
+      const moraAmount = await recalculateOwnerMoraAmount(client, owner.id, req.user.id);
+      resultOwners.push({
+        ownerId: owner.id,
+        unitNumber: owner.unit_number,
+        propertyName: ownerInput.propertyName,
+        transactionId,
+        periodsRegistered: appliedPeriods.length,
+        totalAmount,
+        moraAmount,
+      });
+    }
+
+    await client.query('COMMIT');
+    invalidateCondoPeriodsCache();
+    success(res, {
+      preview: false,
+      inserted: true,
+      untilDate: data.untilDate,
+      periodType: data.periodType,
+      onlyClosed: data.onlyClosed,
+      markAsPaid: data.markAsPaid,
+      sourceReference: data.sourceReference,
+      owners: resultOwners,
+      totalOwners: resultOwners.length,
+      totalPeriods: resultOwners.reduce((sum, owner) => sum + owner.periodsRegistered, 0),
+      totalAmount: roundMoney(resultOwners.reduce((sum, owner) => sum + owner.totalAmount, 0)),
+    }, 201, 'Tarifas de alícuota registradas correctamente');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
+// POST /condominium/assign-closed-periods-payments
+// Asigna únicamente períodos que ya existen, están CLOSED y son anteriores o
+// iguales a untilDate. No crea períodos nuevos.
+router.post('/assign-closed-periods-payments', authorizeAnyPermission('condo_owners.import', 'condo_payments.register_payment'), async (req, res) => {
+  await ensureCondoBrandingConfigSchema();
+  await ensurePaymentTransactionSchema();
+  await ensureBankMovementSchema();
+
+  const data = closedPeriodAssignmentPayloadSchema.parse(req.body);
+  if (!isExactIsoDate(data.paymentDate)) throw new AppError('Fecha de pago inválida.', 400);
+  if (!isExactIsoDate(data.untilDate)) throw new AppError('Fecha de corte inválida.', 400);
+
+  const ownerKeys = new Set();
+  const owners = [];
+  for (const ownerInput of data.owners) {
+    const ownerRes = ownerInput.ownerId
+      ? await query('SELECT id, unit_number, name FROM condo_owners WHERE id=$1', [ownerInput.ownerId])
+      : await query('SELECT id, unit_number, name FROM condo_owners WHERE unit_number=$1', [ownerInput.unitNumber]);
+    const owner = ownerRes.rows[0];
+    if (!owner) throw new AppError(`Propietario no encontrado: ${ownerInput.ownerId || ownerInput.unitNumber}`, 404);
+    if (ownerInput.ownerId && ownerInput.unitNumber && String(owner.unit_number) !== String(ownerInput.unitNumber)) {
+      throw new AppError(`El ownerId ${ownerInput.ownerId} no corresponde al predio ${ownerInput.unitNumber}.`, 400);
+    }
+    if (ownerKeys.has(owner.id)) throw new AppError(`El propietario ${owner.unit_number} está repetido en la solicitud.`, 400);
+    ownerKeys.add(owner.id);
+
+    const periods = await getClosedPeriodsForOwner(query, {
+      ownerId: owner.id,
+      untilDate: data.untilDate,
+      periodType: data.periodType,
+    });
+    const invalidPeriods = periods.filter(period => Number(period.amount || 0) <= 0);
+    if (invalidPeriods.length > 0) {
+      throw new AppError(`El propietario ${owner.unit_number} tiene períodos cerrados sin monto calculable.`, 400);
+    }
+
+    owners.push({
+      ownerId: owner.id,
+      unitNumber: owner.unit_number,
+      ownerName: owner.name,
+      periods,
+      totalAmount: roundMoney(periods.reduce((sum, period) => sum + Number(period.amount || 0), 0)),
+    });
+  }
+
+  const preview = {
+    paymentDate: data.paymentDate,
+    untilDate: data.untilDate,
+    periodType: data.periodType,
+    sourceReference: data.sourceReference,
+    owners: owners.map(owner => ({
+      ownerId: owner.ownerId,
+      unitNumber: owner.unitNumber,
+      ownerName: owner.ownerName,
+      periodsCount: owner.periods.length,
+      firstPeriod: owner.periods[0]
+        ? { year: owner.periods[0].year, month: owner.periods[0].month }
+        : null,
+      lastPeriod: owner.periods[owner.periods.length - 1]
+        ? { year: owner.periods[owner.periods.length - 1].year, month: owner.periods[owner.periods.length - 1].month }
+        : null,
+      totalAmount: owner.totalAmount,
+      alreadyExistingPayments: owner.periods.filter(period => period.payment_id).length,
+    })),
+    totalOwners: owners.length,
+    totalPeriods: owners.reduce((sum, owner) => sum + owner.periods.length, 0),
+    totalAmount: roundMoney(owners.reduce((sum, owner) => sum + owner.totalAmount, 0)),
+  };
+
+  if (!data.confirm) {
+    return success(res, { preview: true, ...preview }, 200, 'Vista previa generada; reenvía el JSON con confirm=true para registrar los pagos');
+  }
+
+  const configRes = await query('SELECT operation_start_date FROM condo_config LIMIT 1');
+  const operationStartDate = normalizeDateToIso(configRes.rows[0]?.operation_start_date) || configRes.rows[0]?.operation_start_date || null;
+  const transactionDataOrigin = operationStartDate && data.paymentDate < operationStartDate
+    ? DATA_ORIGIN_LEGACY
+    : DATA_ORIGIN_NUBBIK;
+  const client = await getClient();
+  const resultOwners = [];
+
+  try {
+    await client.query('BEGIN');
+
+    for (const ownerInput of owners) {
+      const ownerRes = await client.query(
+        'SELECT id, unit_number, name, fixed_fee_override, fixed_fee_notes FROM condo_owners WHERE id=$1 FOR UPDATE',
+        [ownerInput.ownerId]
+      );
+      const owner = ownerRes.rows[0];
+      if (!owner) throw new AppError(`Propietario no encontrado: ${ownerInput.unitNumber}`, 404);
+
+      const periods = await getClosedPeriodsForOwner(client, {
+        ownerId: owner.id,
+        untilDate: data.untilDate,
+        periodType: data.periodType,
+        lock: true,
+      });
+      if (!periods.length) {
+        throw new AppError(`No existen períodos cerrados hasta ${data.untilDate} para ${owner.unit_number}.`, 400);
+      }
+      if (periods.some(period => Number(period.amount || 0) <= 0)) {
+        throw new AppError(`El propietario ${owner.unit_number} tiene períodos cerrados sin monto calculable.`, 400);
+      }
+
+      const totalAmount = roundMoney(periods.reduce((sum, period) => sum + Number(period.amount || 0), 0));
+      const transactionId = historicalStableId('closed-period-assignment:transaction', data.sourceReference, owner.id);
+      const transactionReference = `${data.sourceReference}:${owner.unit_number}`.slice(0, 120);
+      const transactionNotes = [
+        data.notes,
+        'Asignación histórica de períodos cerrados',
+        `Hasta ${data.untilDate}`,
+      ].filter(Boolean).join(' — ');
+
+      await client.query(
+        `INSERT INTO aliquot_payment_transactions
+           (id, owner_id, amount, payment_date, payment_method, notes, source_type,
+            source_reference, data_origin, is_historical, registered_by, created_by, updated_by)
+         VALUES ($1,$2,$3,$4,'UNKNOWN',$5,'IMPORT',$6,$7,TRUE,$8,$8,$8)
+         ON CONFLICT (id) DO UPDATE SET
+           amount=EXCLUDED.amount,
+           payment_date=EXCLUDED.payment_date,
+           notes=EXCLUDED.notes,
+           source_type='IMPORT',
+           source_reference=EXCLUDED.source_reference,
+           data_origin=EXCLUDED.data_origin,
+           is_historical=TRUE,
+           updated_by=EXCLUDED.updated_by`,
+        [transactionId, owner.id, totalAmount, data.paymentDate, transactionNotes, transactionReference, transactionDataOrigin, req.user.id]
+      );
+
+      let recordsRegistered = 0;
+      for (const period of periods) {
+        if (!period.fixed_fee_id && period.billing_mode === 'FIXED_FEE') {
+          await client.query(
+            `INSERT INTO condo_period_fixed_fees
+               (id, period_id, owner_id, amount, source, notes, created_by, updated_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$7)
+             ON CONFLICT (period_id, owner_id) DO NOTHING`,
+            [
+              historicalStableId('closed-period-assignment:fixed-fee', owner.id, period.id),
+              period.id,
+              owner.id,
+              period.amount,
+              owner.fixed_fee_override !== null ? 'OWNER_OVERRIDE' : 'DEFAULT',
+              owner.fixed_fee_notes || 'Monto calculado al asignar período histórico cerrado',
+              req.user.id,
+            ]
+          );
+        }
+
+        const paymentId = historicalStableId('closed-period-assignment:payment', owner.id, period.id);
+        const paymentNotes = [
+          data.notes,
+          'Período cerrado asignado como pagado',
+          `Regularización hasta ${data.untilDate}`,
+        ].filter(Boolean).join(' — ');
+        await client.query(
+          `INSERT INTO aliquot_payments
+             (id, period_id, owner_id, aliquot_amount, mora_at_billing, paid_amount,
+              payment_date, status, notes, data_origin, is_historical, created_by, updated_by)
+           VALUES ($1,$2,$3,$4,0,$4,$5,'PAID'::payment_status,$6,$7,TRUE,$8,$8)
+           ON CONFLICT (period_id, owner_id) DO UPDATE SET
+             aliquot_amount=EXCLUDED.aliquot_amount,
+             paid_amount=EXCLUDED.paid_amount,
+             payment_date=EXCLUDED.payment_date,
+             status='PAID'::payment_status,
+             notes=CASE
+               WHEN aliquot_payments.notes IS NULL OR aliquot_payments.notes = '' THEN EXCLUDED.notes
+               WHEN aliquot_payments.notes LIKE '%Período cerrado asignado como pagado%' THEN aliquot_payments.notes
+               ELSE aliquot_payments.notes || E'\\n' || EXCLUDED.notes
+             END,
+             data_origin=EXCLUDED.data_origin,
+             is_historical=TRUE,
+             updated_by=EXCLUDED.updated_by`,
+          [paymentId, period.id, owner.id, period.amount, data.paymentDate, paymentNotes, period.data_origin, req.user.id]
+        );
+
+        const recordId = historicalStableId('closed-period-assignment:record', paymentId);
+        await client.query(
+          `INSERT INTO aliquot_payment_records
+             (id, transaction_id, payment_id, owner_id, period_id, amount,
+              amount_for_period, amount_for_mora, payment_date, notes, source_type,
+              source_reference, data_origin, is_historical, registered_by, created_by, updated_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$6,0,$7,$8,'IMPORT',$9,$10,TRUE,$11,$11,$11)
+           ON CONFLICT (id) DO UPDATE SET
+             transaction_id=EXCLUDED.transaction_id,
+             payment_id=EXCLUDED.payment_id,
+             amount=EXCLUDED.amount,
+             amount_for_period=EXCLUDED.amount_for_period,
+             amount_for_mora=0,
+             payment_date=EXCLUDED.payment_date,
+             notes=EXCLUDED.notes,
+             source_type='IMPORT',
+             source_reference=EXCLUDED.source_reference,
+             data_origin=EXCLUDED.data_origin,
+             is_historical=TRUE,
+             updated_by=EXCLUDED.updated_by`,
+          [
+            recordId,
+            transactionId,
+            paymentId,
+            owner.id,
+            period.id,
+            period.amount,
+            data.paymentDate,
+            'Aplicación histórica de período cerrado',
+            `${transactionReference}:${period.year}-${String(period.month).padStart(2, '0')}`.slice(0, 120),
+            period.data_origin,
+            req.user.id,
+          ]
+        );
+        recordsRegistered += 1;
+      }
+
+      const moraAmount = await recalculateOwnerMoraAmount(client, owner.id, req.user.id);
+      resultOwners.push({
+        ownerId: owner.id,
+        unitNumber: owner.unit_number,
+        transactionId,
+        periodsRegistered: recordsRegistered,
+        totalAmount,
+        moraAmount,
+      });
+    }
+
+    await client.query('COMMIT');
+    invalidateCondoPeriodsCache();
+    success(res, {
+      preview: false,
+      paymentDate: data.paymentDate,
+      untilDate: data.untilDate,
+      periodType: data.periodType,
+      sourceReference: data.sourceReference,
+      owners: resultOwners,
+      totalOwners: resultOwners.length,
+      totalPeriods: resultOwners.reduce((sum, owner) => sum + owner.periodsRegistered, 0),
+      totalAmount: roundMoney(resultOwners.reduce((sum, owner) => sum + owner.totalAmount, 0)),
+    }, 201, 'Períodos cerrados asignados como pagados correctamente');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
+// POST /condominium/assign-owner-total-debt-periods
+// Procesa únicamente períodos ya registrados y CLOSED hasta untilDate. La
+// deuda se distribuye desde el período cerrado más reciente hacia atrás: esos
+// períodos quedan OVERDUE/PARTIAL y los anteriores quedan PAID históricos.
+router.post('/assign-owner-total-debt-periods', authorizeAnyPermission('condo_owners.import', 'condo_payments.register_payment'), async (req, res) => {
+  await ensureCondoBrandingConfigSchema();
+
+  const data = ownerTotalDebtPeriodsPayloadSchema.parse(req.body);
+  if (!isExactIsoDate(data.untilDate)) throw new AppError('Fecha de corte inválida.', 400);
+
+  const [ownerRes, configRes] = await Promise.all([
+    query(
+      `SELECT id, unit_number, name, fixed_fee_override, fixed_fee_notes, mora_amount::float AS mora_amount
+       FROM condo_owners
+       WHERE unit_number = $1`,
+      [data.unitNumber]
+    ),
+    query('SELECT operation_start_date FROM condo_config LIMIT 1'),
+  ]);
+  const owner = ownerRes.rows[0];
+  if (!owner) throw new AppError(`Propietario no encontrado: ${data.unitNumber}`, 404);
+
+  const operationStartDate = normalizeDateToIso(configRes.rows[0]?.operation_start_date)
+    || configRes.rows[0]?.operation_start_date
+    || null;
+
+  const fixedFee = roundMoney(owner.fixed_fee_override);
+  if (fixedFee <= 0) {
+    throw new AppError(`El predio ${owner.unit_number} no tiene un fixed_fee_override mayor a cero.`, 400);
+  }
+
+  const periods = await getOwnerTotalDebtPeriods(query, {
+    ownerId: owner.id,
+    untilDate: data.untilDate,
+    periodType: data.periodType,
+  });
+  const openPeriod = await getLatestOpenOwnerPeriod(query, {
+    ownerId: owner.id,
+    periodType: data.periodType,
+  });
+  const plan = buildOwnerTotalDebtPlan(periods, data.totalDebt, fixedFee);
+  const openPeriodPlan = buildOwnerTotalDebtOpenPeriodPlan(openPeriod, fixedFee);
+  const previewPeriods = [
+    ...plan.rows.map(period => ({ ...period, includedInDebtAllocation: true })),
+    ...(openPeriodPlan ? [openPeriodPlan] : []),
+  ];
+  const preview = {
+    unitNumber: owner.unit_number,
+    ownerId: owner.id,
+    ownerName: owner.name,
+    operationStartDate,
+    untilDate: data.untilDate,
+    periodType: data.periodType,
+    closedPeriodsOnly: true,
+    fixedFeeOverride: fixedFee,
+    totalDebt: roundMoney(data.totalDebt),
+    allocatedDebt: plan.allocatedDebt,
+    unappliedDebt: plan.remainingDebt,
+    currentMoraAmount: Number(owner.mora_amount || 0),
+    periodsToCreate: plan.rows.filter(period => period.willCreate).length,
+    periodsAlreadyExisting: plan.rows.filter(period => !period.willCreate).length,
+    openPeriodPaymentToCreate: Boolean(openPeriodPlan?.willCreate),
+    periodsInMora: plan.rows.filter(period => period.pendingAmount > 0.01).length,
+    overduePeriods: plan.rows.filter(period => period.paymentStatus === 'OVERDUE').length,
+    partialPeriods: plan.rows.filter(period => period.paymentStatus === 'PARTIAL').length,
+    historicalPaidPeriods: plan.rows.filter(period => period.paymentStatus === 'PAID').length,
+    historicalPaidAmount: plan.historicalPaidAmount,
+    openPeriod: openPeriodPlan ? {
+      periodId: openPeriodPlan.id,
+      year: openPeriodPlan.year,
+      month: openPeriodPlan.month,
+      amount: openPeriodPlan.amount,
+      paymentStatus: openPeriodPlan.paymentStatus,
+      pendingAmount: openPeriodPlan.pendingAmount,
+      paidAmount: openPeriodPlan.paidAmount,
+      willCreate: openPeriodPlan.willCreate,
+      periodStatus: openPeriodPlan.status,
+      includedInDebtAllocation: false,
+    } : null,
+    periods: previewPeriods.map(period => ({
+      periodId: period.id || null,
+      year: period.year,
+      month: period.month,
+      amount: period.amount,
+      paymentStatus: period.paymentStatus,
+      pendingAmount: period.pendingAmount,
+      paidAmount: period.paidAmount,
+      willCreate: period.willCreate,
+      periodStatus: period.status || null,
+      isOpenPeriod: period.isOpenPeriod === true,
+      includedInDebtAllocation: period.includedInDebtAllocation === true,
+    })),
+  };
+
+  if (!data.confirm) {
+    return success(res, {
+      preview: true,
+      inserted: false,
+      requiresConfirmation: true,
+      ...preview,
+    }, 200, 'Vista previa generada; no se modificó nada. Reenvía el mismo JSON con confirm=true');
+  }
+
+  if (plan.remainingDebt > 0.01) {
+    throw new AppError(
+      `La deuda ${data.totalDebt.toFixed(2)} supera el total de alícuotas hasta ${data.untilDate}. Queda sin asignar: ${plan.remainingDebt.toFixed(2)}.`,
+      400
+    );
+  }
+
+  const client = await getClient();
+  const resultPeriods = [];
+
+  try {
+    await client.query('BEGIN');
+
+    const lockedOwnerRes = await client.query(
+      'SELECT id, unit_number, fixed_fee_override, fixed_fee_notes FROM condo_owners WHERE id = $1 FOR UPDATE',
+      [owner.id]
+    );
+    const lockedOwner = lockedOwnerRes.rows[0];
+    if (!lockedOwner) throw new AppError(`Propietario no encontrado: ${data.unitNumber}`, 404);
+
+    const lockedPeriods = await getOwnerTotalDebtPeriods(client, {
+      ownerId: lockedOwner.id,
+      untilDate: data.untilDate,
+      periodType: data.periodType,
+    });
+    const lockedOpenPeriod = await getLatestOpenOwnerPeriod(client, {
+      ownerId: lockedOwner.id,
+      periodType: data.periodType,
+    });
+    const lockedFixedFee = roundMoney(lockedOwner.fixed_fee_override);
+    if (lockedFixedFee <= 0) {
+      throw new AppError(`El predio ${lockedOwner.unit_number} no tiene un fixed_fee_override mayor a cero.`, 400);
+    }
+    const lockedPlan = buildOwnerTotalDebtPlan(lockedPeriods, data.totalDebt, lockedFixedFee);
+    const lockedOpenPeriodPlan = buildOwnerTotalDebtOpenPeriodPlan(lockedOpenPeriod, lockedFixedFee);
+    if (lockedPlan.remainingDebt > 0.01) {
+      throw new AppError(
+        `La deuda ${data.totalDebt.toFixed(2)} supera el total de alícuotas hasta ${data.untilDate}.`,
+        400
+      );
+    }
+
+    const currentMonth = monthKeyFromIsoDate(new Date().toISOString().slice(0, 10));
+    for (const period of lockedPlan.rows) {
+      let periodId = period.id;
+      let periodDataOrigin = period.dataOrigin || dataOriginForPeriod(period.month, period.year, operationStartDate);
+      if (!periodId) {
+        const periodStatus = period.periodKey < currentMonth ? 'CLOSED' : 'APPROVED';
+        const periodNotes = [
+          data.notes,
+          'Período creado por regularización histórica de deuda total',
+          `Origen ${data.sourceReference}`,
+        ].filter(Boolean).join(' — ');
+        const periodInsertRes = await client.query(
+          `INSERT INTO condo_expense_periods
+             (id, month, year, period_type, period_concept, billing_mode, default_fixed_fee,
+              total_expenses, grand_total, status, data_origin, notes, generated_at, closed_at,
+              created_by, updated_by)
+           VALUES ($1,$2,$3,$4,$5,'FIXED_FEE',$6,0,0,$7::period_status,$8,$9,NOW(),
+                   CASE WHEN $7::period_status = 'CLOSED'::period_status THEN NOW() ELSE NULL END,
+                   $10,$10)
+           ON CONFLICT (month, year, period_type, period_concept) DO NOTHING
+           RETURNING id, data_origin`,
+          [
+            historicalStableId('owner-total-debt:period', lockedOwner.id, period.periodKey, data.periodType),
+            period.month,
+            period.year,
+            data.periodType,
+            period.periodConcept,
+            lockedFixedFee,
+            periodStatus,
+            periodDataOrigin,
+            periodNotes,
+            req.user.id,
+          ]
+        );
+        if (periodInsertRes.rows[0]) {
+          periodId = periodInsertRes.rows[0].id;
+          periodDataOrigin = periodInsertRes.rows[0].data_origin;
+        } else {
+          const existingPeriodRes = await client.query(
+            `SELECT id, data_origin
+             FROM condo_expense_periods
+             WHERE month=$1 AND year=$2 AND period_type=$3 AND period_concept=$4`,
+            [period.month, period.year, data.periodType, period.periodConcept]
+          );
+          periodId = existingPeriodRes.rows[0]?.id;
+          periodDataOrigin = existingPeriodRes.rows[0]?.data_origin || periodDataOrigin;
+        }
+      }
+      if (!periodId) throw new AppError(`No se pudo crear el período ${period.year}-${String(period.month).padStart(2, '0')}.`, 500);
+
+      const feeNotes = lockedOwner.fixed_fee_notes || `fixed_fee_override de ${lockedOwner.unit_number}`;
+      await client.query(
+        `INSERT INTO condo_period_fixed_fees
+           (id, period_id, owner_id, amount, source, notes, created_by, updated_by)
+         VALUES ($1,$2,$3,$4,'OWNER_OVERRIDE',$5,$6,$6)
+         ON CONFLICT (period_id, owner_id) DO UPDATE SET
+           amount=EXCLUDED.amount,
+           source='OWNER_OVERRIDE',
+           notes=EXCLUDED.notes,
+           updated_by=EXCLUDED.updated_by`,
+        [historicalStableId('owner-total-debt:fixed-fee', lockedOwner.id, periodId), periodId, lockedOwner.id, lockedFixedFee, feeNotes, req.user.id]
+      );
+
+      const paymentId = historicalStableId('owner-total-debt:payment', lockedOwner.id, periodId, data.sourceReference);
+      const paymentNotes = [
+        data.notes,
+        period.paymentStatus === 'PAID' ? 'Pago histórico asumido' : 'Período registrado en mora histórica',
+        `Regularización ${data.sourceReference}`,
+      ].filter(Boolean).join(' — ');
+      await client.query(
+        `INSERT INTO aliquot_payments
+           (id, period_id, owner_id, aliquot_amount, mora_at_billing, paid_amount,
+            payment_date, status, notes, data_origin, is_historical, created_by, updated_by)
+         VALUES ($1,$2,$3,$4,0,$5,$6,$7::payment_status,$8,$9,TRUE,$10,$10)
+         ON CONFLICT (period_id, owner_id) DO UPDATE SET
+           aliquot_amount=EXCLUDED.aliquot_amount,
+           paid_amount=EXCLUDED.paid_amount,
+           payment_date=EXCLUDED.payment_date,
+           status=EXCLUDED.status,
+           notes=EXCLUDED.notes,
+           data_origin=EXCLUDED.data_origin,
+           is_historical=TRUE,
+           updated_by=EXCLUDED.updated_by
+         `,
+        [
+          paymentId,
+          periodId,
+          lockedOwner.id,
+          lockedFixedFee,
+          period.paidAmount,
+          period.paymentDate,
+          period.paymentStatus,
+          paymentNotes,
+          periodDataOrigin,
+          req.user.id,
+        ]
+      );
+
+      resultPeriods.push({
+        periodId,
+        year: period.year,
+        month: period.month,
+        amount: lockedFixedFee,
+        paymentStatus: period.paymentStatus,
+        pendingAmount: period.pendingAmount,
+        paidAmount: period.paidAmount,
+        dataOrigin: periodDataOrigin,
+      });
+    }
+
+    let openPeriodResult = null;
+    if (lockedOpenPeriodPlan) {
+      const openPeriodLockRes = await client.query(
+        `SELECT id
+         FROM condo_expense_periods
+         WHERE id = $1 AND status <> 'CLOSED'
+         FOR UPDATE`,
+        [lockedOpenPeriodPlan.id]
+      );
+      if (openPeriodLockRes.rows[0]) {
+        const openPeriodDataOrigin = lockedOpenPeriodPlan.dataOrigin
+          || dataOriginForPeriod(lockedOpenPeriodPlan.month, lockedOpenPeriodPlan.year, operationStartDate);
+        const feeNotes = lockedOwner.fixed_fee_notes || `fixed_fee_override de ${lockedOwner.unit_number}`;
+
+        await client.query(
+          `INSERT INTO condo_period_fixed_fees
+             (id, period_id, owner_id, amount, source, notes, created_by, updated_by)
+           VALUES ($1,$2,$3,$4,'OWNER_OVERRIDE',$5,$6,$6)
+           ON CONFLICT (period_id, owner_id) DO UPDATE SET
+             amount=EXCLUDED.amount,
+             source='OWNER_OVERRIDE',
+             notes=EXCLUDED.notes,
+             updated_by=EXCLUDED.updated_by`,
+          [
+            historicalStableId('owner-total-debt:fixed-fee', lockedOwner.id, lockedOpenPeriodPlan.id),
+            lockedOpenPeriodPlan.id,
+            lockedOwner.id,
+            lockedFixedFee,
+            feeNotes,
+            req.user.id,
+          ]
+        );
+
+        const openPaymentId = historicalStableId(
+          'owner-total-debt:payment',
+          lockedOwner.id,
+          lockedOpenPeriodPlan.id,
+          data.sourceReference
+        );
+        const openPaymentNotes = [
+          data.notes,
+          'Período abierto creado como pendiente; no incluido en la deuda histórica',
+          `Regularización ${data.sourceReference}`,
+        ].filter(Boolean).join(' — ');
+        await client.query(
+          `INSERT INTO aliquot_payments
+             (id, period_id, owner_id, aliquot_amount, mora_at_billing, paid_amount,
+              payment_date, status, notes, data_origin, is_historical, created_by, updated_by)
+           VALUES ($1,$2,$3,$4,0,$5,$6,$7::payment_status,$8,$9,FALSE,$10,$10)
+           ON CONFLICT (period_id, owner_id) DO UPDATE SET
+             aliquot_amount=EXCLUDED.aliquot_amount,
+             mora_at_billing=0,
+             paid_amount=EXCLUDED.paid_amount,
+             payment_date=EXCLUDED.payment_date,
+             status=EXCLUDED.status,
+             notes=EXCLUDED.notes,
+             data_origin=EXCLUDED.data_origin,
+             is_historical=FALSE,
+             updated_by=EXCLUDED.updated_by`,
+          [
+            openPaymentId,
+            lockedOpenPeriodPlan.id,
+            lockedOwner.id,
+            lockedFixedFee,
+            lockedOpenPeriodPlan.paidAmount,
+            lockedOpenPeriodPlan.paymentDate,
+            lockedOpenPeriodPlan.paymentStatus,
+            openPaymentNotes,
+            openPeriodDataOrigin,
+            req.user.id,
+          ]
+        );
+
+        openPeriodResult = {
+          periodId: lockedOpenPeriodPlan.id,
+          year: lockedOpenPeriodPlan.year,
+          month: lockedOpenPeriodPlan.month,
+          amount: lockedFixedFee,
+          paymentStatus: lockedOpenPeriodPlan.paymentStatus,
+          pendingAmount: lockedOpenPeriodPlan.pendingAmount,
+          paidAmount: lockedOpenPeriodPlan.paidAmount,
+          dataOrigin: openPeriodDataOrigin,
+          isOpenPeriod: true,
+          includedInDebtAllocation: false,
+          paymentCreated: !lockedOpenPeriodPlan.paymentId,
+        };
+        resultPeriods.push(openPeriodResult);
+      }
+    }
+
+    const moraAmount = await recalculateOwnerMoraAmount(client, lockedOwner.id, req.user.id);
+    await client.query('COMMIT');
+    invalidateCondoPeriodsCache();
+
+    success(res, {
+      preview: false,
+      inserted: true,
+      unitNumber: lockedOwner.unit_number,
+      ownerId: lockedOwner.id,
+      operationStartDate,
+      untilDate: data.untilDate,
+      periodType: data.periodType,
+      closedPeriodsOnly: true,
+      fixedFeeOverride: lockedFixedFee,
+      totalDebt: roundMoney(data.totalDebt),
+      allocatedDebt: lockedPlan.allocatedDebt,
+      unappliedDebt: lockedPlan.remainingDebt,
+      historicalPaidAmount: lockedPlan.historicalPaidAmount,
+      periodsCreated: 0,
+      paymentsCreated: resultPeriods.filter(period => period.paymentCreated === true).length,
+      periodsRegistered: resultPeriods.length,
+      openPeriod: openPeriodResult,
+      periodsInMora: resultPeriods.filter(period => !period.isOpenPeriod && period.pendingAmount > 0.01).length,
+      historicalPaidPeriods: resultPeriods.filter(period => !period.isOpenPeriod && period.paymentStatus === 'PAID').length,
+      moraAmount,
+      periods: resultPeriods,
+    }, 201, 'Períodos cerrados regularizados y último período abierto creado como pendiente');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 });
 
 // Compatibilidad controlada: los adelantos históricos no participan en la UI
@@ -5215,6 +7293,7 @@ async function createAgreement(req, res, { withInitialPayment = false } = {}) {
         sourceType: 'AGREEMENT_INITIAL',
         sourceReference: initialPayment.sourceReference || agreementNumber,
         registeredBy: req.user.id,
+        billingData: req.body.billingData,
       });
       const initialPaymentLinkId = newId();
       await client.query(
@@ -5335,6 +7414,54 @@ router.get('/owners', authorizePermission('condo_owners.view'), async (req, res)
   });
 });
 
+// GET /condominium/owners/:id/billing-profile
+// Devuelve el perfil fiscal guardado; si aún no existe, entrega una vista
+// derivada de los datos actuales del propietario para precargar los formularios.
+router.get('/owners/:id/billing-profile', authorizeAnyPermission(
+  'condo_owners.view', 'condo_reports.view', 'condo_period_detail.view', 'condo_morosidad.view'
+), async (req, res) => {
+  await ensureBillingDataSchema();
+  const result = await query(
+    `SELECT o.id AS "ownerId", o.name AS "ownerName", o.document_number AS "ownerDocumentNumber",
+            o.email AS "ownerEmail", o.phone AS "ownerPhone",
+            p.id, p.profile_type AS "mode", p.identification_type AS "identificationType",
+            p.identification_number AS "identificationNumber", p.legal_name AS "legalName",
+            p.email, p.phone, p.address, p.created_at AS "createdAt", p.updated_at AS "updatedAt"
+       FROM condo_owners o
+       LEFT JOIN condo_billing_profiles p ON p.owner_id = o.id
+      WHERE o.id = $1`,
+    [req.params.id]
+  );
+  const row = result.rows[0];
+  if (!row) throw new AppError('Propietario no encontrado', 404);
+  const profile = row.id ? {
+    id: row.id,
+    ownerId: row.ownerId,
+    mode: row.mode,
+    identificationType: row.identificationType,
+    identificationNumber: row.identificationNumber,
+    legalName: row.legalName,
+    email: row.email,
+    phone: row.phone,
+    address: row.address,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    persisted: true,
+  } : {
+    id: null,
+    ownerId: row.ownerId,
+    mode: 'OWNER',
+    identificationType: inferBillingIdentificationType(row.ownerDocumentNumber),
+    identificationNumber: row.ownerDocumentNumber || null,
+    legalName: row.ownerName || null,
+    email: row.ownerEmail || null,
+    phone: row.ownerPhone || null,
+    address: null,
+    persisted: false,
+  };
+  success(res, profile);
+});
+
 // GET /condominium/owners/payment-history — reporte de pagos y moras
 router.get('/owners/payment-history', authorizePermission('condo_reports.view'), async (req, res) => {
   await ensureCondoBrandingConfigSchema();
@@ -5379,6 +7506,7 @@ router.get('/owners/payment-history', authorizePermission('condo_reports.view'),
 	         ap.notes               AS notes,
 	         ap.proof_url           AS proof_url,
 	         ap.data_origin         AS data_origin,
+	         ap.is_historical       AS is_historical,
 	         ap.created_at          AS created_at
        FROM aliquot_payments ap
        JOIN condo_expense_periods cep ON cep.id = ap.period_id
@@ -5413,6 +7541,7 @@ router.get('/owners/payment-history', authorizePermission('condo_reports.view'),
 	         pr.notes               AS notes,
 	         pr.proof_url           AS proof_url,
 	         pr.data_origin         AS data_origin,
+	         COALESCE(pr.is_historical, ap.is_historical, FALSE) AS is_historical,
 	         pr.created_at          AS created_at
        FROM aliquot_payment_records pr
        JOIN aliquot_payments ap ON ap.id = pr.payment_id
@@ -5441,6 +7570,7 @@ router.get('/owners/payment-history', authorizePermission('condo_reports.view'),
 	         mr.notes               AS notes,
 	         mr.proof_url           AS proof_url,
 	         mr.data_origin         AS data_origin,
+	         FALSE                  AS is_historical,
 	         mr.created_at          AS created_at
        FROM mora_payment_records mr
        JOIN condo_owners o ON o.id = mr.owner_id
@@ -5470,6 +7600,7 @@ router.get('/owners/payment-history', authorizePermission('condo_reports.view'),
 	       proof_url          AS "proofUrl",
 	       data_origin        AS "dataOrigin",
 	       data_origin = 'LEGACY' AS "isLegacy",
+	       is_historical      AS "isHistorical",
 	       CASE WHEN data_origin = 'LEGACY' THEN $${legacyNoticeParam} ELSE NULL END AS "legacyNotice",
 	       created_at         AS "createdAt"
      FROM movement
@@ -5577,6 +7708,10 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
             GREATEST(0, tx.amount - COALESCE(period_alloc.amount_for_period, 0) - COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0) - COALESCE(agreement_alloc.amount_for_agreement, 0) - COALESCE(initial_agreement.amount, 0) - COALESCE(balance_alloc.amount_for_balance, 0))::float AS "unappliedAmount",
             tx.payment_date AS "paymentDate", tx.payment_method AS "paymentMethod", tx.proof_url AS "proofUrl", tx.proof_public_id AS "proofPublicId", tx.notes,
             tx.source_type AS "sourceType", tx.source_reference AS "sourceReference", tx.owner_payment_request_id AS "ownerPaymentRequestId", tx.registered_by AS "registeredBy", u.email AS "registeredByEmail",
+            tx.billing_profile_id AS "billingProfileId", tx.billing_profile_type AS "billingProfileType",
+            tx.billing_identification_type AS "billingIdentificationType", tx.billing_identification_number AS "billingIdentificationNumber",
+            tx.billing_name AS "billingName", tx.billing_email AS "billingEmail", tx.billing_phone AS "billingPhone", tx.billing_address AS "billingAddress",
+            tx.is_historical AS "isHistorical",
             CASE WHEN cfg.operation_start_date IS NOT NULL AND tx.payment_date < cfg.operation_start_date THEN 'LEGACY' WHEN cfg.operation_start_date IS NOT NULL THEN 'NUBBIK' ELSE tx.data_origin END AS "dataOrigin",
             (cfg.operation_start_date IS NOT NULL AND tx.payment_date < cfg.operation_start_date) OR (cfg.operation_start_date IS NULL AND tx.data_origin = 'LEGACY') AS "isLegacy",
             (COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0) > .01 OR COALESCE(agreement_alloc.amount_for_agreement, 0) > .01 OR COALESCE(initial_agreement.amount, 0) > .01 OR COALESCE(balance_alloc.amount_for_balance, 0) > .01) AS "hasDetails",
@@ -5600,7 +7735,11 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
        ORDER BY tx.payment_date DESC, tx.created_at DESC`,
     params
   );
-  const resultRows = rows.map(row => ({ ...row, legacyNotice: row.isLegacy ? LEGACY_DATA_NOTICE : null }));
+  const resultRows = rows.map(row => ({
+    ...row,
+    sourceReference: safePaymentSourceReference(row.sourceReference),
+    legacyNotice: row.isLegacy ? LEGACY_DATA_NOTICE : null,
+  }));
   const summary = resultRows.reduce((acc, row) => {
     acc.totalAmount += Number(row.amount || 0); acc.totalForPeriod += Number(row.amountForPeriod || 0);
     acc.totalForMora += Number(row.amountForMora || 0); acc.totalForAgreement += Number(row.amountForAgreement || 0) + Number(row.amountForAgreementInitial || 0);
@@ -5672,8 +7811,17 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
 	       tx.notes,
        tx.source_type AS "sourceType",
        tx.source_reference AS "sourceReference",
+       tx.billing_profile_id AS "billingProfileId",
+       tx.billing_profile_type AS "billingProfileType",
+       tx.billing_identification_type AS "billingIdentificationType",
+       tx.billing_identification_number AS "billingIdentificationNumber",
+       tx.billing_name AS "billingName",
+       tx.billing_email AS "billingEmail",
+       tx.billing_phone AS "billingPhone",
+       tx.billing_address AS "billingAddress",
        tx_origin.data_origin AS "dataOrigin",
        tx_origin.data_origin = 'LEGACY' AS "isLegacy",
+       tx.is_historical AS "isHistorical",
        tx.owner_payment_request_id AS "ownerPaymentRequestId",
        tx.registered_by AS "registeredBy",
        u.email AS "registeredByEmail",
@@ -5722,6 +7870,7 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
              WHEN cfg.operation_start_date IS NOT NULL THEN FALSE
              ELSE pr.data_origin = 'LEGACY'
            END,
+           'isHistorical', COALESCE(pr.is_historical, applied_payment.is_historical, FALSE),
            'month', cep.month,
            'year', cep.year
        ) ORDER BY cep.year ASC, cep.month ASC, pr.created_at ASC) AS items
@@ -5864,6 +8013,7 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
 
   const rowsWithOriginNotice = rows.map(row => ({
     ...row,
+    sourceReference: safePaymentSourceReference(row.sourceReference),
     legacyNotice: row.isLegacy ? LEGACY_DATA_NOTICE : null,
   }));
 
@@ -5908,11 +8058,19 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
               NULL::text AS record_id,
               MAKE_DATE(cep.year::int, cep.month::int, 1) AS movement_date,
               cep.month, cep.year,
-              ap.status::text AS status,
+              CASE
+                WHEN ap.paid_amount >= ap.aliquot_amount + COALESCE((
+                  SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id
+                ), 0) - 0.01 THEN 'PAID'
+                WHEN ap.paid_amount > 0.01 THEN 'PARTIAL'
+                WHEN cep.status = 'CLOSED' THEN 'OVERDUE'
+                ELSE 'PENDING'
+              END AS status,
               (ap.aliquot_amount + COALESCE((
                 SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id
               ), 0))::float AS charged_amount,
               0::float AS paid_amount,
+              ap.paid_amount::float AS period_paid_amount,
               0::float AS amount_for_period,
               0::float AS amount_for_mora,
               ap.paid_by_advance AS paid_by_advance,
@@ -5935,6 +8093,7 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
                 WHEN cfg.operation_start_date IS NOT NULL THEN 'NUBBIK'
                 ELSE ap.data_origin
               END AS data_origin,
+	              ap.is_historical AS is_historical,
 	              ap.created_at AS created_at
        FROM aliquot_payments ap
        JOIN condo_expense_periods cep ON cep.id = ap.period_id
@@ -5981,6 +8140,7 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
               ap.status::text AS status,
               0::float AS charged_amount,
               pr.amount::float AS paid_amount,
+              0::float AS period_paid_amount,
               pr.amount_for_period::float AS amount_for_period,
               pr.amount_for_mora::float AS amount_for_mora,
               FALSE AS paid_by_advance,
@@ -6002,6 +8162,7 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
                 WHEN cfg.operation_start_date IS NOT NULL THEN 'NUBBIK'
                 ELSE pr.data_origin
               END AS data_origin,
+	              COALESCE(pr.is_historical, ap.is_historical, FALSE) AS is_historical,
 	              pr.created_at AS created_at
        FROM aliquot_payment_records pr
        JOIN aliquot_payments ap ON ap.id = pr.payment_id
@@ -6019,6 +8180,7 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
               NULL::text AS status,
               0::float AS charged_amount,
               mr.amount::float AS paid_amount,
+              0::float AS period_paid_amount,
               0::float AS amount_for_period,
               mr.amount::float AS amount_for_mora,
               FALSE AS paid_by_advance,
@@ -6040,6 +8202,7 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
                 WHEN cfg.operation_start_date IS NOT NULL THEN 'NUBBIK'
                 ELSE mr.data_origin
               END AS data_origin,
+	              FALSE AS is_historical,
 	              mr.created_at AS created_at
        FROM mora_payment_records mr
        LEFT JOIN aliquot_payments debt_payment ON debt_payment.id = mr.debt_payment_id
@@ -6050,6 +8213,7 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
      SELECT movement_type AS "movementType", payment_id AS "paymentId", record_id AS "recordId",
             movement_date AS "movementDate", month, year, status,
             charged_amount AS "chargedAmount", paid_amount AS "paidAmount",
+	            period_paid_amount AS "periodPaidAmount",
 	            amount_for_period AS "amountForPeriod", amount_for_mora AS "amountForMora",
 	            paid_by_advance AS "paidByAdvance", paid_by_discount_configuration AS "paidByDiscountConfiguration", discount_configuration_id AS "discountConfigurationId", paid_by_balance AS "paidByBalance", balance_applications AS "balanceApplications",
 	            paid_by_agreement AS "paidByAgreement", agreement_number AS "agreementNumber", agreement_initial_payment_amount AS "agreementInitialPaymentAmount", advance_discount_amount AS "advanceDiscountAmount",
@@ -6058,6 +8222,7 @@ router.get('/owners/:id/statement', authorizePermission('condo_reports.view'), a
 	            notes, proof_url AS "proofUrl",
 	            data_origin AS "dataOrigin",
 	            data_origin = 'LEGACY' AS "isLegacy",
+	            is_historical AS "isHistorical",
 	            CASE WHEN data_origin = 'LEGACY' THEN $2 ELSE NULL END AS "legacyNotice",
 	            created_at AS "createdAt"
 	     FROM movement`,
@@ -6393,6 +8558,7 @@ router.post('/owners/:id/register-payment', authorizeAnyPermission('condo_period
       sourceType: 'MANUAL',
       sourceReference: data.sourceReference || null,
       registeredBy: req.user.id,
+      billingData: req.body.billingData,
     });
     const agreementApplications = await applyAgreementPayment(client, {
       ownerId: owner.id, amount: amountForAgreement, paymentDate: data.paymentDate,
@@ -6499,6 +8665,20 @@ router.get('/owners/:id/debt-certificate.pdf', authorizePermission('condo_report
     'Content-Disposition': `attachment; filename="certificado-de-deuda-${slugText(owner.apartmentNumber || owner.fullName, 'propietario')}.pdf"`,
   });
   res.send(pdfBuffer);
+});
+
+// GET /condominium/owners/:id
+// Consulta directa de un propietario por su UUID.
+// Se declara después de las rutas específicas para no capturar
+// /statement, /billing-profile ni los certificados PDF.
+router.get('/owners/:id', authorizePermission('condo_owners.view'), async (req, res) => {
+  const ownerRes = await query(
+    `SELECT ${OWNER_COLS} FROM condo_owners WHERE id = $1`,
+    [req.params.id]
+  );
+  const owner = ownerRes.rows[0];
+  if (!owner) throw new AppError('Propietario no encontrado', 404);
+  success(res, owner);
 });
 
 // POST /condominium/owners
@@ -7320,6 +9500,7 @@ router.post('/owners/:id/mora/payments', authorizePermission('condo_morosidad.re
       sourceType: 'DIRECT_MORA',
       sourceReference: data.sourceReference || null,
       registeredBy: req.user.id,
+      billingData: req.body.billingData,
     });
     const agreementApplications = await applyAgreementPayment(client, {
       ownerId: owner.id, amount: amountForAgreement, paymentDate: data.paymentDate,
@@ -7800,6 +9981,15 @@ const paymentSourceLabel = (sourceType) => (
   sourceType === 'IMPORT' ? 'Importación' : 'Manual'
 );
 
+// Las referencias de pagos anuales no deben exponer identificadores internos
+// de propietarios o configuraciones en las respuestas de la API.
+function safePaymentSourceReference(sourceReference) {
+  if (!sourceReference) return sourceReference;
+  const value = String(sourceReference);
+  const annualDiscount = value.match(/^ANNUAL_DISCOUNT:([^:]+)(?::[^:]+)?$/i);
+  return annualDiscount ? `ANNUAL_DISCOUNT:${annualDiscount[1]}` : sourceReference;
+}
+
 const slugText = (value, fallback = 'archivo') => (
   String(value || fallback)
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -7812,7 +10002,15 @@ async function getOwnerDebtStatus(ownerId) {
     `WITH cfg AS (
        SELECT (SELECT operation_start_date FROM condo_config LIMIT 1) AS operation_start_date
      )
-     SELECT ap.id AS "paymentId", cep.month, cep.year, ap.status,
+     SELECT ap.id AS "paymentId", cep.month, cep.year,
+            CASE
+              WHEN ap.paid_amount >= ap.aliquot_amount + COALESCE((
+                SELECT SUM(e.amount) FROM aliquot_payment_extras e WHERE e.payment_id = ap.id
+              ), 0) - 0.01 THEN 'PAID'
+              WHEN ap.paid_amount > 0.01 THEN 'PARTIAL'
+              WHEN cep.status = 'CLOSED' THEN 'OVERDUE'
+              ELSE 'PENDING'
+            END AS status,
             payment_origin.data_origin AS "dataOrigin",
             payment_origin.data_origin = 'LEGACY' AS "isLegacy",
             CASE WHEN payment_origin.data_origin = 'LEGACY'
@@ -7929,6 +10127,7 @@ async function getAliquotPaymentDetail(paymentId) {
 	                  'sourceReference', pr.source_reference,
 	                  'dataOrigin', pr.data_origin,
 	                  'isLegacy', pr.data_origin = 'LEGACY',
+	                  'isHistorical', pr.is_historical,
 	                  'legacyNotice', CASE WHEN pr.data_origin = 'LEGACY' THEN $2 ELSE NULL END,
 	                  'createdAt', pr.created_at,
                   'appliedMoraPeriods', COALESCE((
@@ -7977,6 +10176,7 @@ async function getAliquotPaymentDetail(paymentId) {
        EXISTS(SELECT 1 FROM condo_owner_balance_applications oba WHERE oba.payment_id = ap.id) AS "paidByBalance",
        ap.data_origin            AS "dataOrigin",
 	       ap.data_origin = 'LEGACY' AS "isLegacy",
+	       ap.is_historical         AS "isHistorical",
 	       CASE WHEN ap.data_origin = 'LEGACY' THEN $2 ELSE NULL END AS "legacyNotice",
 	       COALESCE(mpp.count, 0)::int AS "moraPaymentProofsCount",
        COALESCE(pr.count, 0)::int AS "paymentRecordsCount",
@@ -8222,11 +10422,30 @@ router.get('/periods/:id', authorizeAnyPermission('condo_period_detail.view', 'c
   await ensureOwnerBalanceSchema();
   await ensureDiscountConfigurationSchema();
   const periodRes = await query(
-    `SELECT cep.*,
-            cep.data_origin AS "dataOrigin",
-            cep.data_origin = 'LEGACY' AS "isLegacy",
-            CASE WHEN cep.data_origin = 'LEGACY' THEN $2 ELSE NULL END AS "legacyNotice"
+    `WITH config_origin AS (
+       SELECT operation_start_date FROM condo_config LIMIT 1
+     )
+     SELECT cep.*,
+            CASE
+              WHEN config_origin.operation_start_date IS NOT NULL
+               AND MAKE_DATE(cep.year::int, cep.month::int, 1) < config_origin.operation_start_date
+                THEN 'LEGACY'
+              WHEN config_origin.operation_start_date IS NOT NULL THEN 'NUBBIK'
+              ELSE cep.data_origin
+            END AS "dataOrigin",
+            CASE
+              WHEN config_origin.operation_start_date IS NOT NULL
+                THEN MAKE_DATE(cep.year::int, cep.month::int, 1) < config_origin.operation_start_date
+              ELSE cep.data_origin = 'LEGACY'
+            END AS "isLegacy",
+            CASE
+              WHEN config_origin.operation_start_date IS NOT NULL
+               AND MAKE_DATE(cep.year::int, cep.month::int, 1) < config_origin.operation_start_date
+                THEN $2
+              ELSE NULL
+            END AS "legacyNotice"
      FROM condo_expense_periods cep
+     CROSS JOIN config_origin
      WHERE cep.id = $1`,
     [req.params.id, LEGACY_DATA_NOTICE]
   );
@@ -9150,6 +11369,357 @@ router.post('/periods/:id/reopen', authorizeAnyPermission('condo_period_detail.r
   }
 });
 
+// POST /condominium/delete-owner-periods
+// Elimina únicamente las asignaciones de períodos de un propietario. No borra
+// el período global porque puede contener a otros propietarios.
+router.post('/delete-owner-periods', authorizeAnyPermission('condo_owners.delete', 'condo_periods.delete'), async (req, res) => {
+  await ensureResidentFinancialSchemas();
+
+  const data = deleteOwnerPeriodsPayloadSchema.parse(req.body);
+  const ownerRes = await query(
+    'SELECT id, unit_number, name, mora_amount::float AS mora_amount FROM condo_owners WHERE unit_number=$1',
+    [data.unitNumber]
+  );
+  const owner = ownerRes.rows[0];
+  if (!owner) throw new AppError(`Propietario no encontrado: ${data.unitNumber}`, 404);
+
+  const targets = await getOwnerPeriodDeletionTargets(query, owner.id);
+  const preview = {
+    unitNumber: owner.unit_number,
+    ownerId: owner.id,
+    ownerName: owner.name,
+    periods: targets.map(target => ({
+      periodId: target.periodId,
+      year: Number(target.year),
+      month: Number(target.month),
+      periodStatus: target.periodStatus,
+      periodType: target.periodType,
+      fixedFeeId: target.fixedFeeId,
+      fixedFeeAmount: target.fixedFeeAmount,
+      paymentId: target.paymentId,
+      paymentStatus: target.paymentStatus,
+      aliquotAmount: target.aliquotAmount,
+      paidAmount: target.paidAmount,
+      paymentRecordsCount: Number(target.paymentRecordsCount || 0),
+    })),
+    periodsCount: targets.length,
+    openPeriodsCount: targets.filter(target => target.periodStatus !== 'CLOSED').length,
+    closedPeriodsCount: targets.filter(target => target.periodStatus === 'CLOSED').length,
+    paymentsCount: targets.filter(target => target.paymentId).length,
+    fixedFeesCount: targets.filter(target => target.fixedFeeId).length,
+    paymentRecordsCount: targets.reduce((sum, target) => sum + Number(target.paymentRecordsCount || 0), 0),
+    currentMoraAmount: Number(owner.mora_amount || 0),
+    moraAmountAfterDeletion: 0,
+  };
+
+  if (!data.confirm) {
+    return success(res, {
+      preview: true,
+      deleted: false,
+      requiresConfirmation: true,
+      ...preview,
+    }, 200, 'Vista previa generada; no se eliminó nada. Reenvía el mismo request con confirm=true');
+  }
+
+  if (!targets.length) {
+    throw new AppError(`El predio ${owner.unit_number} no tiene períodos asignados para eliminar.`, 400);
+  }
+
+  const client = await getClient();
+  let proofPublicIds = [];
+  let deletedPayments = 0;
+  let deletedFixedFees = 0;
+  let deletedRecords = 0;
+  let deletedMoraRecords = 0;
+  let deletedTransactions = 0;
+
+  try {
+    await client.query('BEGIN');
+    const lockedOwnerRes = await client.query(
+      'SELECT id, unit_number FROM condo_owners WHERE id=$1 FOR UPDATE',
+      [owner.id]
+    );
+    if (!lockedOwnerRes.rows[0]) throw new AppError(`Propietario no encontrado: ${data.unitNumber}`, 404);
+
+    await client.query(`
+      CREATE TEMP TABLE _delete_owner_period_targets (
+        period_id VARCHAR(36) PRIMARY KEY
+      ) ON COMMIT DROP
+    `);
+    await client.query(`
+      INSERT INTO _delete_owner_period_targets (period_id)
+      SELECT period_id FROM condo_period_fixed_fees WHERE owner_id = $1
+      UNION
+      SELECT period_id FROM aliquot_payments WHERE owner_id = $1
+    `, [owner.id]);
+
+    await client.query(`
+      CREATE TEMP TABLE _delete_owner_payment_ids (
+        id VARCHAR(36) PRIMARY KEY
+      ) ON COMMIT DROP
+    `);
+    await client.query(`
+      INSERT INTO _delete_owner_payment_ids (id)
+      SELECT id FROM aliquot_payments WHERE owner_id = $1
+    `, [owner.id]);
+
+    await client.query(`
+      CREATE TEMP TABLE _delete_owner_record_ids (
+        id VARCHAR(36) PRIMARY KEY
+      ) ON COMMIT DROP
+    `);
+    await client.query(`
+      INSERT INTO _delete_owner_record_ids (id)
+      SELECT DISTINCT pr.id
+      FROM aliquot_payment_records pr
+      LEFT JOIN _delete_owner_payment_ids p ON p.id = pr.payment_id
+      LEFT JOIN _delete_owner_period_targets t ON t.period_id = pr.period_id
+      WHERE p.id IS NOT NULL OR (t.period_id IS NOT NULL AND pr.owner_id = $1)
+    `, [owner.id]);
+
+    await client.query(`
+      CREATE TEMP TABLE _delete_owner_mora_ids (
+        id VARCHAR(36) PRIMARY KEY
+      ) ON COMMIT DROP
+    `);
+    await client.query(`
+      INSERT INTO _delete_owner_mora_ids (id)
+      SELECT DISTINCT mr.id
+      FROM mora_payment_records mr
+      LEFT JOIN _delete_owner_payment_ids p ON p.id = mr.aliquot_payment_id
+      LEFT JOIN _delete_owner_record_ids r ON r.id = mr.aliquot_payment_record_id
+      WHERE mr.owner_id = $1 AND (p.id IS NOT NULL OR r.id IS NOT NULL)
+    `, [owner.id]);
+
+    await client.query(`
+      CREATE TEMP TABLE _delete_owner_transaction_ids (
+        id VARCHAR(36) PRIMARY KEY
+      ) ON COMMIT DROP
+    `);
+    await client.query(`
+      INSERT INTO _delete_owner_transaction_ids (id)
+      SELECT DISTINCT pr.transaction_id
+      FROM aliquot_payment_records pr
+      JOIN _delete_owner_record_ids r ON r.id = pr.id
+      WHERE pr.transaction_id IS NOT NULL
+      UNION
+      SELECT DISTINCT mr.transaction_id
+      FROM mora_payment_records mr
+      JOIN _delete_owner_mora_ids m ON m.id = mr.id
+      WHERE mr.transaction_id IS NOT NULL
+    `);
+
+    const proofsRes = await client.query(`
+      SELECT proof_public_id
+      FROM aliquot_payments
+      WHERE id IN (SELECT id FROM _delete_owner_payment_ids)
+        AND proof_public_id IS NOT NULL
+      UNION
+      SELECT proof_public_id
+      FROM aliquot_payment_records
+      WHERE id IN (SELECT id FROM _delete_owner_record_ids)
+        AND proof_public_id IS NOT NULL
+      UNION
+      SELECT proof_public_id
+      FROM mora_payment_records
+      WHERE id IN (SELECT id FROM _delete_owner_mora_ids)
+        AND proof_public_id IS NOT NULL
+      UNION
+      SELECT proof_public_id
+      FROM owner_payment_requests
+      WHERE owner_id = $1
+        AND (payment_id IN (SELECT id FROM _delete_owner_payment_ids)
+          OR period_id IN (SELECT period_id FROM _delete_owner_period_targets))
+        AND proof_public_id IS NOT NULL
+      UNION
+      SELECT proof_public_id
+      FROM aliquot_payment_transactions
+      WHERE id IN (SELECT id FROM _delete_owner_transaction_ids)
+        AND proof_public_id IS NOT NULL
+    `, [owner.id]);
+    proofPublicIds = [...new Set(proofsRes.rows.map(row => row.proof_public_id).filter(Boolean))];
+
+    // Revertir saldos a favor aplicados a los pagos que se eliminarán.
+    await client.query(`
+      WITH usage AS (
+        SELECT ba.balance_id, SUM(ba.amount)::numeric AS amount
+        FROM condo_owner_balance_applications ba
+        WHERE ba.payment_id IN (SELECT id FROM _delete_owner_payment_ids)
+        GROUP BY ba.balance_id
+      )
+      UPDATE condo_owner_balances b
+      SET available_amount = b.available_amount + usage.amount,
+          status = 'ACTIVE',
+          updated_by = $1
+      FROM usage
+      WHERE b.id = usage.balance_id;
+    `, [req.user.id]);
+    await client.query(`
+      DELETE FROM condo_owner_balance_applications
+      WHERE payment_id IN (SELECT id FROM _delete_owner_payment_ids);
+    `);
+
+    // Revertir reservas y períodos consumidos por configuraciones de descuento.
+    await client.query(`
+      WITH usage AS (
+        SELECT ra.reservation_id, SUM(ra.amount)::numeric AS amount
+        FROM condo_discount_configuration_reservation_applications ra
+        JOIN condo_discount_configuration_details d ON d.id = ra.detail_id
+        WHERE d.payment_id IN (SELECT id FROM _delete_owner_payment_ids)
+        GROUP BY ra.reservation_id
+      )
+      UPDATE condo_discount_configuration_reservations r
+      SET consumed_amount = GREATEST(0, r.consumed_amount - usage.amount),
+          status = 'ACTIVE',
+          updated_by = $1
+      FROM usage
+      WHERE r.id = usage.reservation_id;
+    `, [req.user.id]);
+
+    await client.query(`
+      WITH usage AS (
+        SELECT d.configuration_id,
+               COUNT(*)::int AS periods_count,
+               COALESCE(SUM(ra.amount), 0)::numeric AS covered_amount
+        FROM condo_discount_configuration_details d
+        LEFT JOIN condo_discount_configuration_reservation_applications ra
+          ON ra.detail_id = d.id
+        WHERE d.payment_id IN (SELECT id FROM _delete_owner_payment_ids)
+        GROUP BY d.configuration_id
+      )
+      UPDATE condo_discount_configurations c
+      SET periods_used = GREATEST(0, c.periods_used - usage.periods_count),
+          available_reserved_amount = c.available_reserved_amount + usage.covered_amount,
+          status = CASE
+            WHEN c.periods_used - usage.periods_count <= 0 THEN 'ACTIVE'
+            ELSE 'PARTIALLY_USED'
+          END,
+          updated_by = $1
+      FROM usage
+      WHERE c.id = usage.configuration_id;
+    `, [req.user.id]);
+
+    await client.query(`
+      DELETE FROM condo_discount_configuration_reservation_applications
+      WHERE detail_id IN (
+        SELECT id FROM condo_discount_configuration_details
+        WHERE payment_id IN (SELECT id FROM _delete_owner_payment_ids)
+      );
+    `);
+    await client.query(`
+      DELETE FROM condo_discount_configuration_details
+      WHERE payment_id IN (SELECT id FROM _delete_owner_payment_ids);
+    `);
+
+    // Revertir consumo de pagos adelantados.
+    await client.query(`
+      WITH usage AS (
+        SELECT d.advance_payment_id,
+               COUNT(*)::int AS periods_count,
+               COALESCE(SUM(d.covered_amount), 0)::numeric AS covered_amount
+        FROM condo_advance_payment_details d
+        WHERE d.payment_id IN (SELECT id FROM _delete_owner_payment_ids)
+        GROUP BY d.advance_payment_id
+      )
+      UPDATE condo_advance_payments a
+      SET periods_used = GREATEST(0, a.periods_used - usage.periods_count),
+          available_amount = a.available_amount + usage.covered_amount,
+          status = CASE
+            WHEN a.periods_used - usage.periods_count <= 0 THEN 'ACTIVE'
+            ELSE 'PARTIALLY_USED'
+          END,
+          updated_by = $1
+      FROM usage
+      WHERE a.id = usage.advance_payment_id;
+    `, [req.user.id]);
+
+    await client.query(`
+      DELETE FROM condo_advance_payment_details
+      WHERE payment_id IN (SELECT id FROM _delete_owner_payment_ids);
+    `);
+
+    // Quitar vínculos contractuales que impiden eliminar el pago.
+    await client.query(`
+      DELETE FROM condo_payment_agreement_initial_payment_allocations
+      WHERE payment_id IN (SELECT id FROM _delete_owner_payment_ids)
+    `);
+    await client.query(`
+      DELETE FROM condo_payment_agreement_periods
+      WHERE payment_id IN (SELECT id FROM _delete_owner_payment_ids)
+    `);
+    await client.query(`
+      DELETE FROM owner_payment_requests
+      WHERE owner_id = $1
+        AND (payment_id IN (SELECT id FROM _delete_owner_payment_ids)
+          OR period_id IN (SELECT period_id FROM _delete_owner_period_targets))
+    `, [owner.id]);
+
+    const moraDeleteRes = await client.query(
+      `DELETE FROM mora_payment_records WHERE id IN (SELECT id FROM _delete_owner_mora_ids)`,
+    );
+    deletedMoraRecords = moraDeleteRes.rowCount || 0;
+    const recordDeleteRes = await client.query(
+      `DELETE FROM aliquot_payment_records WHERE id IN (SELECT id FROM _delete_owner_record_ids)`,
+    );
+    deletedRecords = recordDeleteRes.rowCount || 0;
+
+    const paymentDeleteRes = await client.query(
+      `DELETE FROM aliquot_payments WHERE id IN (SELECT id FROM _delete_owner_payment_ids)`,
+    );
+    deletedPayments = paymentDeleteRes.rowCount || 0;
+
+    const fixedFeeDeleteRes = await client.query(
+      `DELETE FROM condo_period_fixed_fees
+       WHERE owner_id = $1
+         AND period_id IN (SELECT period_id FROM _delete_owner_period_targets)`,
+      [owner.id]
+    );
+    deletedFixedFees = fixedFeeDeleteRes.rowCount || 0;
+
+    // Eliminar transacciones que quedaron huérfanas. Las que aún tengan
+    // aplicaciones externas se conservan para no afectar dinero no asociado
+    // exclusivamente a estos períodos.
+    const transactionDeleteRes = await client.query(`
+      DELETE FROM aliquot_payment_transactions tx
+      WHERE tx.id IN (SELECT id FROM _delete_owner_transaction_ids)
+        AND NOT EXISTS (SELECT 1 FROM aliquot_payment_records pr WHERE pr.transaction_id = tx.id)
+        AND NOT EXISTS (SELECT 1 FROM mora_payment_records mr WHERE mr.transaction_id = tx.id)
+        AND NOT EXISTS (SELECT 1 FROM condo_owner_balances b WHERE b.source_transaction_id = tx.id)
+        AND NOT EXISTS (SELECT 1 FROM condo_payment_agreement_applications aa WHERE aa.transaction_id = tx.id)
+        AND NOT EXISTS (SELECT 1 FROM condo_payment_agreement_initial_payment_transactions ipt WHERE ipt.transaction_id = tx.id)
+        AND NOT EXISTS (SELECT 1 FROM owner_payment_requests opr WHERE opr.payment_transaction_id = tx.id)
+    `);
+    deletedTransactions = transactionDeleteRes.rowCount || 0;
+
+    const moraAmount = await recalculateOwnerMoraAmount(client, owner.id, req.user.id);
+    await client.query('COMMIT');
+    invalidateCondoPeriodsCache();
+
+    for (const publicId of proofPublicIds) {
+      try { await deleteProofIfUnreferenced(publicId); } catch (_) { /* best-effort */ }
+    }
+
+    success(res, {
+      preview: false,
+      deleted: true,
+      unitNumber: owner.unit_number,
+      ownerId: owner.id,
+      periodsUnassigned: targets.length,
+      paymentsDeleted: deletedPayments,
+      fixedFeesDeleted: deletedFixedFees,
+      paymentRecordsDeleted: deletedRecords,
+      moraRecordsDeleted: deletedMoraRecords,
+      transactionsDeleted: deletedTransactions,
+      moraAmount,
+    }, 200, 'Asignaciones de períodos del propietario eliminadas correctamente');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
 // DELETE /condominium/periods/:id — eliminar período y todos sus registros
 router.delete('/periods/:id', authorizePermission('condo_periods.delete'), async (req, res) => {
   const periodRes = await query('SELECT * FROM condo_expense_periods WHERE id = $1', [req.params.id]);
@@ -9353,6 +11923,7 @@ router.post('/payments/:paymentId/register', authorizeAnyPermission('condo_perio
       sourceType: 'MANUAL',
       sourceReference: sourceReference || null,
       registeredBy: req.user.id,
+      billingData: req.body.billingData,
     });
     const agreementApplications = await applyAgreementPayment(client, {
       ownerId: ap.owner_id, amount: amountForAgreement, paymentDate,
@@ -9569,6 +12140,7 @@ router.patch('/payment-requests/:id/review', authorizeAnyPermission('condo_perio
       sourceType: 'OWNER_REQUEST',
       ownerPaymentRequestId: paymentRequest.id,
       registeredBy: req.user.id,
+      billingData: req.body.billingData,
     });
     const agreementApplications = await applyAgreementPayment(client, {
       ownerId: paymentRequest.owner_id, amount: amountForAgreement, paymentDate: paymentRequest.payment_date,
@@ -9803,6 +12375,7 @@ router.post('/payments/:paymentId/ocr-confirm', authorizeAnyPermission('condo_pe
       sourceType,
       sourceReference,
       registeredBy: req.user.id,
+      billingData: req.body.billingData,
     });
     const agreementApplications = await applyAgreementPayment(client, {
       ownerId: ap.owner_id, amount: amountForAgreement, paymentDate: data.paymentDate,

@@ -156,6 +156,26 @@ export interface CondoOwner {
   moraPayments?: MoraPaymentRecord[];
 }
 
+export type BillingIdentificationType = 'CEDULA' | 'RUC' | 'PASSPORT';
+export type BillingProfileMode = 'OWNER' | 'OTHER';
+
+export interface BillingProfile {
+  id?: string | null;
+  ownerId: string;
+  mode: BillingProfileMode;
+  identificationType?: BillingIdentificationType | null;
+  identificationNumber?: string | null;
+  legalName?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  persisted?: boolean;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export type BillingDataPayload = Omit<BillingProfile, 'id' | 'ownerId' | 'persisted' | 'createdAt' | 'updatedAt'>;
+
 export interface CondoPeriodFixedFee {
   id: string;
   periodId: string;
@@ -176,6 +196,7 @@ export interface CondoMoraPeriod {
   status?: PaymentStatus | null;
   dataOrigin?: CondoDataOrigin;
   isLegacy?: boolean;
+  isHistorical?: boolean;
   legacyNotice?: string | null;
   closedAt?: string;
   totalDue?: number;
@@ -254,6 +275,7 @@ export interface CondoExpensePeriod {
   data_origin?: CondoDataOrigin;
   dataOrigin?: CondoDataOrigin;
   isLegacy?: boolean;
+  isHistorical?: boolean;
   legacyNotice?: string | null;
   status: PeriodStatus; notes?: string;
   generated_at?: string; closed_at?: string;
@@ -371,11 +393,12 @@ export interface AliquotPaymentRecord {
   proofUrl?: string;
   proofPublicId?: string;
   notes?: string;
-  sourceType: 'MANUAL' | 'OCR' | 'PROOF' | 'BANK_MOVEMENT';
+  sourceType: 'MANUAL' | 'OCR' | 'PROOF' | 'BANK_MOVEMENT' | 'OWNER_REQUEST' | 'DIRECT_MORA' | 'IMPORT' | 'BALANCE';
   sourceReference?: string | null;
   sourceLabel?: string;
   dataOrigin?: CondoDataOrigin;
   isLegacy?: boolean;
+  isHistorical?: boolean;
   legacyNotice?: string | null;
   month?: number;
   year?: number;
@@ -395,6 +418,7 @@ export interface ResidentAppliedMoraPeriod {
   debtCurrentPending?: number | null;
   dataOrigin?: CondoDataOrigin;
   isLegacy?: boolean;
+  isHistorical?: boolean;
   legacyNotice?: string | null;
 }
 
@@ -408,8 +432,10 @@ export interface ResidentStatementHistoryRow {
   month?: number | null;
   year?: number | null;
   status?: PaymentStatus | null;
+  isHistorical?: boolean;
   chargedAmount: number;
   paidAmount: number;
+  periodPaidAmount?: number;
   amountForPeriod: number;
   amountForMora: number;
   paidByAdvance?: boolean;
@@ -467,6 +493,7 @@ export interface PaymentTransactionPeriodApplication {
   paymentDate: string;
   dataOrigin?: CondoDataOrigin;
   isLegacy?: boolean;
+  isHistorical?: boolean;
   month?: number | null;
   year?: number | null;
 }
@@ -478,6 +505,7 @@ export interface PaymentTransactionMoraApplication {
   paymentType: 'ALIQUOT_EXCESS' | 'DIRECT';
   dataOrigin?: CondoDataOrigin;
   isLegacy?: boolean;
+  isHistorical?: boolean;
   debtPaymentId?: string | null;
   debtMonth?: number | null;
   debtYear?: number | null;
@@ -509,8 +537,17 @@ export interface AliquotPaymentTransaction {
   ownerPaymentRequestId?: string | null;
   registeredBy?: string | null;
   registeredByEmail?: string | null;
+  billingProfileId?: string | null;
+  billingProfileType?: BillingProfileMode | null;
+  billingIdentificationType?: BillingIdentificationType | null;
+  billingIdentificationNumber?: string | null;
+  billingName?: string | null;
+  billingEmail?: string | null;
+  billingPhone?: string | null;
+  billingAddress?: string | null;
   dataOrigin?: CondoDataOrigin;
   isLegacy?: boolean;
+  isHistorical?: boolean;
   legacyNotice?: string | null;
   periodApplications: PaymentTransactionPeriodApplication[];
   moraApplications: PaymentTransactionMoraApplication[];
@@ -585,6 +622,7 @@ export interface AliquotPayment {
   discountConfigurationId?: string | null;
   dataOrigin?: CondoDataOrigin;
   isLegacy?: boolean;
+  isHistorical?: boolean;
   legacyNotice?: string | null;
   /** Señala que este período estuvo vencido y luego fue cubierto como mora. */
   wasOverdue?: boolean;

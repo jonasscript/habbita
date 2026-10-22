@@ -157,6 +157,8 @@
 .table-scroll{flex:1;max-height:calc(100vh - 292px);min-height:220px;box-sizing:border-box;overflow:auto}
 .account-panel .table-scroll{max-height:calc(100vh - 372px)}
 
+.table-scroll::after{content:"";display:block;height:150px}
+
 .section-title {
   justify-content: space-between;
   margin-bottom: .45rem;
@@ -223,10 +225,6 @@
 .manual-mora-row span {
   display: block;
   margin-top: .2rem;
-}
-
-.muted-dash {
-  color: #94a3b8;
 }
 
 .movement-cell {
@@ -306,7 +304,7 @@
   overflow: visible;
 }
 
-:host ::ng-deep .agreement-inner-table>.p-datatable-wrapper{overflow:auto!important}
+:host ::ng-deep .agreement-inner-table>.p-datatable-wrapper{overflow:auto!important;padding-bottom:150px}
 
 :host ::ng-deep .table-scroll .p-datatable-thead > tr > th {
   position: sticky;
@@ -468,8 +466,6 @@
   }
 
   .account-filters,
-  .payment-application-grid,
-  .resident-payment-fields,
   .mora-dialog-summary,
   .lookup-metrics {
     grid-template-columns: 1fr;

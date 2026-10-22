@@ -28,9 +28,10 @@ const timestampForFilename = () => {
  * @param {string} folder
  * @param {string} mimetype
  * @param {string} originalFilename
+ * @param {{ publicId?: string }} uploadOptions
  * @returns {Promise<{url: string, publicId: string}>}
  */
-const uploadToCloudinary = (buffer, folder, mimetype, originalFilename = 'comprobante') => {
+const uploadToCloudinary = (buffer, folder, mimetype, originalFilename = 'comprobante', uploadOptions = {}) => {
   const isPdf = mimetype === 'application/pdf';
   const isHeic = ['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence'].includes(mimetype) ||
     /\.(heic|heif)$/i.test(originalFilename || '');
@@ -45,7 +46,16 @@ const uploadToCloudinary = (buffer, folder, mimetype, originalFilename = 'compro
     .replace(/[^a-zA-Z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 80) || 'comprobante';
-  const fileName = `${baseName}-${timestampForFilename()}-${randomUUID()}`;
+  const requestedPublicId = uploadOptions.publicId
+    ? String(uploadOptions.publicId)
+      .replace(/\.[a-z0-9]+$/i, '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 120)
+    : '';
+  const fileName = requestedPublicId || `${baseName}-${timestampForFilename()}-${randomUUID()}`;
   const options = {
     folder,
     // Cloudinary clasifica los PDFs como recursos de imagen. Esto genera una

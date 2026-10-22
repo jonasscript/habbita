@@ -117,6 +117,13 @@ function cloudinaryRootFolder() {
     : `nubbik/${configured}`;
 }
 
+function cloudinaryAgreementRootFolder() {
+  const configured = cloudinaryPath(config.cloudinary.agreementsFolder, 'vicrieel');
+  return configured === 'nubbik' || configured.startsWith('nubbik/')
+    ? configured
+    : `nubbik/${configured}`;
+}
+
 function paymentProofFolder(...parts) {
   return [cloudinaryRootFolder(), 'comprobantes', ...parts.map(part => cloudinaryPathPart(part, ''))]
     .filter(Boolean)
@@ -134,16 +141,29 @@ function paymentProofFilename(ownerUnit, originalFilename = 'comprobante') {
   return `predio-${cloudinaryPathPart(ownerUnit, 'sin-predio')}-${cloudinaryPathPart(baseName, 'comprobante')}${extension}`;
 }
 
-function agreementDocumentFolder(ownerUnit, agreementNumber, registeredAt = new Date()) {
-  const registrationDate = registeredAt.toISOString().slice(0, 10);
-  const ownerFolder = `predio-${cloudinaryPathPart(ownerUnit, 'sin-predio')}-${registrationDate}`;
-  return [cloudinaryRootFolder(), 'convenios', ownerFolder, cloudinaryPathPart(agreementNumber, 'convenio')]
+function agreementUnitPathPart(ownerUnit) {
+  const cleaned = String(ownerUnit || 'sin-predio')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return cleaned || 'sin-predio';
+}
+
+function agreementDocumentFolder(ownerUnit) {
+  return [cloudinaryAgreementRootFolder(), 'convenios', agreementUnitPathPart(ownerUnit)]
     .filter(Boolean)
     .join('/');
 }
 
-function agreementDocumentFilename(ownerUnit, agreementNumber) {
-  return `convenio-${cloudinaryPathPart(agreementNumber, 'sin-codigo')}-predio-${cloudinaryPathPart(ownerUnit, 'sin-predio')}.pdf`;
+function agreementDocumentFilename(ownerUnit, registeredAt = new Date()) {
+  const registrationDate = registeredAt.toISOString().slice(0, 10);
+  return `convenio_${agreementUnitPathPart(ownerUnit)}_${registrationDate}.pdf`;
+}
+
+function agreementDocumentPublicId(ownerUnit, registeredAt = new Date()) {
+  return agreementDocumentFilename(ownerUnit, registeredAt).replace(/\.pdf$/i, '');
 }
 
 const OCR_IGNORED_NAME_WORDS = new Set(['DEL', 'DE', 'LA', 'LAS', 'LOS', 'Y', 'EL']);
@@ -4872,19 +4892,48 @@ const agreementCreateSchema = z.object({
   notes: z.string().trim().max(2000).optional().nullable(),
 });
 
+// La edición de un convenio es deliberadamente limitada: solo permite
+// corregir su nombre/código y reemplazar el PDF notarizado. Los importes,
+// fechas, cuotas, períodos, pagos y estado no se pueden modificar desde aquí.
+const agreementUpdateSchema = z.object({
+  agreementNumber: z.string().trim().min(1, 'El nombre del convenio es obligatorio').max(40),
+});
+
 const agreementInitialPaymentSchema = z.object({
   paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de pago inválida'),
   sourceReference: z.string().trim().max(120).optional().nullable(),
   paymentNotes: z.string().trim().max(500).optional().nullable(),
 });
 
+const agreementImportInstallmentSchema = z.object({
+  installmentNo: z.preprocess(value => value === undefined || value === '' ? undefined : Number(value), z.number().int().positive().optional()),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de cuota inválida'),
+  amount: z.preprocess(value => parseImportAmount(value), z.number().positive().max(99999999.99)),
+});
+
+const agreementImportTableSchema = z.object({
+  unitNumber: z.string().trim().min(1).max(80),
+  installments: z.array(agreementImportInstallmentSchema).min(1).max(500),
+});
+
+const agreementImportPayloadSchema = z.object({
+  tables: z.preprocess(parseMultipartJson, z.array(agreementImportTableSchema).min(1).max(100)),
+  confirm: z.preprocess(value => {
+    if (typeof value === 'boolean') return value;
+    return String(value || '').trim().toLowerCase() === 'true';
+  }, z.boolean()).default(false),
+  sourceReference: z.string().trim().max(120).optional(),
+});
+
 function agreementSelectColumns() {
   return `a.id, a.owner_id AS "ownerId", a.agreement_number AS "agreementNumber",
     a.payment_plan_type AS "paymentPlanType", a.total_amount::float AS "totalAmount",
     a.original_amount::float AS "originalAmount", a.initial_payment_amount::float AS "initialPaymentAmount",
-    a.status, a.notarized_at AS "notarizedAt", a.notary_reference AS "notaryReference",
+    a.status, a.notarized_at AS "notarizedAt",
+    CASE WHEN a.notes LIKE 'Importación desde %' THEN NULL ELSE a.notary_reference END AS "notaryReference",
     a.notarized_document_url AS "notarizedDocumentUrl",
-    a.notes, a.created_at AS "createdAt", a.updated_at AS "updatedAt",
+    CASE WHEN a.notes LIKE 'Importación desde %' THEN 'Convenio registrado como histórico' ELSE a.notes END AS notes,
+    a.created_at AS "createdAt", a.updated_at AS "updatedAt",
     o.name AS "ownerName", o.unit_number AS "apartmentNumber"`;
 }
 
@@ -5013,6 +5062,11 @@ const deleteOwnerPeriodsPayloadSchema = z.object({
   confirm: z.boolean().default(false),
 });
 
+const cleanupOwnerFinancialDataPayloadSchema = z.object({
+  unitNumber: z.string().trim().min(1).max(80),
+  confirm: z.boolean().default(false),
+});
+
 function isExactIsoDate(value) {
   return normalizeDateToIso(value) === value;
 }
@@ -5023,6 +5077,1002 @@ function historicalPeriodKey(year, month) {
 
 function historicalStableId(...parts) {
   return crypto.createHash('md5').update(parts.map(part => String(part)).join(':')).digest('hex');
+}
+
+function agreementImportUnitKey(value) {
+  return cleanImportText(value).toUpperCase();
+}
+
+function agreementImportMonthStart(value) {
+  const iso = String(value || '').slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso.slice(0, 7)}-01` : null;
+}
+
+function agreementImportAddMonths(monthStart, amount) {
+  const [year, month] = String(monthStart).slice(0, 7).split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1 + Number(amount || 0), 1));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-01`;
+}
+
+function agreementImportMonthRange(fromMonth, toMonth) {
+  if (!fromMonth || !toMonth || fromMonth > toMonth) return [];
+  const result = [];
+  for (let cursor = fromMonth; cursor <= toMonth; cursor = agreementImportAddMonths(cursor, 1)) {
+    result.push(cursor);
+  }
+  return result;
+}
+
+function agreementImportDate(value, label, rowNumber = null, { optional = true } = {}) {
+  if (value === null || value === undefined || String(value).trim() === '') {
+    if (optional) return null;
+    throw new AppError(`${label}${rowNumber ? ` en la fila ${rowNumber}` : ''} es obligatorio.`, 400);
+  }
+  const text = normalizeImportText(value);
+  if (optional && ['nada', 'no aplica', 'na', 'n/a', '-'].includes(text)) return null;
+  // Excel puede entregar fechas escritas como texto compacto, por ejemplo
+  // "30-sep-25". El normalizador general acepta "30 sep 25", pero no esa
+  // variante con guiones; convertirla antes evita rechazar pagos válidos.
+  const compactMonthDate = text.match(/^(\d{1,2})[-/.]([a-z]+)[-/.](\d{2,4})$/);
+  const iso = compactMonthDate
+    ? parseMovementDate(`${compactMonthDate[1]} ${compactMonthDate[2]} ${compactMonthDate[3]}`)
+    : parseMovementDate(value);
+  if (!iso) throw new AppError(`${label}${rowNumber ? ` en la fila ${rowNumber}` : ''} tiene una fecha inválida.`, 400);
+  return iso;
+}
+
+function agreementImportAmount(value, label, rowNumber = null, { optional = true } = {}) {
+  if (value === null || value === undefined || String(value).trim() === '') {
+    if (optional) return null;
+    throw new AppError(`${label}${rowNumber ? ` en la fila ${rowNumber}` : ''} es obligatorio.`, 400);
+  }
+  const amount = parseImportAmount(value);
+  if (amount === null || amount < 0) {
+    throw new AppError(`${label}${rowNumber ? ` en la fila ${rowNumber}` : ''} tiene un monto inválido.`, 400);
+  }
+  return roundMoney(amount);
+}
+
+function parseAgreementImportWorkbook(buffer) {
+  const workbook = XLSX.read(buffer, { type: 'buffer', cellFormula: false, cellNF: false });
+  const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+  if (!worksheet) throw new AppError('El Excel de convenios no contiene hojas.', 422);
+
+  const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: null, raw: true });
+  // Los encabezados pueden variar por mes/año, usar "de" o "del" y venir
+  // con saltos de línea por el ancho de la celda.
+  const normalizedCell = value => normalizeImportText(value).replace(/\s+/g, ' ');
+  const headerIndex = rows.findIndex(row => {
+    const values = row.map(normalizedCell);
+    return values.includes('solar') && values.some(value => /\bvalor\s+(?:del\s+)?convenio\b/.test(value));
+  });
+  if (headerIndex < 0) throw new AppError('No se encontraron los encabezados esperados del Excel de convenios.', 422);
+
+  const header = rows[headerIndex] || [];
+  const findColumn = (predicate, label, { optional = false } = {}) => {
+    const index = header.findIndex(value => predicate(normalizedCell(value)));
+    if (index < 0 && optional) return -1;
+    if (index < 0) throw new AppError(`No se encontró la columna "${label}" en el Excel.`, 422);
+    return index;
+  };
+  const columns = {
+    unit: findColumn(value => value === 'solar', 'Solar'),
+    beforeUntil: findColumn(value => /pagado\s+antes\s+(?:de|del)\s+convenio/.test(value), 'Pagado antes de convenio', { optional: true }),
+    agreementAmount: findColumn(value => /\bvalor\s+(?:del\s+)?convenio\b/.test(value), 'Valor convenio'),
+    agreementFrom: findColumn(value => /alicuotas?\s+incluidas?.*\bconvenio\b.*\bdesde\b/.test(value), 'Alícuotas incluidas en convenio desde'),
+    agreementUntil: findColumn(value => /alicuotas?\s+incluidas?.*\bconvenio\b.*\bhasta\b/.test(value), 'Alícuotas incluidas en convenio hasta'),
+    // El mes y el año del encabezado pueden cambiar; solo se busca "Pagado hasta".
+    paidUntil: findColumn(value => /\bpagado\s+hasta\b/.test(value), 'Pagado hasta', { optional: true }),
+    paymentDate: findColumn(value => /\bfecha\s+.*pago\s+.*cuota\b/.test(value), 'Fecha pago de cuota'),
+    paymentAmount: findColumn(value => /\bvalor\s+pagado\s+.*cuota\s+.*convenio\b/.test(value), 'Valor pagado de cuota de convenio'),
+    outstanding: findColumn(value => /\bfalta\s+por\s+pagar\b/.test(value), 'Falta por pagar'),
+    currentMonth: findColumn(value => /\bmeses?\s+pagados?\s+corrientes?\b/.test(value), 'Meses pagados corrientes', { optional: true }),
+  };
+
+  const groups = [];
+  let current = null;
+  const pushCurrent = () => {
+    if (!current) return;
+    // Todas las filas que tienen fecha y valor son pagos reales. Las columnas
+    // "Pagado hasta ..." y "Falta por pagar" son resúmenes del Excel y pueden
+    // tener fórmulas con rangos desactualizados (por ejemplo, D-38 suma hasta
+    // la fila 41 aunque existen pagos reales hasta la fila 48). No deben
+    // cortar ni excluir filas de la columna "Fecha pago de cuota".
+    const payments = current.payments;
+    const paidFromRows = roundMoney(payments.reduce((sum, payment) => sum + payment.amount, 0));
+    const paidUntil = paidFromRows;
+    const outstanding = roundMoney(Math.max(0, current.agreementAmount - paidFromRows));
+    if (!current.agreementFrom || !current.agreementUntil) {
+      throw new AppError(`El predio ${current.unitNumber} no tiene completo el rango del convenio.`, 400);
+    }
+    if (current.agreementFrom > current.agreementUntil) {
+      throw new AppError(`El rango del convenio del predio ${current.unitNumber} es inválido.`, 400);
+    }
+    if (current.beforeUntil && current.beforeUntil >= current.agreementFrom) {
+      throw new AppError(`El período anterior al convenio del predio ${current.unitNumber} se cruza con el convenio.`, 400);
+    }
+    const currentMonths = [...new Set(current.currentMonths.map(agreementImportMonthStart))].sort();
+    if (currentMonths.some(value => !value)) {
+      throw new AppError(`Hay un mes corriente inválido para el predio ${current.unitNumber}.`, 400);
+    }
+    if (!payments.length || payments[0].amount <= 0.01) {
+      throw new AppError(`El predio ${current.unitNumber} debe tener un aporte inicial en la primera fila de pagos.`, 400);
+    }
+    current.currentMonths = currentMonths;
+    // La primera fila de pagos del Excel es el aporte inicial. Las filas
+    // siguientes son pagos de cuotas y se aplican FIFO a la tabla del
+    // convenio; su fecha real no determina qué cuota cubren.
+    current.initialPayment = payments[0];
+    current.payments = payments.slice(1);
+    current.allPayments = payments;
+    current.ignoredScheduledPayments = [];
+    current.ignoredScheduledAmount = 0;
+    current.paidUntil = paidUntil;
+    current.outstanding = outstanding;
+    current.paidFromRows = paidFromRows;
+    groups.push(current);
+    current = null;
+  };
+
+  for (let index = headerIndex + 1; index < rows.length; index += 1) {
+    const row = rows[index] || [];
+    const rowNumber = index + 1;
+    const rawUnit = row[columns.unit];
+    const normalizedUnit = normalizedCell(rawUnit);
+    // El archivo repite los encabezados antes de cada predio.
+    if (normalizedUnit === 'solar') continue;
+    if (rawUnit !== null && rawUnit !== undefined && String(rawUnit).trim() !== '') {
+      pushCurrent();
+      current = {
+        unitNumber: cleanImportText(rawUnit),
+        sourceRow: rowNumber,
+        beforeUntil: columns.beforeUntil >= 0
+          ? agreementImportDate(row[columns.beforeUntil], 'Pagado antes de convenio', rowNumber)
+          : null,
+        agreementAmount: agreementImportAmount(row[columns.agreementAmount], 'Valor convenio', rowNumber, { optional: false }),
+        agreementFrom: agreementImportDate(row[columns.agreementFrom], 'Alícuotas incluidas en convenio desde', rowNumber, { optional: false }),
+        agreementUntil: agreementImportDate(row[columns.agreementUntil], 'Alícuotas incluidas en convenio hasta', rowNumber, { optional: false }),
+        paidUntil: columns.paidUntil >= 0
+          ? agreementImportAmount(row[columns.paidUntil], 'Pagado hasta', rowNumber)
+          : null,
+        outstanding: agreementImportAmount(row[columns.outstanding], 'Falta por pagar', rowNumber),
+        payments: [],
+        currentMonths: [],
+      };
+    }
+    if (!current) continue;
+
+    const rawPaymentDate = row[columns.paymentDate];
+    const rawPaymentAmount = row[columns.paymentAmount];
+    const hasPaymentDate = rawPaymentDate !== null && rawPaymentDate !== undefined && String(rawPaymentDate).trim() !== '';
+    const hasPaymentAmount = rawPaymentAmount !== null && rawPaymentAmount !== undefined && String(rawPaymentAmount).trim() !== '';
+    if (hasPaymentDate || hasPaymentAmount) {
+      if (!hasPaymentDate || !hasPaymentAmount) {
+        throw new AppError(`La fila ${rowNumber} debe tener fecha y valor del pago de cuota.`, 400);
+      }
+      current.payments.push({
+        paymentDate: agreementImportDate(rawPaymentDate, 'Fecha pago de cuota', rowNumber, { optional: false }),
+        amount: agreementImportAmount(rawPaymentAmount, 'Valor pagado de cuota de convenio', rowNumber, { optional: false }),
+        sourceRow: rowNumber,
+      });
+    }
+
+    const rawCurrentMonth = columns.currentMonth >= 0 ? row[columns.currentMonth] : null;
+    if (rawCurrentMonth !== null && rawCurrentMonth !== undefined && String(rawCurrentMonth).trim() !== '') {
+      const month = agreementImportDate(rawCurrentMonth, 'Meses pagados corrientes', rowNumber, { optional: false });
+      current.currentMonths.push(month);
+    }
+  }
+  pushCurrent();
+
+  const seenUnits = new Set();
+  for (const group of groups) {
+    const key = agreementImportUnitKey(group.unitNumber);
+    if (seenUnits.has(key)) throw new AppError(`El predio ${group.unitNumber} aparece más de una vez en el Excel.`, 400);
+    seenUnits.add(key);
+  }
+  if (!groups.length) throw new AppError('El Excel no contiene predios para importar.', 422);
+  return { groups, fileName: workbook.SheetNames[0] };
+}
+
+function normalizeAgreementImportTables(tables, groups) {
+  const tableByUnit = new Map();
+  for (const input of tables) {
+    const key = agreementImportUnitKey(input.unitNumber);
+    if (tableByUnit.has(key)) throw new AppError(`La tabla de cuotas del predio ${input.unitNumber} está repetida.`, 400);
+    const installments = input.installments.map((item, index) => ({
+      installmentNo: item.installmentNo || index + 1,
+      dueDate: item.dueDate,
+      amount: roundMoney(item.amount),
+    })).sort((first, second) => first.installmentNo - second.installmentNo);
+    const installmentNumbers = new Set();
+    for (const installment of installments) {
+      if (installmentNumbers.has(installment.installmentNo)) {
+        throw new AppError(`La tabla de cuotas del predio ${input.unitNumber} tiene números repetidos.`, 400);
+      }
+      installmentNumbers.add(installment.installmentNo);
+    }
+    const total = roundMoney(installments.reduce((sum, installment) => sum + installment.amount, 0));
+    tableByUnit.set(key, { unitNumber: input.unitNumber, installments, total });
+  }
+
+  const groupUnits = new Set(groups.map(group => agreementImportUnitKey(group.unitNumber)));
+  for (const group of groups) {
+    if (!tableByUnit.has(agreementImportUnitKey(group.unitNumber))) {
+      throw new AppError(`Falta la tabla JSON de cuotas para el predio ${group.unitNumber}.`, 400);
+    }
+  }
+  for (const key of tableByUnit.keys()) {
+    if (!groupUnits.has(key)) throw new AppError(`La tabla JSON contiene un predio que no existe en el Excel.`, 400);
+  }
+  return tableByUnit;
+}
+
+function buildAgreementImportNumber(unitNumber, fromDate, untilDate) {
+  const unit = agreementImportUnitKey(unitNumber).replace(/[^A-Z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const suffix = `${String(fromDate).slice(0, 7).replace('-', '')}-${String(untilDate).slice(0, 7).replace('-', '')}`;
+  const candidate = `CONV-${unit}-${suffix}`;
+  return candidate.length <= 40 ? candidate : `CONV-${historicalStableId(unitNumber, fromDate, untilDate).slice(0, 30)}`;
+}
+
+// Los convenios históricos del archivo parten de 2015. Este valor solo se
+// usa cuando todavía no existe ningún período regular en la base de datos;
+// si ya existen, se conserva el primer período registrado como inicio.
+const AGREEMENT_IMPORT_DEFAULT_FIRST_MONTH = '2015-01-01';
+
+async function buildAgreementImportPlan({ fileBuffer, fileName, tables, sourceReference, userId }) {
+  const parsedWorkbook = parseAgreementImportWorkbook(fileBuffer);
+  const tableByUnit = normalizeAgreementImportTables(tables, parsedWorkbook.groups);
+  const configRes = await query(
+    `SELECT operation_start_date, default_fixed_fee, billing_mode
+       FROM condo_config LIMIT 1`
+  );
+  const condoConfig = configRes.rows[0] || {};
+  const operationStartDate = normalizeDateToIso(condoConfig.operation_start_date);
+  if (!operationStartDate) {
+    throw new AppError('Configura la fecha de inicio de operaciones antes de importar convenios.', 400);
+  }
+  const operationStartMonth = agreementImportMonthStart(operationStartDate);
+
+  const periodRowsRes = await query(
+    `SELECT id, month::int AS month, year::int AS year, status,
+            data_origin AS "dataOrigin", period_concept AS "periodConcept"
+       FROM condo_expense_periods
+      WHERE period_type = 'REGULAR'
+      ORDER BY year ASC, month ASC, created_at ASC`
+  );
+  const periodsByMonth = new Map();
+  for (const row of periodRowsRes.rows) {
+    const key = historicalPeriodKey(row.year, row.month);
+    if (!periodsByMonth.has(key)) periodsByMonth.set(key, row);
+  }
+  const existingRegularMonths = [...periodsByMonth.keys()].sort();
+  const latestExistingMonth = existingRegularMonths.at(-1) || null;
+  const latestOpenMonth = existingRegularMonths
+    .filter(monthKey => periodsByMonth.get(monthKey)?.status !== 'CLOSED')
+    .at(-1) || null;
+  // Si existe un período abierto, la importación debe llegar hasta él. Así
+  // los períodos cerrados posteriores al último mes corriente pagado quedan
+  // en mora y el último período abierto queda pendiente.
+  const currentPeriodsEndMonth = latestOpenMonth || latestExistingMonth || agreementImportAddMonths(operationStartMonth, -1);
+  // El historial de la ciudadela comienza en 2015 aunque todavía no existan
+  // filas de períodos anteriores en la base de datos.
+  const importFirstMonth = AGREEMENT_IMPORT_DEFAULT_FIRST_MONTH;
+
+  const sourcePrefix = `CONVENIO_EXCEL:${sourceReference}`;
+  const sourceDuplicateRes = await query(
+    `SELECT agreement_number AS value
+       FROM condo_payment_agreements
+      WHERE notary_reference = $1
+      LIMIT 1`,
+    [sourceReference]
+  );
+  if (sourceDuplicateRes.rows[0]) {
+    throw new AppError(`La importación ${sourceReference} ya fue registrada.`, 409);
+  }
+  const transactionDuplicateRes = await query(
+    `SELECT source_reference AS value
+       FROM aliquot_payment_transactions
+      WHERE source_reference = $1 OR source_reference LIKE $2 || ':%'
+      LIMIT 1`,
+    [sourcePrefix, sourcePrefix]
+  );
+  if (transactionDuplicateRes.rows[0]) {
+    throw new AppError(`La importación ${sourceReference} ya tiene pagos registrados.`, 409);
+  }
+
+  const normalizedOwners = [];
+  const ownerByUnit = new Map();
+
+  for (const group of parsedWorkbook.groups) {
+    const table = tableByUnit.get(agreementImportUnitKey(group.unitNumber));
+    const initialPaymentAmount = roundMoney(group.initialPayment?.amount || 0);
+    if (initialPaymentAmount <= 0.01 || initialPaymentAmount >= group.agreementAmount - 0.01) {
+      throw new AppError(`El aporte inicial del predio ${group.unitNumber} debe ser mayor que cero y menor que el valor total del convenio.`, 400);
+    }
+    const totalAfterInitial = roundMoney(group.agreementAmount - initialPaymentAmount);
+    const tableTotal = roundMoney(table.total);
+    let agreementInstallments = table.installments;
+    let tableIncludesInitial = false;
+    if (Math.abs(tableTotal - group.agreementAmount) <= 0.01) {
+      const tableInitial = table.installments[0];
+      if (!tableInitial || Math.abs(Number(tableInitial.amount) - initialPaymentAmount) > 0.01) {
+        throw new AppError(`La primera cuota de la tabla del predio ${group.unitNumber} debe coincidir con el aporte inicial de $${initialPaymentAmount.toFixed(2)}.`, 400);
+      }
+      agreementInstallments = table.installments.slice(1);
+      tableIncludesInitial = true;
+    } else if (Math.abs(tableTotal - totalAfterInitial) > 0.01) {
+      throw new AppError(`Las cuotas del predio ${group.unitNumber} deben sumar $${totalAfterInitial.toFixed(2)} después de descontar el aporte inicial.`, 400);
+    }
+    // El número de cuota se reinicia después del aporte inicial. Así la
+    // primera fila posterior al aporte siempre es la cuota 1, aunque la tabla
+    // enviada todavía numere el aporte como cuota 1.
+    agreementInstallments = agreementInstallments.map((installment, index) => ({
+      ...installment,
+      installmentNo: index + 1,
+    }));
+    const installmentTotal = roundMoney(agreementInstallments.reduce((sum, installment) => sum + installment.amount, 0));
+    if (Math.abs(installmentTotal - totalAfterInitial) > 0.01) {
+      throw new AppError(`La tabla del predio ${group.unitNumber} no cuadra después de separar el aporte inicial.`, 400);
+    }
+    const planTable = {
+      ...table,
+      installments: agreementInstallments,
+      total: installmentTotal,
+      initialInstallment: tableIncludesInitial ? table.installments[0] : null,
+    };
+
+    const ownerRes = await query(
+      `SELECT id, unit_number, name, fixed_fee_override, fixed_fee_notes, mora_amount
+         FROM condo_owners
+        WHERE unit_number = $1`,
+      [group.unitNumber]
+    );
+    const owner = ownerRes.rows[0];
+    if (!owner) throw new AppError(`Propietario no encontrado para el predio ${group.unitNumber}.`, 404);
+    const ownerKey = agreementImportUnitKey(owner.unit_number);
+    if (ownerByUnit.has(ownerKey)) throw new AppError(`El predio ${group.unitNumber} está repetido en la importación.`, 400);
+    ownerByUnit.set(ownerKey, owner);
+
+    const activeAgreementRes = await query(
+      `SELECT id, agreement_number AS "agreementNumber"
+         FROM condo_payment_agreements
+        WHERE owner_id = $1 AND status = 'ACTIVE'
+        LIMIT 1`,
+      [owner.id]
+    );
+    if (activeAgreementRes.rows[0]) {
+      throw new AppError(`El predio ${owner.unit_number} ya tiene un convenio activo (${activeAgreementRes.rows[0].agreementNumber}).`, 409);
+    }
+
+    const agreementFromMonth = agreementImportMonthStart(group.agreementFrom);
+    const agreementUntilMonth = agreementImportMonthStart(group.agreementUntil);
+    const currentMonths = new Set(group.currentMonths);
+    const currentStartMonth = agreementImportAddMonths(agreementUntilMonth, 1);
+    const currentEndMonth = currentPeriodsEndMonth;
+    for (const currentMonth of currentMonths) {
+      if (currentMonth < currentStartMonth || currentMonth > currentEndMonth) {
+        throw new AppError(`El mes corriente ${currentMonth} del predio ${owner.unit_number} está fuera del rango posterior al convenio y hasta el último período abierto.`, 400);
+      }
+    }
+
+    const expectedPeriods = [];
+    const expectedByMonth = new Map();
+    const addExpectedPeriod = (monthKey, category) => {
+      if (expectedByMonth.has(monthKey)) throw new AppError(`El período ${monthKey} se repite entre rangos para ${owner.unit_number}.`, 400);
+      const existing = periodsByMonth.get(monthKey) || null;
+      const paymentStatus = category === 'CURRENT_PAID'
+        || category === 'BEFORE_AGREEMENT'
+        || category === 'AGREEMENT'
+        ? 'PAID'
+        : existing?.status === 'CLOSED' || !existing
+          ? 'OVERDUE'
+          : 'PENDING';
+      const item = {
+        monthKey,
+        category,
+        periodId: existing?.id || null,
+        periodStatus: existing?.status || 'CLOSED',
+        dataOrigin: existing?.dataOrigin || dataOriginForPeriod(Number(monthKey.slice(5, 7)), Number(monthKey.slice(0, 4)), operationStartDate),
+        periodConcept: existing?.periodConcept || 'Gastos Comunes (Alicuota Ordinaria)',
+        paymentStatus,
+        paymentId: null,
+        existingPaymentStatus: null,
+        existingPaidAmount: 0,
+        existingPaymentRecords: 0,
+        existingAgreementLink: false,
+        paymentAction: 'CREATE',
+        amount: roundMoney(owner.fixed_fee_override ?? condoConfig.default_fixed_fee ?? 0),
+      };
+      expectedByMonth.set(monthKey, item);
+      expectedPeriods.push(item);
+    };
+
+    // El historial del predio debe comenzar en el primer mes operativo de la
+    // ciudadela, incluso cuando el Excel tenga "nada" o deje vacía la
+    // columna "Pagado antes de convenio". En ese caso el límite natural es
+    // el mes anterior al inicio del convenio.
+    const beforeUntilMonth = agreementImportMonthStart(group.beforeUntil)
+      || agreementImportAddMonths(agreementFromMonth, -1);
+    const beforeStartMonth = importFirstMonth > beforeUntilMonth ? null : importFirstMonth;
+    for (const monthKey of agreementImportMonthRange(beforeStartMonth, beforeUntilMonth)) {
+      addExpectedPeriod(monthKey, 'BEFORE_AGREEMENT');
+    }
+    for (const monthKey of agreementImportMonthRange(agreementFromMonth, agreementUntilMonth)) {
+      addExpectedPeriod(monthKey, 'AGREEMENT');
+    }
+    for (const monthKey of agreementImportMonthRange(currentStartMonth, currentEndMonth)) {
+      addExpectedPeriod(monthKey, currentMonths.has(monthKey) ? 'CURRENT_PAID' : 'CURRENT_UNPAID');
+    }
+
+    const existingPeriodIds = expectedPeriods.map(item => item.periodId).filter(Boolean);
+    const fixedFeesRes = existingPeriodIds.length
+      ? await query(
+        `SELECT period_id, amount::float AS amount, source
+           FROM condo_period_fixed_fees
+          WHERE owner_id = $1 AND period_id = ANY($2::text[])`,
+        [owner.id, existingPeriodIds]
+      )
+      : { rows: [] };
+    const fixedFeesByPeriod = new Map(fixedFeesRes.rows.map(row => [row.period_id, Number(row.amount)]));
+    for (const item of expectedPeriods) {
+      if (item.periodId && fixedFeesByPeriod.has(item.periodId)) item.amount = roundMoney(fixedFeesByPeriod.get(item.periodId));
+    }
+    if (expectedPeriods.some(item => item.amount <= 0)) {
+      throw new AppError(`El predio ${owner.unit_number} no tiene una cuota fija válida para todos sus períodos.`, 400);
+    }
+
+    const existingPaymentsRes = existingPeriodIds.length
+      ? await query(
+        `SELECT ap.id, ap.period_id, ap.status, ap.paid_amount::float AS paid_amount,
+                COUNT(pr.id)::int AS payment_records,
+                EXISTS(SELECT 1 FROM condo_payment_agreement_periods gap WHERE gap.payment_id = ap.id) AS agreement_link
+           FROM aliquot_payments ap
+           LEFT JOIN aliquot_payment_records pr ON pr.payment_id = ap.id
+          WHERE ap.owner_id = $1 AND ap.period_id = ANY($2::text[])
+          GROUP BY ap.id`,
+        [owner.id, existingPeriodIds]
+      )
+      : { rows: [] };
+    const existingPaymentsByPeriod = new Map(existingPaymentsRes.rows.map(row => [row.period_id, row]));
+    for (const item of expectedPeriods) {
+      const existingPayment = existingPaymentsByPeriod.get(item.periodId);
+      if (!existingPayment) continue;
+      item.paymentId = existingPayment.id;
+      item.existingPaymentStatus = existingPayment.status;
+      item.existingPaidAmount = Number(existingPayment.paid_amount || 0);
+      item.existingPaymentRecords = Number(existingPayment.payment_records || 0);
+      item.existingAgreementLink = Boolean(existingPayment.agreement_link);
+      if (item.existingPaidAmount > 0.01 || item.existingPaymentRecords > 0 || item.existingAgreementLink || existingPayment.status === 'PAID') {
+        throw new AppError(`El predio ${owner.unit_number} ya tiene información financiera en el período ${item.monthKey}; no se sobrescribirá.`, 409);
+      }
+      item.paymentAction = 'UPDATE';
+    }
+
+    const agreementNumber = buildAgreementImportNumber(owner.unit_number, group.agreementFrom, group.agreementUntil);
+    const duplicateAgreementRes = await query(
+      `SELECT id FROM condo_payment_agreements
+        WHERE agreement_number = $1 OR notary_reference = $2
+        LIMIT 1`,
+      [agreementNumber, sourceReference]
+    );
+    if (duplicateAgreementRes.rows[0]) {
+      throw new AppError(`Ya existe un convenio o una importación para el predio ${owner.unit_number}.`, 409);
+    }
+
+    const overdueAmount = roundMoney(expectedPeriods
+      .filter(item => item.category === 'CURRENT_UNPAID' && item.paymentStatus === 'OVERDUE')
+      .reduce((sum, item) => sum + item.amount, 0));
+    const moraToAdd = roundMoney(expectedPeriods
+      .filter(item => item.category === 'CURRENT_UNPAID' && item.paymentStatus === 'OVERDUE' && item.existingPaymentStatus !== 'OVERDUE')
+      .reduce((sum, item) => sum + item.amount, 0));
+    const expectedPaidAmount = roundMoney(group.paidUntil);
+    const agreementPeriods = expectedPeriods.filter(item => item.category === 'AGREEMENT');
+    const historicalPaidPeriods = expectedPeriods.filter(item =>
+      item.category === 'BEFORE_AGREEMENT'
+      || (item.category === 'CURRENT_PAID' && item.monthKey < operationStartMonth)
+    );
+    const currentOverduePeriods = expectedPeriods.filter(item => item.category === 'CURRENT_UNPAID' && item.paymentStatus === 'OVERDUE');
+    const currentPendingPeriods = expectedPeriods.filter(item => item.category === 'CURRENT_UNPAID' && item.paymentStatus === 'PENDING');
+
+    normalizedOwners.push({
+      ownerId: owner.id,
+      unitNumber: owner.unit_number,
+      ownerName: owner.name,
+      fixedFee: roundMoney(owner.fixed_fee_override ?? condoConfig.default_fixed_fee ?? 0),
+      ownerMoraBefore: roundMoney(owner.mora_amount || 0),
+      sourceRow: group.sourceRow,
+      agreement: {
+        agreementNumber,
+        fromDate: group.agreementFrom,
+        untilDate: group.agreementUntil,
+        amount: totalAfterInitial,
+        originalAmount: group.agreementAmount,
+        paidAmount: expectedPaidAmount,
+        outstandingAmount: group.outstanding,
+        initialPaymentAmount,
+        installmentCount: planTable.installments.length,
+        installments: planTable.installments,
+      },
+      initialPayment: group.initialPayment,
+      payments: group.payments,
+      periods: expectedPeriods,
+      historicalPaidPeriods,
+      agreementPeriods,
+      currentPaidPeriods: expectedPeriods.filter(item => item.category === 'CURRENT_PAID'),
+      currentOverduePeriods: currentOverduePeriods.map(item => ({ ...item, amount: item.amount })),
+      currentPendingPeriods,
+      overdueAmount,
+      moraToAdd,
+      ignoredScheduledPayments: group.ignoredScheduledPayments || [],
+      ignoredScheduledAmount: group.ignoredScheduledAmount || 0,
+      totals: {
+        periodsToCreate: expectedPeriods.filter(item => !item.periodId).length,
+        paymentsToCreate: expectedPeriods.filter(item => item.paymentAction === 'CREATE').length,
+        paymentsToUpdate: expectedPeriods.filter(item => item.paymentAction === 'UPDATE').length,
+        historicalPaid: historicalPaidPeriods.length,
+        agreementPeriods: agreementPeriods.length,
+        currentPaid: expectedPeriods.filter(item => item.category === 'CURRENT_PAID').length,
+        currentOverdue: currentOverduePeriods.length,
+        currentPending: currentPendingPeriods.length,
+        paymentCount: group.allPayments.length,
+        installmentPaymentCount: group.payments.length,
+        initialPaymentAmount,
+        paymentAmount: expectedPaidAmount,
+        scheduledPaymentsIgnored: (group.ignoredScheduledPayments || []).length,
+        scheduledPaymentAmountIgnored: group.ignoredScheduledAmount || 0,
+      },
+      importReference: sourceReference,
+      table: planTable,
+    });
+  }
+
+  const totals = normalizedOwners.reduce((acc, owner) => {
+    acc.periodsToCreate += owner.totals.periodsToCreate;
+    acc.paymentsToCreate += owner.totals.paymentsToCreate;
+    acc.paymentsToUpdate += owner.totals.paymentsToUpdate;
+    acc.historicalPaid += owner.totals.historicalPaid;
+    acc.agreementPeriods += owner.totals.agreementPeriods;
+    acc.currentPaid += owner.totals.currentPaid;
+    acc.currentOverdue += owner.totals.currentOverdue;
+    acc.currentPending += owner.totals.currentPending;
+    acc.paymentCount += owner.totals.paymentCount;
+    acc.installmentPaymentCount += owner.totals.installmentPaymentCount;
+    acc.initialPaymentAmount = roundMoney(acc.initialPaymentAmount + owner.totals.initialPaymentAmount);
+    acc.paymentAmount = roundMoney(acc.paymentAmount + owner.totals.paymentAmount);
+    acc.scheduledPaymentsIgnored += owner.totals.scheduledPaymentsIgnored;
+    acc.scheduledPaymentAmountIgnored = roundMoney(acc.scheduledPaymentAmountIgnored + owner.totals.scheduledPaymentAmountIgnored);
+    acc.moraToAdd = roundMoney(acc.moraToAdd + owner.moraToAdd);
+    return acc;
+  }, {
+    periodsToCreate: 0, paymentsToCreate: 0, paymentsToUpdate: 0, historicalPaid: 0,
+    agreementPeriods: 0, currentPaid: 0, currentOverdue: 0, currentPending: 0,
+    paymentCount: 0, installmentPaymentCount: 0, initialPaymentAmount: 0, paymentAmount: 0, scheduledPaymentsIgnored: 0,
+    scheduledPaymentAmountIgnored: 0, moraToAdd: 0,
+  });
+
+  return {
+    fileName,
+    sourceReference,
+    sourcePrefix,
+    operationStartDate,
+    firstExistingMonth: importFirstMonth,
+    currentPeriodsEndMonth,
+    owners: normalizedOwners,
+    totals,
+    condoConfig,
+    userId,
+  };
+}
+
+async function ensureAgreementImportPeriod(client, { period, operationStartDate, defaultFixedFee, userId }) {
+  if (period.periodId) {
+    const existing = await client.query(
+      `SELECT id, month::int AS month, year::int AS year, status, data_origin AS "dataOrigin",
+              period_concept AS "periodConcept"
+         FROM condo_expense_periods
+        WHERE id = $1
+        FOR UPDATE`,
+      [period.periodId]
+    );
+    if (existing.rows[0]) return existing.rows[0];
+  }
+
+  const [year, month] = period.monthKey.slice(0, 7).split('-').map(Number);
+  const existingByMonth = await client.query(
+    `SELECT id, month::int AS month, year::int AS year, status, data_origin AS "dataOrigin",
+            period_concept AS "periodConcept"
+       FROM condo_expense_periods
+      WHERE year = $1 AND month = $2 AND period_type = 'REGULAR'
+      ORDER BY CASE WHEN period_concept = 'Gastos Comunes (Alicuota Ordinaria)' THEN 0 ELSE 1 END,
+               created_at ASC
+      LIMIT 1
+      FOR UPDATE`,
+    [year, month]
+  );
+  if (existingByMonth.rows[0]) return existingByMonth.rows[0];
+
+  const id = historicalStableId('agreement-import:period', period.monthKey, 'REGULAR');
+  const dataOrigin = dataOriginForPeriod(month, year, operationStartDate);
+  const isHistoricalPeriod = period.monthKey < agreementImportMonthStart(operationStartDate);
+  const inserted = await client.query(
+    `INSERT INTO condo_expense_periods
+       (id, month, year, period_type, period_concept, billing_mode, default_fixed_fee,
+        total_expenses, grand_total, status, data_origin, notes, generated_at, closed_at,
+        created_by, updated_by)
+     VALUES ($1,$2,$3,'REGULAR','Gastos Comunes (Alicuota Ordinaria)','FIXED_FEE',$4,
+             0,0,$5::period_status,$6,$7,
+             CASE WHEN $5::text = 'CLOSED' THEN NOW() ELSE NULL END,
+             CASE WHEN $5::text = 'CLOSED' THEN NOW() ELSE NULL END,
+             $8,$8)
+     ON CONFLICT (month, year, period_type, period_concept) DO NOTHING
+     RETURNING id, month::int AS month, year::int AS year, status, data_origin AS "dataOrigin",
+               period_concept AS "periodConcept"`,
+    [
+      id, month, year, roundMoney(defaultFixedFee || 0),
+      isHistoricalPeriod ? 'CLOSED' : 'DRAFT', dataOrigin,
+      'Importación de convenios desde Excel', userId,
+    ]
+  );
+  if (inserted.rows[0]) return inserted.rows[0];
+  const afterConflict = await client.query(
+    `SELECT id, month::int AS month, year::int AS year, status, data_origin AS "dataOrigin",
+            period_concept AS "periodConcept"
+       FROM condo_expense_periods
+      WHERE year = $1 AND month = $2 AND period_type = 'REGULAR'
+      ORDER BY created_at ASC
+      LIMIT 1
+      FOR UPDATE`,
+    [year, month]
+  );
+  if (!afterConflict.rows[0]) throw new AppError(`No se pudo crear el período ${period.monthKey}.`, 409);
+  return afterConflict.rows[0];
+}
+
+async function upsertAgreementImportPayment(client, {
+  owner, period, savedPeriod, sourceReference, operationStartDate, userId,
+}) {
+  const paymentId = period.paymentId || historicalStableId(
+    'agreement-import:payment', sourceReference, owner.id, period.monthKey
+  );
+  const paid = period.paymentStatus === 'PAID' ? roundMoney(period.amount) : 0;
+  const paymentDate = period.paymentStatus === 'PAID' ? period.monthKey : null;
+  const categoryLabel = period.category === 'BEFORE_AGREEMENT'
+    ? 'Pago histórico anterior al convenio'
+    : period.category === 'AGREEMENT'
+      ? 'Período liquidado mediante convenio'
+      : period.category === 'CURRENT_PAID'
+        ? 'Mes corriente pagado históricamente'
+        : period.paymentStatus === 'OVERDUE'
+          ? 'Período corriente cerrado en mora'
+          : 'Período corriente pendiente';
+  const notes = `Importación de convenio ${sourceReference}: ${categoryLabel}`;
+  const isHistorical = period.monthKey < agreementImportMonthStart(operationStartDate);
+
+  if (period.paymentAction === 'UPDATE') {
+    await client.query(
+      `UPDATE aliquot_payments
+          SET aliquot_amount = $1,
+              paid_amount = $2,
+              payment_date = $3,
+              status = $4::payment_status,
+              data_origin = $5,
+              is_historical = $8,
+              notes = $6,
+              updated_by = $7
+        WHERE id = $9`,
+      [period.amount, paid, paymentDate, period.paymentStatus, savedPeriod.dataOrigin, notes, userId, isHistorical, paymentId]
+    );
+    return paymentId;
+  }
+
+  await client.query(
+    `INSERT INTO aliquot_payments
+       (id, period_id, owner_id, aliquot_amount, mora_at_billing, paid_amount,
+        payment_date, status, notes, data_origin, is_historical, created_by, updated_by)
+     VALUES ($1,$2,$3,$4,0,$5,$6,$7::payment_status,$8,$9,$10,$11,$11)
+       ON CONFLICT (period_id, owner_id) DO NOTHING`,
+    [paymentId, savedPeriod.id, owner.id, period.amount, paid, paymentDate, period.paymentStatus, notes, savedPeriod.dataOrigin, isHistorical, userId]
+  );
+  const saved = await client.query(
+    `SELECT id FROM aliquot_payments WHERE period_id = $1 AND owner_id = $2 FOR UPDATE`,
+    [savedPeriod.id, owner.id]
+  );
+  if (!saved.rows[0]) throw new AppError(`No se pudo crear la alícuota ${period.monthKey} para ${owner.unit_number}.`, 409);
+  return saved.rows[0].id;
+}
+
+async function applyImportedAgreementPayment(client, { agreementId, ownerId, amount, paymentDate, transactionId, userId }) {
+  let remaining = roundMoney(amount);
+  const applications = [];
+  const installmentsRes = await client.query(
+    `SELECT id, installment_no, amount::float AS amount, paid_amount::float AS paid_amount
+       FROM condo_payment_agreement_installments
+      WHERE agreement_id = $1 AND paid_amount < amount - .01
+      ORDER BY installment_no ASC
+      FOR UPDATE`,
+    [agreementId]
+  );
+  for (const installment of installmentsRes.rows) {
+    if (remaining <= 0.01) break;
+    const pending = roundMoney(Math.max(0, Number(installment.amount) - Number(installment.paid_amount || 0)));
+    if (pending <= 0.01) continue;
+    const applied = roundMoney(Math.min(remaining, pending));
+    const paidAmount = roundMoney(Number(installment.paid_amount || 0) + applied);
+    await client.query(
+      `UPDATE condo_payment_agreement_installments
+          SET paid_amount = $1,
+              status = $2,
+              updated_by = $3
+        WHERE id = $4`,
+      [paidAmount, paidAmount >= Number(installment.amount) - .01 ? 'PAID' : 'PARTIAL', userId, installment.id]
+    );
+    const applicationId = historicalStableId('agreement-import:application', transactionId, installment.id);
+    await client.query(
+      `INSERT INTO condo_payment_agreement_applications
+         (id, transaction_id, installment_id, amount, payment_date, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6)`,
+      [applicationId, transactionId, installment.id, applied, paymentDate, userId]
+    );
+    applications.push({ installmentNo: installment.installment_no, installmentId: installment.id, amount: applied });
+    remaining = roundMoney(remaining - applied);
+  }
+  if (remaining > 0.01) {
+    throw new AppError(`El pago de convenio de $${Number(amount).toFixed(2)} supera las cuotas disponibles.`, 400);
+  }
+  return applications;
+}
+
+async function applyImportedAgreementInitialPayment(client, {
+  agreementId, amount, paymentDate, initialPaymentTransactionId, agreementPeriods, userId,
+}) {
+  let remaining = roundMoney(amount);
+  const allocations = [];
+  for (const period of agreementPeriods) {
+    if (remaining <= 0.01) break;
+    const pending = roundMoney(period.amount);
+    if (pending <= 0.01) continue;
+    const applied = roundMoney(Math.min(remaining, pending));
+    const allocationId = historicalStableId(
+      'agreement-import:initial-allocation', initialPaymentTransactionId, period.paymentId
+    );
+    await client.query(
+      `INSERT INTO condo_payment_agreement_initial_payment_allocations
+         (id, initial_payment_transaction_id, payment_id, period_id, amount)
+       VALUES ($1,$2,$3,$4,$5)`,
+      [allocationId, initialPaymentTransactionId, period.paymentId, period.periodId, applied]
+    );
+    allocations.push({
+      paymentId: period.paymentId,
+      periodId: period.periodId,
+      month: period.month,
+      year: period.year,
+      amount: applied,
+      totalAmount: period.amount,
+    });
+    remaining = roundMoney(remaining - applied);
+  }
+  if (remaining > 0.01) {
+    throw new AppError(`El aporte inicial de $${Number(amount).toFixed(2)} supera la cartera incluida en el convenio.`, 400);
+  }
+  return allocations;
+}
+
+function previewImportedAgreementInitialPaymentAllocations(ownerPlan) {
+  let remaining = roundMoney(ownerPlan.initialPayment?.amount || 0);
+  const allocations = [];
+  for (const period of ownerPlan.agreementPeriods || []) {
+    if (remaining <= 0.01) break;
+    const applied = roundMoney(Math.min(remaining, Number(period.amount || 0)));
+    if (applied <= 0.01) continue;
+    allocations.push({
+      paymentId: period.paymentId,
+      periodId: period.periodId,
+      month: Number(period.monthKey.slice(5, 7)),
+      year: Number(period.monthKey.slice(0, 4)),
+      amount: applied,
+      totalAmount: period.amount,
+    });
+    remaining = roundMoney(remaining - applied);
+  }
+  return allocations;
+}
+
+async function executeAgreementImportPlan(client, plan, userId) {
+  const resultOwners = [];
+  for (const ownerPlan of plan.owners) {
+    const ownerRes = await client.query(
+      `SELECT id, unit_number, name, mora_amount
+         FROM condo_owners
+        WHERE id = $1
+        FOR UPDATE`,
+      [ownerPlan.ownerId]
+    );
+    const owner = ownerRes.rows[0];
+    if (!owner) throw new AppError(`Propietario no encontrado durante la confirmación: ${ownerPlan.unitNumber}.`, 404);
+
+    const savedPeriods = [];
+    for (const period of ownerPlan.periods) {
+      const savedPeriod = await ensureAgreementImportPeriod(client, {
+        period,
+        operationStartDate: plan.operationStartDate,
+        defaultFixedFee: plan.condoConfig.default_fixed_fee,
+        userId,
+      });
+      await client.query(
+        `INSERT INTO condo_period_fixed_fees
+           (id, period_id, owner_id, amount, source, notes, created_by, updated_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$7)
+         ON CONFLICT (period_id, owner_id) DO NOTHING`,
+        [
+          historicalStableId('agreement-import:fixed-fee', owner.id, savedPeriod.id),
+          savedPeriod.id,
+          owner.id,
+          period.amount,
+          owner.fixed_fee_override !== null && owner.fixed_fee_override !== undefined ? 'OWNER_OVERRIDE' : 'DEFAULT',
+          `Importación de convenio ${plan.sourceReference}`,
+          userId,
+        ]
+      );
+      const paymentId = await upsertAgreementImportPayment(client, {
+        owner,
+        period,
+        savedPeriod,
+        sourceReference: plan.sourceReference,
+        operationStartDate: plan.operationStartDate,
+        userId,
+      });
+      savedPeriods.push({ ...period, periodId: savedPeriod.id, paymentId });
+    }
+
+    const agreementId = historicalStableId('agreement-import:agreement', plan.sourceReference, owner.id);
+    const agreement = ownerPlan.agreement;
+    await client.query(
+      `INSERT INTO condo_payment_agreements
+         (id, owner_id, agreement_number, payment_plan_type, total_amount, original_amount,
+          initial_payment_amount, status, notarized_at, notary_reference, notes, created_by, updated_by)
+       VALUES ($1,$2,$3,'CUSTOM',$4,$5,$6,'ACTIVE',$7,$8,$9,$10,$10)`,
+      [
+        agreementId,
+        owner.id,
+        agreement.agreementNumber,
+        agreement.amount,
+        agreement.originalAmount,
+        agreement.initialPaymentAmount,
+        agreement.fromDate,
+        plan.sourceReference,
+        `Importación desde ${plan.fileName}. Las imágenes de soporte no se almacenan.`,
+        userId,
+      ]
+    );
+
+    for (const period of savedPeriods.filter(item => item.category === 'AGREEMENT')) {
+      await client.query(
+        `INSERT INTO condo_payment_agreement_periods (id, agreement_id, payment_id, amount)
+         VALUES ($1,$2,$3,$4)`,
+        [historicalStableId('agreement-import:agreement-period', agreementId, period.paymentId), agreementId, period.paymentId, period.amount]
+      );
+      await client.query(
+        `UPDATE aliquot_payments
+            SET notes = concat_ws(E'\n', notes, $1::text),
+                updated_by = $2
+          WHERE id = $3`,
+        [`Convenio ${agreement.agreementNumber}`, userId, period.paymentId]
+      );
+    }
+
+    for (const installment of agreement.installments) {
+      await client.query(
+        `INSERT INTO condo_payment_agreement_installments
+           (id, agreement_id, installment_no, due_date, amount, paid_amount, status, created_by, updated_by)
+         VALUES ($1,$2,$3,$4,$5,0,'PENDING',$6,$6)`,
+        [historicalStableId('agreement-import:installment', agreementId, installment.installmentNo), agreementId,
+          installment.installmentNo, installment.dueDate, installment.amount, userId]
+      );
+    }
+
+    const transactionIds = [];
+    const applications = [];
+    let initialPaymentTransactionId = null;
+    let initialPaymentAllocations = [];
+    if (ownerPlan.initialPayment) {
+      const initialPayment = ownerPlan.initialPayment;
+      const initialSourceReference = `${plan.sourcePrefix}:${owner.unit_number}:INITIAL`.slice(0, 120);
+      initialPaymentTransactionId = await createAliquotPaymentTransaction(client, {
+        ownerId: owner.id,
+        amount: initialPayment.amount,
+        paymentDate: initialPayment.paymentDate,
+        paymentMethod: 'UNKNOWN',
+        notes: `Aporte inicial del convenio ${agreement.agreementNumber} importado desde Excel.`,
+        sourceType: 'AGREEMENT_INITIAL',
+        sourceReference: initialSourceReference,
+        registeredBy: userId,
+      });
+      const initialPaymentLinkId = historicalStableId(
+        'agreement-import:initial-payment', agreementId, initialPaymentTransactionId
+      );
+      await client.query(
+        `INSERT INTO condo_payment_agreement_initial_payment_transactions
+           (id, agreement_id, transaction_id, amount, payment_date, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [initialPaymentLinkId, agreementId, initialPaymentTransactionId, initialPayment.amount, initialPayment.paymentDate, userId]
+      );
+      initialPaymentAllocations = await applyImportedAgreementInitialPayment(client, {
+        agreementId,
+        amount: initialPayment.amount,
+        paymentDate: initialPayment.paymentDate,
+        initialPaymentTransactionId: initialPaymentLinkId,
+        agreementPeriods: savedPeriods.filter(item => item.category === 'AGREEMENT'),
+        userId,
+      });
+      transactionIds.push(initialPaymentTransactionId);
+    }
+    for (const [index, payment] of ownerPlan.payments.entries()) {
+      const paymentSourceReference = `${plan.sourcePrefix}:${owner.unit_number}:INSTALLMENT:${index + 1}`.slice(0, 120);
+      const transactionId = await createAliquotPaymentTransaction(client, {
+        ownerId: owner.id,
+        amount: payment.amount,
+        paymentDate: payment.paymentDate,
+        paymentMethod: 'UNKNOWN',
+        notes: `Pago de cuota de convenio ${agreement.agreementNumber} importado desde Excel.`,
+        sourceType: 'IMPORT',
+        sourceReference: paymentSourceReference,
+        registeredBy: userId,
+      });
+      const paymentApplications = await applyImportedAgreementPayment(client, {
+        agreementId,
+        ownerId: owner.id,
+        amount: payment.amount,
+        paymentDate: payment.paymentDate,
+        transactionId,
+        userId,
+      });
+      transactionIds.push(transactionId);
+      applications.push({ paymentDate: payment.paymentDate, amount: payment.amount, transactionId, installments: paymentApplications });
+    }
+
+    await client.query(
+      `UPDATE condo_payment_agreements a
+          SET status = CASE WHEN NOT EXISTS (
+            SELECT 1 FROM condo_payment_agreement_installments i
+             WHERE i.agreement_id = a.id AND i.paid_amount < i.amount - .01
+          ) THEN 'COMPLETED' ELSE 'ACTIVE' END,
+              updated_by = $1
+        WHERE a.id = $2`,
+      [userId, agreementId]
+    );
+    // Recalcular desde las alícuotas evita dejar mora residual si un período
+    // que estaba vencido queda pagado por el convenio y también evita sumar
+    // dos veces una mora que ya existía antes de la importación.
+    const moraAfter = await recalculateOwnerMoraAmount(client, owner.id, userId);
+    resultOwners.push({
+      ownerId: owner.id,
+      unitNumber: owner.unit_number,
+      agreementId,
+      agreementNumber: agreement.agreementNumber,
+      initialPaymentTransactionId,
+      transactionIds,
+      applications,
+      periodsCreated: ownerPlan.totals.periodsToCreate,
+      paymentsCreated: ownerPlan.totals.paymentsToCreate,
+      paymentsUpdated: ownerPlan.totals.paymentsToUpdate,
+      historicalPaidPeriods: ownerPlan.totals.historicalPaid,
+      agreementPeriods: ownerPlan.totals.agreementPeriods,
+      currentPaidPeriods: ownerPlan.totals.currentPaid,
+      currentOverduePeriods: ownerPlan.totals.currentOverdue,
+      currentPendingPeriods: ownerPlan.totals.currentPending,
+      scheduledPaymentsIgnored: ownerPlan.totals.scheduledPaymentsIgnored,
+      scheduledPaymentAmountIgnored: ownerPlan.totals.scheduledPaymentAmountIgnored,
+      initialPayment: ownerPlan.initialPayment ? {
+        ...ownerPlan.initialPayment,
+        transactionId: initialPaymentTransactionId,
+        allocations: initialPaymentAllocations,
+      } : null,
+      moraAdded: roundMoney(moraAfter - Number(owner.mora_amount || 0)),
+      moraAfter: roundMoney(moraAfter),
+    });
+  }
+  return resultOwners;
 }
 
 async function getOwnerTotalDebtPeriods(db, { ownerId, untilDate, periodType = 'REGULAR' }) {
@@ -5280,6 +6330,121 @@ async function getOwnerPeriodDeletionTargets(db, ownerId) {
     [ownerId]
   );
   return rows;
+}
+
+async function getOwnerFinancialCleanupSummary(db, ownerId) {
+  const executeQuery = typeof db === 'function' ? db : db.query.bind(db);
+  const { rows } = await executeQuery(
+    `WITH target_periods AS (
+       SELECT period_id
+       FROM condo_period_fixed_fees
+       WHERE owner_id = $1
+       UNION
+       SELECT period_id
+       FROM aliquot_payments
+       WHERE owner_id = $1
+       UNION
+       SELECT period_id
+       FROM aliquot_payment_records
+       WHERE owner_id = $1
+     ),
+     target_payments AS (
+       SELECT id
+       FROM aliquot_payments
+       WHERE owner_id = $1
+       UNION
+       SELECT gap.payment_id
+       FROM condo_payment_agreement_periods gap
+       JOIN condo_payment_agreements ga ON ga.id = gap.agreement_id
+       WHERE ga.owner_id = $1
+     ),
+     target_agreements AS (
+       SELECT id
+       FROM condo_payment_agreements
+       WHERE owner_id = $1
+     ),
+     target_records AS (
+       SELECT DISTINCT pr.id
+       FROM aliquot_payment_records pr
+       WHERE pr.owner_id = $1
+          OR pr.payment_id IN (SELECT id FROM target_payments)
+          OR pr.period_id IN (SELECT period_id FROM target_periods)
+     ),
+     target_mora_records AS (
+       SELECT DISTINCT mr.id
+       FROM mora_payment_records mr
+       WHERE mr.owner_id = $1
+          OR mr.aliquot_payment_id IN (SELECT id FROM target_payments)
+          OR mr.aliquot_payment_record_id IN (SELECT id FROM target_records)
+     ),
+     target_transactions AS (
+       SELECT tx.id
+       FROM aliquot_payment_transactions tx
+       WHERE tx.owner_id = $1
+       UNION
+       SELECT pr.transaction_id
+       FROM aliquot_payment_records pr
+       WHERE pr.id IN (SELECT id FROM target_records)
+         AND pr.transaction_id IS NOT NULL
+       UNION
+       SELECT mr.transaction_id
+       FROM mora_payment_records mr
+       WHERE mr.id IN (SELECT id FROM target_mora_records)
+         AND mr.transaction_id IS NOT NULL
+       UNION
+       SELECT aa.transaction_id
+       FROM condo_payment_agreement_applications aa
+       WHERE aa.installment_id IN (
+         SELECT id FROM condo_payment_agreement_installments
+         WHERE agreement_id IN (SELECT id FROM target_agreements)
+       )
+       UNION
+       SELECT ipt.transaction_id
+       FROM condo_payment_agreement_initial_payment_transactions ipt
+       WHERE ipt.agreement_id IN (SELECT id FROM target_agreements)
+     )
+     SELECT
+       (SELECT COUNT(*) FROM target_periods)::int AS periods_count,
+       (SELECT COUNT(*) FROM target_payments)::int AS payments_count,
+       (SELECT COUNT(*) FROM target_records)::int AS payment_records_count,
+       (SELECT COUNT(*) FROM target_mora_records)::int AS mora_records_count,
+       (SELECT COUNT(*) FROM target_transactions)::int AS transactions_count,
+       (SELECT COUNT(*) FROM target_agreements)::int AS agreements_count,
+       (SELECT COUNT(*) FROM condo_payment_agreement_installments
+         WHERE agreement_id IN (SELECT id FROM target_agreements))::int AS agreement_installments_count,
+       (SELECT COUNT(*) FROM condo_payment_agreement_applications
+         WHERE installment_id IN (
+           SELECT id FROM condo_payment_agreement_installments
+           WHERE agreement_id IN (SELECT id FROM target_agreements)
+         ))::int AS agreement_applications_count,
+       (SELECT COUNT(*) FROM condo_period_fixed_fees WHERE owner_id = $1)::int AS fixed_fees_count,
+       (SELECT COUNT(*) FROM condo_advance_payments WHERE owner_id = $1)::int AS advance_payments_count,
+       (SELECT COUNT(*) FROM condo_discount_configurations WHERE owner_id = $1)::int AS discount_configurations_count,
+       (SELECT COUNT(*) FROM condo_owner_balances b
+         WHERE b.owner_id = $1
+            OR b.source_transaction_id IN (SELECT id FROM target_transactions))::int AS owner_balances_count,
+       (SELECT COUNT(*) FROM owner_payment_requests WHERE owner_id = $1)::int AS payment_requests_count,
+       (SELECT COUNT(*) FROM condo_bank_movement_patterns WHERE owner_id = $1)::int AS bank_patterns_count
+     `,
+    [ownerId]
+  );
+  const row = rows[0] || {};
+  return {
+    periodsCount: Number(row.periods_count || 0),
+    paymentsCount: Number(row.payments_count || 0),
+    paymentRecordsCount: Number(row.payment_records_count || 0),
+    moraRecordsCount: Number(row.mora_records_count || 0),
+    transactionsCount: Number(row.transactions_count || 0),
+    agreementsCount: Number(row.agreements_count || 0),
+    agreementInstallmentsCount: Number(row.agreement_installments_count || 0),
+    agreementApplicationsCount: Number(row.agreement_applications_count || 0),
+    fixedFeesCount: Number(row.fixed_fees_count || 0),
+    advancePaymentsCount: Number(row.advance_payments_count || 0),
+    discountConfigurationsCount: Number(row.discount_configurations_count || 0),
+    ownerBalancesCount: Number(row.owner_balances_count || 0),
+    paymentRequestsCount: Number(row.payment_requests_count || 0),
+    bankPatternsCount: Number(row.bank_patterns_count || 0),
+  };
 }
 
 function monthKeyFromIsoDate(value) {
@@ -7070,6 +8235,92 @@ router.get('/agreements/eligible-periods/:ownerId', authorizePermission('condo_a
   success(res, rows);
 });
 
+// Solo actualiza el nombre/código y, si se envía, el PDF notarizado.
+async function updateAgreement(req, res) {
+    await ensureAgreementInitialPaymentSchema();
+    const data = agreementUpdateSchema.parse(req.body);
+    const notarizedDocument = req.files?.notarizedDocument?.[0] || req.files?.file?.[0] || null;
+    if (notarizedDocument) {
+      const isPdf = notarizedDocument.mimetype === 'application/pdf' ||
+        (notarizedDocument.mimetype === 'application/octet-stream' && /\.pdf$/i.test(notarizedDocument.originalname || ''));
+      if (!isPdf) throw new AppError('El documento notarizado debe ser un archivo PDF', 400);
+    }
+
+    const client = await getClient();
+    let uploadedDocument = null;
+    let previousDocumentPublicId = null;
+    let committed = false;
+    try {
+      await client.query('BEGIN');
+      const current = await client.query(
+        `SELECT a.id, a.owner_id, a.agreement_number, a.notarized_document_public_id,
+                o.unit_number
+           FROM condo_payment_agreements a
+           JOIN condo_owners o ON o.id = a.owner_id
+          WHERE a.id = $1
+          FOR UPDATE`,
+        [req.params.id],
+      );
+      const agreement = current.rows[0];
+      if (!agreement) throw new AppError('Convenio no encontrado', 404);
+
+      const duplicate = await client.query(
+        `SELECT id FROM condo_payment_agreements
+          WHERE agreement_number = $1 AND id <> $2
+          LIMIT 1`,
+        [data.agreementNumber, agreement.id],
+      );
+      if (duplicate.rows[0]) throw new AppError('El nombre/código del convenio ya está registrado.', 409);
+
+      previousDocumentPublicId = agreement.notarized_document_public_id || null;
+      if (notarizedDocument) {
+        const documentRegisteredAt = new Date();
+        uploadedDocument = await uploadToCloudinary(
+          notarizedDocument.buffer,
+          agreementDocumentFolder(agreement.unit_number),
+          notarizedDocument.mimetype,
+          agreementDocumentFilename(agreement.unit_number, documentRegisteredAt),
+          { publicId: agreementDocumentPublicId(agreement.unit_number, documentRegisteredAt) },
+        );
+      }
+
+      const updated = await client.query(
+        `UPDATE condo_payment_agreements
+            SET agreement_number = $1,
+                notarized_document_url = COALESCE($2::text, notarized_document_url),
+                notarized_document_public_id = COALESCE($3::varchar(255), notarized_document_public_id),
+                updated_by = $4,
+                updated_at = NOW()
+          WHERE id = $5
+        RETURNING id, agreement_number AS "agreementNumber",
+                  notarized_document_url AS "notarizedDocumentUrl",
+                  notarized_document_public_id AS "notarizedDocumentPublicId"`,
+        [data.agreementNumber, uploadedDocument?.url || null, uploadedDocument?.publicId || null, req.user.id, agreement.id],
+      );
+
+      await client.query('COMMIT');
+      committed = true;
+
+      if (uploadedDocument?.publicId && previousDocumentPublicId && uploadedDocument.publicId !== previousDocumentPublicId) {
+        try { await deleteFromCloudinary(previousDocumentPublicId); } catch (_) { /* no bloquear la edición ya confirmada */ }
+      }
+      success(res, updated.rows[0], 200, 'Convenio actualizado');
+    } catch (error) {
+      try { await client.query('ROLLBACK'); } finally {
+        if (!committed && uploadedDocument?.publicId) {
+          try { await deleteFromCloudinary(uploadedDocument.publicId); } catch (_) { /* limpieza compensatoria */ }
+        }
+      }
+      if (error?.code === '23505') throw new AppError('El nombre/código del convenio ya está registrado.', 409);
+      throw error;
+    } finally {
+      client.release();
+    }
+}
+
+// Se conserva PATCH para compatibilidad con clientes anteriores.
+router.patch('/agreements/:id', authorizePermission('condo_agreements.create'), uploadAgreementDocuments, updateAgreement);
+
 // GET /condominium/agreements/:id
 router.get('/agreements/:id', authorizePermission('condo_agreements.view'), async (req, res) => {
   await ensureAgreementInitialPaymentSchema();
@@ -7105,7 +8356,8 @@ router.get('/agreements/:id', authorizePermission('condo_agreements.view'), asyn
              JOIN aliquot_payment_transactions tx ON tx.id=b.source_transaction_id
             WHERE ba.agreement_id=$1 ORDER BY ba.applied_at,ba.created_at`, [req.params.id]),
     query(`SELECT ipt.id,ipt.transaction_id AS "transactionId",ipt.amount::float AS amount,ipt.payment_date AS "paymentDate",
-                  tx.source_reference AS "sourceReference",tx.notes,tx.proof_url AS "proofUrl",tx.proof_public_id AS "proofPublicId",tx.created_at AS "createdAt",
+                  CASE WHEN tx.source_reference LIKE 'CONVENIO_EXCEL:%' THEN NULL ELSE tx.source_reference END AS "sourceReference",
+                  tx.notes,tx.proof_url AS "proofUrl",tx.proof_public_id AS "proofPublicId",tx.created_at AS "createdAt",
                   COALESCE(allocations.items, '[]'::json) AS allocations
              FROM condo_payment_agreement_initial_payment_transactions ipt
              JOIN aliquot_payment_transactions tx ON tx.id=ipt.transaction_id
@@ -7173,6 +8425,126 @@ router.get('/agreements/:id', authorizePermission('condo_agreements.view'), asyn
     initialPaymentTransaction: initialPayment });
 });
 
+// Reconstruye la distribución FIFO de una aplicación concreta de cuota de
+// convenio sobre las alícuotas que originaron el convenio. La tabla de
+// aplicaciones guarda el monto aplicado a la cuota, pero no guarda una fila
+// por cada alícuota; por eso el detalle del pago debe derivarse aquí.
+async function getAgreementPeriodApplicationsForTransaction(transactionId, agreementApplications) {
+  const agreementIds = [...new Set((agreementApplications || [])
+    .map(application => application.agreementId)
+    .filter(Boolean))];
+  if (!agreementIds.length) return new Map();
+
+  const [periodsResult, initialAllocationsResult, applicationsResult] = await Promise.all([
+    query(
+      `SELECT gap.agreement_id AS "agreementId",
+              gap.id,
+              gap.payment_id AS "paymentId",
+              gap.amount::float AS "totalAmount",
+              cep.month,
+              cep.year,
+              cep.period_concept AS "periodConcept"
+         FROM condo_payment_agreement_periods gap
+         JOIN aliquot_payments ap ON ap.id = gap.payment_id
+         JOIN condo_expense_periods cep ON cep.id = ap.period_id
+        WHERE gap.agreement_id = ANY($1::varchar[])
+        ORDER BY gap.agreement_id, cep.year, cep.month, gap.id`,
+      [agreementIds],
+    ),
+    query(
+      `SELECT ipt.agreement_id AS "agreementId",
+              ipa.payment_id AS "paymentId",
+              COALESCE(SUM(ipa.amount), 0)::float AS amount
+         FROM condo_payment_agreement_initial_payment_allocations ipa
+         JOIN condo_payment_agreement_initial_payment_transactions ipt
+           ON ipt.id = ipa.initial_payment_transaction_id
+        WHERE ipt.agreement_id = ANY($1::varchar[])
+        GROUP BY ipt.agreement_id, ipa.payment_id`,
+      [agreementIds],
+    ),
+    query(
+      `SELECT aa.id,
+              aa.transaction_id AS "transactionId",
+              aa.installment_id AS "installmentId",
+              aa.amount::float AS amount,
+              aa.payment_date AS "paymentDate",
+              i.agreement_id AS "agreementId",
+              i.installment_no AS "installmentNo"
+         FROM condo_payment_agreement_applications aa
+         JOIN condo_payment_agreement_installments i ON i.id = aa.installment_id
+        WHERE i.agreement_id = ANY($1::varchar[])
+        ORDER BY i.agreement_id, i.installment_no, aa.created_at, aa.id`,
+      [agreementIds],
+    ),
+  ]);
+
+  const initialAmountsByAgreementAndPayment = new Map();
+  for (const allocation of initialAllocationsResult.rows) {
+    initialAmountsByAgreementAndPayment.set(
+      `${allocation.agreementId}:${allocation.paymentId}`,
+      Number(allocation.amount || 0),
+    );
+  }
+
+  const periodsByAgreement = new Map();
+  for (const period of periodsResult.rows) {
+    const periods = periodsByAgreement.get(period.agreementId) || [];
+    periods.push({
+      ...period,
+      totalAmount: roundMoney(Number(period.totalAmount || 0)),
+      remainingAmount: roundMoney(Math.max(
+        0,
+        Number(period.totalAmount || 0) - Number(
+          initialAmountsByAgreementAndPayment.get(`${period.agreementId}:${period.paymentId}`) || 0,
+        ),
+      )),
+    });
+    periodsByAgreement.set(period.agreementId, periods);
+  }
+
+  // Las aplicaciones se crean FIFO por cuota. Consumirlas en ese mismo orden
+  // permite conocer exactamente qué parte de cada alícuota cubrió cada pago.
+  const applicationsById = new Map();
+  for (const application of applicationsResult.rows) {
+    let remainingApplication = roundMoney(Number(application.amount || 0));
+    const periodApplications = [];
+    const periods = periodsByAgreement.get(application.agreementId) || [];
+
+    for (const period of periods) {
+      if (remainingApplication <= 0.01) break;
+      if (period.remainingAmount <= 0.01) continue;
+
+      const coveredAmount = roundMoney(Math.min(remainingApplication, period.remainingAmount));
+      period.remainingAmount = roundMoney(period.remainingAmount - coveredAmount);
+      remainingApplication = roundMoney(remainingApplication - coveredAmount);
+      periodApplications.push({
+        id: `${application.id}:${period.id}`,
+        applicationId: application.id,
+        periodId: period.id,
+        paymentId: period.paymentId,
+        month: period.month,
+        year: period.year,
+        periodConcept: period.periodConcept,
+        amount: coveredAmount,
+        totalAmount: period.totalAmount,
+        status: period.remainingAmount <= 0.01 ? 'PAID' : 'PARTIAL',
+      });
+    }
+
+    applicationsById.set(application.id, {
+      transactionId: application.transactionId,
+      periodApplications,
+    });
+  }
+
+  const result = new Map();
+  for (const application of agreementApplications || []) {
+    const allocation = applicationsById.get(application.id);
+    result.set(application.id, allocation?.periodApplications || []);
+  }
+  return result;
+}
+
 // POST /condominium/agreements/:id/apply-balance — aplica saldo a favor ya
 // recibido a las cuotas del convenio. Es una aplicación financiera, no un
 // nuevo registro de pago ni un comprobante adicional.
@@ -7194,6 +8566,126 @@ router.post('/agreements/:id/apply-balance', authorizePermission('condo_agreemen
     });
     await client.query('COMMIT');
     success(res, result, 201, 'Saldo a favor aplicado al convenio');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+});
+
+// POST /condominium/agreements/import-excel
+// Importa convenios desde el Excel de detalle y las cuotas estructuradas que
+// fueron transcritas de sus tablas. Las imágenes no forman parte del request.
+router.post('/agreements/import-excel', authorizeAnyPermission('condo_owners.import', 'condo_agreements.create'), (req, res, next) => {
+  uploadExcel(req, res, (err) => {
+    if (err) return next(err);
+    validateParsedInput(req, res, next);
+  });
+}, async (req, res) => {
+  if (!req.file) throw new AppError('El archivo Excel es obligatorio.', 400);
+  await ensureCondoBrandingConfigSchema();
+  await ensureAgreementInitialPaymentSchema();
+
+  const fileHash = crypto.createHash('sha256').update(req.file.buffer).digest('hex').slice(0, 24);
+  const rawPayload = agreementImportPayloadSchema.parse({
+    ...req.body,
+    sourceReference: req.body.sourceReference || `CONVENIO_EXCEL:${fileHash}`,
+  });
+  const sourceReference = rawPayload.sourceReference.startsWith('CONVENIO_EXCEL:')
+    ? rawPayload.sourceReference.slice(15)
+    : rawPayload.sourceReference;
+  if (!sourceReference) throw new AppError('La referencia de importación no puede estar vacía.', 400);
+
+  const plan = await buildAgreementImportPlan({
+    fileBuffer: req.file.buffer,
+    fileName: req.file.originalname,
+    tables: rawPayload.tables,
+    sourceReference,
+    userId: req.user.id,
+  });
+
+  const previewOwners = plan.owners.map(owner => ({
+    ownerId: owner.ownerId,
+    unitNumber: owner.unitNumber,
+    ownerName: owner.ownerName,
+    fixedFee: owner.fixedFee,
+    agreement: {
+      ...owner.agreement,
+      installments: owner.agreement.installments,
+    },
+    ownerMoraBefore: owner.ownerMoraBefore,
+    ownerMoraAfter: roundMoney(owner.ownerMoraBefore + owner.moraToAdd),
+    moraToAdd: owner.moraToAdd,
+    periods: owner.periods.map(period => ({
+      month: Number(period.monthKey.slice(5, 7)),
+      year: Number(period.monthKey.slice(0, 4)),
+      monthKey: period.monthKey,
+      category: period.category,
+      amount: period.amount,
+      periodId: period.periodId,
+      periodStatus: period.periodStatus,
+      paymentStatus: period.paymentStatus,
+      willCreate: !period.periodId,
+      paymentAction: period.paymentAction,
+      historical: period.monthKey < agreementImportMonthStart(plan.operationStartDate),
+    })),
+    initialPayment: owner.initialPayment ? {
+      ...owner.initialPayment,
+      paymentType: 'AGREEMENT_INITIAL',
+      appliesTo: 'AGREEMENT_PERIODS_FIFO',
+      allocations: previewImportedAgreementInitialPaymentAllocations(owner),
+    } : null,
+    realPayments: [
+      ...(owner.initialPayment ? [{
+        ...owner.initialPayment,
+        paymentType: 'AGREEMENT_INITIAL',
+        appliesTo: 'AGREEMENT_PERIODS_FIFO',
+        allocations: previewImportedAgreementInitialPaymentAllocations(owner),
+      }] : []),
+      ...owner.payments.map((payment, index) => ({
+        ...payment,
+        paymentType: 'AGREEMENT_INSTALLMENT',
+        installmentPaymentOrder: index + 1,
+        appliesTo: 'INSTALLMENTS_FIFO',
+      })),
+    ],
+    totals: owner.totals,
+  }));
+  const preview = {
+    preview: true,
+    inserted: false,
+    requiresConfirmation: true,
+    fileName: plan.fileName,
+    sourceReference: plan.sourceReference,
+    operationStartDate: plan.operationStartDate,
+    currentPeriodsEndMonth: plan.currentPeriodsEndMonth,
+    owners: previewOwners,
+    totals: plan.totals,
+  };
+
+  if (!rawPayload.confirm) {
+    return success(res, preview, 200, 'Vista previa generada; no se modificó nada. Reenvía el mismo multipart con confirm=true.');
+  }
+
+  const client = await getClient();
+  try {
+    await client.query('BEGIN');
+    const resultOwners = await executeAgreementImportPlan(client, plan, req.user.id);
+    await client.query('COMMIT');
+    invalidateCondoConfigCache();
+    invalidateCondoPeriodsCache();
+    return success(res, {
+      preview: false,
+      inserted: true,
+      requiresConfirmation: false,
+      fileName: plan.fileName,
+      sourceReference: plan.sourceReference,
+      operationStartDate: plan.operationStartDate,
+      currentPeriodsEndMonth: plan.currentPeriodsEndMonth,
+      owners: resultOwners,
+      totals: plan.totals,
+    }, 201, 'Convenios, períodos y pagos importados correctamente.');
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
@@ -7259,11 +8751,13 @@ async function createAgreement(req, res, { withInitialPayment = false } = {}) {
     }
     const agreementId = newId();
     const agreementNumber = data.agreementNumber;
+    const documentRegisteredAt = new Date();
     uploadedDocument = await uploadToCloudinary(
       notarizedDocument.buffer,
-      agreementDocumentFolder(owner.rows[0].unit_number, agreementNumber),
+      agreementDocumentFolder(owner.rows[0].unit_number),
       notarizedDocument.mimetype,
-      agreementDocumentFilename(owner.rows[0].unit_number, agreementNumber)
+      agreementDocumentFilename(owner.rows[0].unit_number, documentRegisteredAt),
+      { publicId: agreementDocumentPublicId(owner.rows[0].unit_number, documentRegisteredAt) }
     );
     if (withInitialPayment && initialPaymentProof) {
       uploadedInitialProof = await uploadToCloudinary(
@@ -7688,10 +9182,12 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
   if (filters.ownerId) { params.push(filters.ownerId); conditions.push(`tx.owner_id = $${params.length}`); }
   if (filters.dateFrom) { params.push(filters.dateFrom); conditions.push(`tx.payment_date >= $${params.length}`); }
   if (filters.dateTo) { params.push(filters.dateTo); conditions.push(`tx.payment_date <= $${params.length}`); }
-  // Los pagos importados/anteriores al inicio operativo son únicamente
-  // históricos y no deben alimentar el listado de pagos registrados.
+  // Los pagos históricos anteriores al inicio operativo son únicamente
+  // históricos y no deben alimentar el listado de pagos registrados. Los
+  // pagos reales importados desde convenios sí deben ser visibles.
   conditions.push(`(
     (cfg.operation_start_date IS NOT NULL AND tx.payment_date >= cfg.operation_start_date)
+    OR tx.source_reference LIKE 'CONVENIO_EXCEL:%'
     OR (cfg.operation_start_date IS NULL AND tx.data_origin <> 'LEGACY')
   )`);
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -7708,6 +9204,7 @@ router.get('/payment-transactions', authorizePermission('condo_reports.view'), a
             GREATEST(0, tx.amount - COALESCE(period_alloc.amount_for_period, 0) - COALESCE(period_alloc.amount_for_mora, direct_mora.amount_for_mora, 0) - COALESCE(agreement_alloc.amount_for_agreement, 0) - COALESCE(initial_agreement.amount, 0) - COALESCE(balance_alloc.amount_for_balance, 0))::float AS "unappliedAmount",
             tx.payment_date AS "paymentDate", tx.payment_method AS "paymentMethod", tx.proof_url AS "proofUrl", tx.proof_public_id AS "proofPublicId", tx.notes,
             tx.source_type AS "sourceType", tx.source_reference AS "sourceReference", tx.owner_payment_request_id AS "ownerPaymentRequestId", tx.registered_by AS "registeredBy", u.email AS "registeredByEmail",
+            tx.source_reference LIKE 'CONVENIO_EXCEL:%' AS "isHistoricalAgreement",
             tx.billing_profile_id AS "billingProfileId", tx.billing_profile_type AS "billingProfileType",
             tx.billing_identification_type AS "billingIdentificationType", tx.billing_identification_number AS "billingIdentificationNumber",
             tx.billing_name AS "billingName", tx.billing_email AS "billingEmail", tx.billing_phone AS "billingPhone", tx.billing_address AS "billingAddress",
@@ -7763,6 +9260,7 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
   const conditions = ['tx.id = $1'];
   conditions.push(`(
     (cfg.operation_start_date IS NOT NULL AND tx.payment_date >= cfg.operation_start_date)
+    OR tx.source_reference LIKE 'CONVENIO_EXCEL:%'
     OR (cfg.operation_start_date IS NULL AND tx.data_origin <> 'LEGACY')
   )`);
   if (filters.ownerId) {
@@ -7808,9 +9306,10 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
        tx.payment_method AS "paymentMethod",
        tx.proof_url AS "proofUrl",
        tx.proof_public_id AS "proofPublicId",
-	       tx.notes,
+       tx.notes,
        tx.source_type AS "sourceType",
        tx.source_reference AS "sourceReference",
+       tx.source_reference LIKE 'CONVENIO_EXCEL:%' AS "isHistoricalAgreement",
        tx.billing_profile_id AS "billingProfileId",
        tx.billing_profile_type AS "billingProfileType",
        tx.billing_identification_type AS "billingIdentificationType",
@@ -8017,6 +9516,17 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
     legacyNotice: row.isLegacy ? LEGACY_DATA_NOTICE : null,
   }));
 
+  if (!rowsWithOriginNotice[0]) throw new AppError('Pago no encontrado', 404);
+  const agreementPeriodApplications = await getAgreementPeriodApplicationsForTransaction(
+    req.params.transactionId,
+    rowsWithOriginNotice[0].agreementApplications,
+  );
+  rowsWithOriginNotice[0].agreementApplications = (rowsWithOriginNotice[0].agreementApplications || [])
+    .map(application => ({
+      ...application,
+      periodApplications: agreementPeriodApplications.get(application.id) || [],
+    }));
+
   const summary = rowsWithOriginNotice.reduce((acc, row) => {
     acc.totalAmount += Number(row.amount || 0);
     acc.totalForPeriod += Number(row.amountForPeriod || 0);
@@ -8027,7 +9537,6 @@ router.get('/payment-transactions/:transactionId', authorizePermission('condo_re
     return acc;
   }, { totalAmount: 0, totalForPeriod: 0, totalForMora: 0, totalForAgreement: 0, totalForBalance: 0, totalUnapplied: 0 });
 
-  if (!rowsWithOriginNotice[0]) throw new AppError('Pago no encontrado', 404);
   success(res, rowsWithOriginNotice[0]);
 });
 
@@ -9986,6 +11495,7 @@ const paymentSourceLabel = (sourceType) => (
 function safePaymentSourceReference(sourceReference) {
   if (!sourceReference) return sourceReference;
   const value = String(sourceReference);
+  if (/^CONVENIO_EXCEL:/i.test(value)) return null;
   const annualDiscount = value.match(/^ANNUAL_DISCOUNT:([^:]+)(?::[^:]+)?$/i);
   return annualDiscount ? `ANNUAL_DISCOUNT:${annualDiscount[1]}` : sourceReference;
 }
@@ -11712,6 +13222,326 @@ router.post('/delete-owner-periods', authorizeAnyPermission('condo_owners.delete
       transactionsDeleted: deletedTransactions,
       moraAmount,
     }, 200, 'Asignaciones de períodos del propietario eliminadas correctamente');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+});
+
+// POST /condominium/agreements/cleanup-owner
+// Limpia la información financiera de una unidad sin eliminar el período
+// global. Está pensado para revertir una importación completa de convenios:
+// asignaciones de alícuotas, mora, convenios, cuotas, pagos reales y saldos
+// generados para el propietario.
+router.post('/agreements/cleanup-owner', authorizePermission('condo_owners.delete'), async (req, res) => {
+  await ensureResidentFinancialSchemas();
+
+  const data = cleanupOwnerFinancialDataPayloadSchema.parse(req.body);
+  const ownerRes = await query(
+    'SELECT id, unit_number, name, mora_amount::float AS mora_amount FROM condo_owners WHERE unit_number = $1',
+    [data.unitNumber]
+  );
+  const owner = ownerRes.rows[0];
+  if (!owner) throw new AppError(`Propietario no encontrado: ${data.unitNumber}`, 404);
+
+  const summary = await getOwnerFinancialCleanupSummary(query, owner.id);
+  const preview = {
+    unitNumber: owner.unit_number,
+    ownerId: owner.id,
+    ownerName: owner.name,
+    currentMoraAmount: Number(owner.mora_amount || 0),
+    moraAmountAfterCleanup: 0,
+    warning: 'Se eliminarán los registros financieros de esta unidad. Los períodos globales del condominio no se eliminarán.',
+    ...summary,
+  };
+
+  if (!data.confirm) {
+    return success(res, {
+      preview: true,
+      deleted: false,
+      requiresConfirmation: true,
+      ...preview,
+    }, 200, 'Vista previa generada; no se eliminó nada. Reenvía el mismo JSON con confirm=true');
+  }
+
+  if (summary.periodsCount === 0 && summary.paymentsCount === 0 && summary.agreementsCount === 0 &&
+      summary.transactionsCount === 0 && summary.moraRecordsCount === 0) {
+    throw new AppError(`El predio ${owner.unit_number} no tiene registros financieros para limpiar.`, 400);
+  }
+
+  const client = await getClient();
+  const proofPublicIds = [];
+  const deleted = {};
+
+  try {
+    await client.query('BEGIN');
+
+    const lockedOwnerRes = await client.query(
+      'SELECT id, unit_number FROM condo_owners WHERE id = $1 FOR UPDATE',
+      [owner.id]
+    );
+    if (!lockedOwnerRes.rows[0]) throw new AppError(`Propietario no encontrado: ${data.unitNumber}`, 404);
+
+    await client.query(`
+      CREATE TEMP TABLE _cleanup_owner_period_ids (id VARCHAR(36) PRIMARY KEY) ON COMMIT DROP;
+      CREATE TEMP TABLE _cleanup_owner_payment_ids (id VARCHAR(36) PRIMARY KEY) ON COMMIT DROP;
+      CREATE TEMP TABLE _cleanup_owner_record_ids (id VARCHAR(36) PRIMARY KEY) ON COMMIT DROP;
+      CREATE TEMP TABLE _cleanup_owner_mora_ids (id VARCHAR(36) PRIMARY KEY) ON COMMIT DROP;
+      CREATE TEMP TABLE _cleanup_owner_transaction_ids (id VARCHAR(36) PRIMARY KEY) ON COMMIT DROP;
+      CREATE TEMP TABLE _cleanup_owner_agreement_ids (id VARCHAR(36) PRIMARY KEY) ON COMMIT DROP;
+      CREATE TEMP TABLE _cleanup_owner_advance_ids (id VARCHAR(36) PRIMARY KEY) ON COMMIT DROP;
+      CREATE TEMP TABLE _cleanup_owner_discount_ids (id VARCHAR(36) PRIMARY KEY) ON COMMIT DROP;
+      CREATE TEMP TABLE _cleanup_owner_balance_ids (id VARCHAR(36) PRIMARY KEY) ON COMMIT DROP;
+    `);
+
+    await client.query(`
+      INSERT INTO _cleanup_owner_period_ids (id)
+      SELECT period_id FROM condo_period_fixed_fees WHERE owner_id = $1
+      UNION
+      SELECT period_id FROM aliquot_payments WHERE owner_id = $1
+      UNION
+      SELECT period_id FROM aliquot_payment_records WHERE owner_id = $1
+    `, [owner.id]);
+    await client.query(`
+      INSERT INTO _cleanup_owner_payment_ids (id)
+      SELECT id FROM aliquot_payments WHERE owner_id = $1
+      UNION
+      SELECT gap.payment_id
+      FROM condo_payment_agreement_periods gap
+      JOIN condo_payment_agreements ga ON ga.id = gap.agreement_id
+      WHERE ga.owner_id = $1
+    `, [owner.id]);
+    await client.query(`
+      INSERT INTO _cleanup_owner_agreement_ids (id)
+      SELECT id FROM condo_payment_agreements WHERE owner_id = $1
+    `, [owner.id]);
+    await client.query(`
+      INSERT INTO _cleanup_owner_record_ids (id)
+      SELECT DISTINCT pr.id
+      FROM aliquot_payment_records pr
+      WHERE pr.owner_id = $1
+         OR pr.payment_id IN (SELECT id FROM _cleanup_owner_payment_ids)
+         OR pr.period_id IN (SELECT id FROM _cleanup_owner_period_ids)
+    `, [owner.id]);
+    await client.query(`
+      INSERT INTO _cleanup_owner_mora_ids (id)
+      SELECT DISTINCT mr.id
+      FROM mora_payment_records mr
+      WHERE mr.owner_id = $1
+         OR mr.aliquot_payment_id IN (SELECT id FROM _cleanup_owner_payment_ids)
+         OR mr.aliquot_payment_record_id IN (SELECT id FROM _cleanup_owner_record_ids)
+    `, [owner.id]);
+    await client.query(`
+      INSERT INTO _cleanup_owner_transaction_ids (id)
+      SELECT id FROM aliquot_payment_transactions WHERE owner_id = $1
+      UNION
+      SELECT transaction_id FROM aliquot_payment_records
+      WHERE id IN (SELECT id FROM _cleanup_owner_record_ids) AND transaction_id IS NOT NULL
+      UNION
+      SELECT transaction_id FROM mora_payment_records
+      WHERE id IN (SELECT id FROM _cleanup_owner_mora_ids) AND transaction_id IS NOT NULL
+      UNION
+      SELECT aa.transaction_id
+      FROM condo_payment_agreement_applications aa
+      JOIN condo_payment_agreement_installments ai ON ai.id = aa.installment_id
+      WHERE ai.agreement_id IN (SELECT id FROM _cleanup_owner_agreement_ids)
+      UNION
+      SELECT transaction_id
+      FROM condo_payment_agreement_initial_payment_transactions
+      WHERE agreement_id IN (SELECT id FROM _cleanup_owner_agreement_ids)
+    `, [owner.id]);
+    await client.query(`
+      INSERT INTO _cleanup_owner_advance_ids (id)
+      SELECT id FROM condo_advance_payments WHERE owner_id = $1
+      UNION
+      SELECT advance_payment_id
+      FROM condo_advance_payment_details
+      WHERE payment_id IN (SELECT id FROM _cleanup_owner_payment_ids)
+    `, [owner.id]);
+    await client.query(`
+      INSERT INTO _cleanup_owner_discount_ids (id)
+      SELECT id FROM condo_discount_configurations WHERE owner_id = $1
+      UNION
+      SELECT configuration_id
+      FROM condo_discount_configuration_details
+      WHERE payment_id IN (SELECT id FROM _cleanup_owner_payment_ids)
+    `, [owner.id]);
+    await client.query(`
+      INSERT INTO _cleanup_owner_balance_ids (id)
+      SELECT id FROM condo_owner_balances WHERE owner_id = $1
+      UNION
+      SELECT balance_id
+      FROM condo_owner_balance_applications
+      WHERE payment_id IN (SELECT id FROM _cleanup_owner_payment_ids)
+      UNION
+      SELECT id
+      FROM condo_owner_balances
+      WHERE source_transaction_id IN (SELECT id FROM _cleanup_owner_transaction_ids)
+    `, [owner.id]);
+
+    const proofsRes = await client.query(`
+      SELECT proof_public_id FROM aliquot_payments
+      WHERE id IN (SELECT id FROM _cleanup_owner_payment_ids) AND proof_public_id IS NOT NULL
+      UNION
+      SELECT proof_public_id FROM aliquot_payment_records
+      WHERE id IN (SELECT id FROM _cleanup_owner_record_ids) AND proof_public_id IS NOT NULL
+      UNION
+      SELECT proof_public_id FROM mora_payment_records
+      WHERE id IN (SELECT id FROM _cleanup_owner_mora_ids) AND proof_public_id IS NOT NULL
+      UNION
+      SELECT proof_public_id FROM aliquot_payment_transactions
+      WHERE id IN (SELECT id FROM _cleanup_owner_transaction_ids) AND proof_public_id IS NOT NULL
+      UNION
+      SELECT proof_public_id FROM owner_payment_requests
+      WHERE owner_id = $1 AND proof_public_id IS NOT NULL
+    `, [owner.id]);
+    proofPublicIds.push(...proofsRes.rows.map(row => row.proof_public_id).filter(Boolean));
+
+    const deleteRows = async (key, sql, params = []) => {
+      const result = await client.query(sql, params);
+      deleted[key] = result.rowCount || 0;
+    };
+
+    // Eliminar primero las tablas hijas que tienen restricciones RESTRICT.
+    await deleteRows('agreementInitialPaymentAllocations', `
+      DELETE FROM condo_payment_agreement_initial_payment_allocations
+      WHERE initial_payment_transaction_id IN (
+        SELECT id FROM condo_payment_agreement_initial_payment_transactions
+        WHERE agreement_id IN (SELECT id FROM _cleanup_owner_agreement_ids)
+      )
+      OR payment_id IN (SELECT id FROM _cleanup_owner_payment_ids)
+    `);
+    await deleteRows('agreementInitialPaymentTransactions', `
+      DELETE FROM condo_payment_agreement_initial_payment_transactions
+      WHERE agreement_id IN (SELECT id FROM _cleanup_owner_agreement_ids)
+    `);
+    await deleteRows('agreementBalanceApplications', `
+      DELETE FROM condo_payment_agreement_balance_applications
+      WHERE agreement_id IN (SELECT id FROM _cleanup_owner_agreement_ids)
+         OR balance_id IN (SELECT id FROM _cleanup_owner_balance_ids)
+    `);
+    await deleteRows('agreementInitialBalanceApplications', `
+      DELETE FROM condo_payment_agreement_initial_balance_applications
+      WHERE agreement_id IN (SELECT id FROM _cleanup_owner_agreement_ids)
+         OR balance_id IN (SELECT id FROM _cleanup_owner_balance_ids)
+    `);
+    await deleteRows('agreementApplications', `
+      DELETE FROM condo_payment_agreement_applications
+      WHERE installment_id IN (
+        SELECT id FROM condo_payment_agreement_installments
+        WHERE agreement_id IN (SELECT id FROM _cleanup_owner_agreement_ids)
+      )
+    `);
+    await deleteRows('agreementPeriods', `
+      DELETE FROM condo_payment_agreement_periods
+      WHERE agreement_id IN (SELECT id FROM _cleanup_owner_agreement_ids)
+    `);
+    await deleteRows('agreementInstallments', `
+      DELETE FROM condo_payment_agreement_installments
+      WHERE agreement_id IN (SELECT id FROM _cleanup_owner_agreement_ids)
+    `);
+
+    await deleteRows('discountReservationApplications', `
+      DELETE FROM condo_discount_configuration_reservation_applications
+      WHERE detail_id IN (
+        SELECT id FROM condo_discount_configuration_details
+        WHERE configuration_id IN (SELECT id FROM _cleanup_owner_discount_ids)
+           OR payment_id IN (SELECT id FROM _cleanup_owner_payment_ids)
+      )
+      OR reservation_id IN (
+        SELECT id FROM condo_discount_configuration_reservations
+        WHERE configuration_id IN (SELECT id FROM _cleanup_owner_discount_ids)
+           OR balance_id IN (SELECT id FROM _cleanup_owner_balance_ids)
+      )
+    `);
+    await deleteRows('discountDetails', `
+      DELETE FROM condo_discount_configuration_details
+      WHERE configuration_id IN (SELECT id FROM _cleanup_owner_discount_ids)
+         OR payment_id IN (SELECT id FROM _cleanup_owner_payment_ids)
+    `);
+    await deleteRows('discountReservations', `
+      DELETE FROM condo_discount_configuration_reservations
+      WHERE configuration_id IN (SELECT id FROM _cleanup_owner_discount_ids)
+         OR balance_id IN (SELECT id FROM _cleanup_owner_balance_ids)
+    `);
+    await deleteRows('discountConfigurations', `
+      DELETE FROM condo_discount_configurations
+      WHERE id IN (SELECT id FROM _cleanup_owner_discount_ids)
+    `);
+
+    await deleteRows('advancePaymentDetails', `
+      DELETE FROM condo_advance_payment_details
+      WHERE advance_payment_id IN (SELECT id FROM _cleanup_owner_advance_ids)
+         OR payment_id IN (SELECT id FROM _cleanup_owner_payment_ids)
+    `);
+    await deleteRows('advancePayments', `
+      DELETE FROM condo_advance_payments
+      WHERE id IN (SELECT id FROM _cleanup_owner_advance_ids)
+    `);
+
+    await deleteRows('ownerBalanceApplications', `
+      DELETE FROM condo_owner_balance_applications
+      WHERE balance_id IN (SELECT id FROM _cleanup_owner_balance_ids)
+         OR payment_id IN (SELECT id FROM _cleanup_owner_payment_ids)
+    `);
+    await deleteRows('ownerBalances', `
+      DELETE FROM condo_owner_balances
+      WHERE id IN (SELECT id FROM _cleanup_owner_balance_ids)
+    `);
+
+    await deleteRows('paymentRequests', `DELETE FROM owner_payment_requests WHERE owner_id = $1`, [owner.id]);
+    await deleteRows('moraRecords', `
+      DELETE FROM mora_payment_records
+      WHERE id IN (SELECT id FROM _cleanup_owner_mora_ids)
+    `);
+    await deleteRows('paymentRecords', `
+      DELETE FROM aliquot_payment_records
+      WHERE id IN (SELECT id FROM _cleanup_owner_record_ids)
+    `);
+    await deleteRows('aliquotPayments', `
+      DELETE FROM aliquot_payments
+      WHERE id IN (SELECT id FROM _cleanup_owner_payment_ids)
+    `);
+    await deleteRows('fixedFees', `
+      DELETE FROM condo_period_fixed_fees
+      WHERE owner_id = $1
+    `, [owner.id]);
+    await deleteRows('transactions', `
+      DELETE FROM aliquot_payment_transactions
+      WHERE id IN (SELECT id FROM _cleanup_owner_transaction_ids)
+    `);
+    await deleteRows('bankMovementPatterns', `
+      DELETE FROM condo_bank_movement_patterns
+      WHERE owner_id = $1
+    `, [owner.id]);
+    await deleteRows('agreements', `
+      DELETE FROM condo_payment_agreements
+      WHERE id IN (SELECT id FROM _cleanup_owner_agreement_ids)
+    `);
+
+    await client.query(
+      `UPDATE condo_owners SET mora_amount = 0, updated_by = $1 WHERE id = $2`,
+      [req.user.id, owner.id]
+    );
+
+    await client.query('COMMIT');
+    invalidateCondoConfigCache();
+    invalidateCondoPeriodsCache();
+
+    for (const publicId of [...new Set(proofPublicIds)]) {
+      try { await deleteProofIfUnreferenced(publicId); } catch (_) { /* best-effort */ }
+    }
+
+    return success(res, {
+      preview: false,
+      deleted: true,
+      unitNumber: owner.unit_number,
+      ownerId: owner.id,
+      moraAmount: 0,
+      ...deleted,
+    }, 200, 'Información financiera del predio eliminada correctamente');
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -13708,5 +15538,9 @@ router.get('/reports/balance/pdf', authorizePermission('condo_reports.download_p
   res.set('Content-Disposition', `attachment; filename="balance-${year || 'todo'}.pdf"`);
   res.send(buf);
 });
+
+// Se registra al final para no capturar rutas POST específicas como
+// /agreements/cleanup-owner o /agreements/import-excel.
+router.post('/agreements/:id', authorizePermission('condo_agreements.create'), uploadAgreementDocuments, updateAgreement);
 
 module.exports = router;

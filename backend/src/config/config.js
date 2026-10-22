@@ -15,12 +15,25 @@ const awsSesRegion = cleanEnv(process.env.AWS_SES_REGION || process.env.EMAIL_SE
 const awsSesDomain = cleanEnv(process.env.AWS_SES_DOMAIN || process.env.EMAIL_SES_DOMAIN, 'nubbik.com');
 const awsSesFromLocalPart = process.env.AWS_SES_FROM_LOCAL_PART;
 const awsSesFromAddress = `${awsSesFromLocalPart}@${awsSesDomain}`;
-const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:4200';
-const frontendOrigins = frontendUrl
-  .split(',')
-  .map(value => cleanEnv(value))
-  .filter(Boolean)
-  .map(value => new URL(value).origin);
+const configuredFrontendOrigins = [...new Set(
+  [process.env.FRONTEND_URL, process.env.CORS_ORIGIN]
+    .filter(Boolean)
+    .flatMap(value => String(value).split(','))
+    .map(value => cleanEnv(value))
+    .filter(value => value && value !== '*')
+)]
+  .map(value => {
+    try {
+      return new URL(value).origin;
+    } catch (_) {
+      return null;
+    }
+  })
+  .filter(Boolean);
+const frontendUrl = configuredFrontendOrigins[0] || 'http://localhost:4200';
+const frontendOrigins = [...new Set(
+  configuredFrontendOrigins.length ? configuredFrontendOrigins : [frontendUrl]
+)];
 const trustProxy = cleanEnv(process.env.TRUST_PROXY, '');
 const positiveIntEnv = (name, fallback) => {
   const parsed = parseInt(process.env[name] || fallback, 10);
@@ -81,6 +94,7 @@ const config = {
     apiKey: process.env.CLOUDINARY_API_KEY || '',
     apiSecret: process.env.CLOUDINARY_API_SECRET || '',
     folder: cleanEnv(process.env.CLOUDINARY_FOLDER, 'condominio'),
+    agreementsFolder: cleanEnv(process.env.CLOUDINARY_AGREEMENTS_FOLDER, 'vicrieel'),
   },
 
   // El navegador siempre consume este backend; aquí se configura el servicio

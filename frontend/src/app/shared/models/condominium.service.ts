@@ -73,6 +73,28 @@ export interface AprovicPeriodsImportResult {
   periodsApproved?: number;
 }
 
+export interface AgreementImportInstallmentInput {
+  installmentNo?: number;
+  dueDate: string;
+  amount: number;
+}
+
+export interface AgreementImportTableInput {
+  unitNumber: string;
+  installments: AgreementImportInstallmentInput[];
+}
+
+export interface AgreementImportResult {
+  preview: boolean;
+  inserted: boolean;
+  requiresConfirmation: boolean;
+  fileName: string;
+  sourceReference: string;
+  operationStartDate: string;
+  owners: Array<Record<string, unknown>>;
+  totals: Record<string, number>;
+}
+
 @Injectable({ providedIn: 'root' })
 export class CondominiumService extends ApiService {
   private configRequest$?: Observable<CondoConfig>;
@@ -204,6 +226,14 @@ export class CondominiumService extends ApiService {
     return this.get('/condominium/agreements', filters);
   }
   getAgreement(id: string): Observable<PaymentAgreement> { return this.get(`/condominium/agreements/${id}`); }
+  updateAgreement(id: string, agreementNumber: string, notarizedDocument?: File | null): Observable<{
+    id: string; agreementNumber: string; notarizedDocumentUrl?: string | null; notarizedDocumentPublicId?: string | null;
+  }> {
+    const formData = new FormData();
+    formData.append('agreementNumber', agreementNumber);
+    if (notarizedDocument) formData.append('notarizedDocument', notarizedDocument);
+    return this.postFormData(`/condominium/agreements/${id}`, formData);
+  }
   applyAgreementBalance(id: string, amount: number): Observable<{
     applications: Array<{ id: string; installmentId: string; balanceId: string; amount: number }>;
     balanceUsed: number; remainingBalance: number;
@@ -243,6 +273,19 @@ export class CondominiumService extends ApiService {
       if (initialPayment.proof) formData.append('initialPaymentProof', initialPayment.proof);
     }
     return this.postFormData(initialPayment ? '/condominium/agreements/with-initial-payment' : '/condominium/agreements', formData);
+  }
+  importAgreementsFromExcel(
+    file: File,
+    tables: AgreementImportTableInput[],
+    confirm = false,
+    sourceReference?: string,
+  ): Observable<AgreementImportResult> {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('tables', JSON.stringify(tables));
+    formData.append('confirm', String(confirm));
+    if (sourceReference) formData.append('sourceReference', sourceReference);
+    return this.postFormData<AgreementImportResult>('/condominium/agreements/import-excel', formData);
   }
   getAdvancePaymentOwnerContext(ownerId: string): Observable<AdvancePaymentOwnerContext> {
     return this.get(`/condominium/advance-payments/owner/${ownerId}`);

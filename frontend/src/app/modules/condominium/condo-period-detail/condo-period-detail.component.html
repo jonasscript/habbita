@@ -933,9 +933,6 @@
                     <strong class="block">{{ receiptTitle(receipt) }}</strong>
                     <span class="block text-sm text-color-secondary">{{ receipt.description || receipt.scan?.extractedData?.sender_name || 'Sin descripción' }}</span>
                     <span class="block text-xs text-color-secondary mt-1">{{ receiptSubtitle(receipt) }}</span>
-                    @if (receipt.movementReference) {
-                      <span class="block text-xs mt-1"><i class="pi pi-hashtag"></i> {{ receipt.movementReference }}</span>
-                    }
                     @if (receipt.matchReason) {
                       <span class="block text-xs mt-1"><i class="pi pi-search"></i> {{ receipt.matchReason }}</span>
                     }
@@ -1068,11 +1065,6 @@
             <span class="block text-sm text-color-secondary">
               {{ selectedCandidateReceipt.description || selectedCandidateReceipt.scan?.extractedData?.sender_name || 'Sin descripción' }}
             </span>
-            @if (selectedCandidateReceipt.movementReference) {
-              <span class="block text-xs text-color-secondary mt-1">
-                Referencia: {{ selectedCandidateReceipt.movementReference }}
-              </span>
-            }
           </div>
 
           <p-table [value]="selectedReceiptCandidateMatches" responsiveLayout="scroll" styleClass="p-datatable-sm">

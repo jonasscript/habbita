@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { Component, inject, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { ButtonModule } from 'primeng/button';
 import { DialogModule } from 'primeng/dialog';
 import { DropdownModule } from 'primeng/dropdown';
@@ -29,6 +30,7 @@ export class CondoAgreementsComponent implements OnInit {
   private svc = inject(CondominiumService);
   private auth = inject(AuthService);
   private toast = inject(MessageService);
+  private sanitizer = inject(DomSanitizer);
   agreements: PaymentAgreement[] = [];
   owners: CondoOwner[] = [];
   eligiblePeriods: PaymentAgreementEligiblePeriod[] = [];
@@ -36,9 +38,12 @@ export class CondoAgreementsComponent implements OnInit {
   selectedOwnerId = '';
   visible = false;
   detailVisible = false;
+  notarizedDocumentVisible = false;
+  editVisible = false;
   loading = false;
   loadingDetail = false;
   saving = false;
+  editing = false;
   applyingBalance = false;
   wizardStep = 0;
   planType: 'MONTHLY' | 'CUSTOM' = 'MONTHLY';
@@ -59,6 +64,10 @@ export class CondoAgreementsComponent implements OnInit {
   notes = '';
   installments: PaymentAgreementInstallment[] = [];
   detailAgreement: PaymentAgreement | null = null;
+  notarizedDocumentUrl: SafeResourceUrl | null = null;
+  editAgreement: PaymentAgreement | null = null;
+  editAgreementNumber = '';
+  editNotarizedDocument: File | null = null;
   showBalanceApplicationDialog = false;
   availableBalance = 0;
   balanceApplicationAmount: number | null = null;
@@ -123,6 +132,60 @@ export class CondoAgreementsComponent implements OnInit {
       error: err => {
         this.loadingDetail = false;
         this.toast.add({ severity: 'error', summary: 'No se pudo cargar el convenio', detail: err.error?.message || 'Intenta nuevamente.' });
+      },
+    });
+  }
+  openEdit(agreement: PaymentAgreement | null) {
+    if (!this.canCreate || !agreement) return;
+    this.editAgreement = agreement;
+    this.editAgreementNumber = agreement.agreementNumber;
+    this.editNotarizedDocument = null;
+    this.editVisible = true;
+  }
+  openNotarizedDocument() {
+    const url = this.detailAgreement?.notarizedDocumentUrl;
+    if (!url) return;
+    try {
+      const parsed = new URL(url, window.location.origin);
+      const isCloudinary = /(^|\.)cloudinary\.com$/i.test(parsed.hostname);
+      const isSameOrigin = parsed.origin === window.location.origin;
+      if (!['http:', 'https:'].includes(parsed.protocol) || (!isCloudinary && !isSameOrigin)) {
+        throw new Error('Documento no permitido');
+      }
+      this.notarizedDocumentUrl = this.sanitizer.bypassSecurityTrustResourceUrl(parsed.toString());
+      this.notarizedDocumentVisible = true;
+    } catch (_) {
+      this.toast.add({ severity: 'error', summary: 'Documento no disponible', detail: 'La URL del documento notarizado no es válida.' });
+    }
+  }
+  onEditNotarizedDocumentChange(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0] || null;
+    if (file && file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) {
+      this.editNotarizedDocument = null;
+      input.value = '';
+      this.toast.add({ severity: 'warn', summary: 'Archivo no válido', detail: 'Selecciona el documento notarizado en formato PDF.' });
+      return;
+    }
+    this.editNotarizedDocument = file;
+  }
+  saveEdit() {
+    if (!this.editAgreement || !this.editAgreementNumber.trim() || this.editing) return;
+    this.editing = true;
+    const agreement = this.editAgreement;
+    this.svc.updateAgreement(agreement.id, this.editAgreementNumber.trim(), this.editNotarizedDocument).subscribe({
+      next: updated => {
+        this.editing = false;
+        this.editVisible = false;
+        this.toast.add({ severity: 'success', summary: 'Convenio actualizado', detail: 'Se actualizaron únicamente el nombre y el documento notarizado.' });
+        this.load();
+        if (this.detailVisible && this.detailAgreement?.id === agreement.id) {
+          this.openDetail({ ...this.detailAgreement, agreementNumber: updated.agreementNumber, notarizedDocumentUrl: updated.notarizedDocumentUrl });
+        }
+      },
+      error: err => {
+        this.editing = false;
+        this.toast.add({ severity: 'error', summary: 'No se actualizó el convenio', detail: err.error?.message || 'Revisa la información e intenta nuevamente.' });
       },
     });
   }

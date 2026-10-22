@@ -513,6 +513,19 @@ export interface PaymentTransactionMoraApplication {
   debtCurrentPending?: number | null;
 }
 
+export interface PaymentTransactionAgreementPeriodApplication {
+  id: string;
+  applicationId?: string;
+  periodId: string;
+  paymentId: string;
+  month?: number | null;
+  year?: number | null;
+  periodConcept?: string | null;
+  amount: number;
+  totalAmount?: number | null;
+  status?: 'PAID' | 'PARTIAL' | 'PENDING' | string;
+}
+
 export interface AliquotPaymentTransaction {
   id: string;
   ownerId: string;
@@ -534,6 +547,7 @@ export interface AliquotPaymentTransaction {
   isAdvancePayment?: boolean;
   advancePayment?: AdvancePayment;
   sourceReference?: string | null;
+  isHistoricalAgreement?: boolean;
   ownerPaymentRequestId?: string | null;
   registeredBy?: string | null;
   registeredByEmail?: string | null;
@@ -551,7 +565,17 @@ export interface AliquotPaymentTransaction {
   legacyNotice?: string | null;
   periodApplications: PaymentTransactionPeriodApplication[];
   moraApplications: PaymentTransactionMoraApplication[];
-  agreementApplications?: Array<{ id: string; installmentId: string; agreementId: string; agreementNumber: string; installmentNo: number; dueDate: string; amount: number; pendingAmount?: number | null }>;
+  agreementApplications?: Array<{
+    id: string;
+    installmentId: string;
+    agreementId: string;
+    agreementNumber: string;
+    installmentNo: number;
+    dueDate: string;
+    amount: number;
+    pendingAmount?: number | null;
+    periodApplications?: PaymentTransactionAgreementPeriodApplication[];
+  }>;
   initialAgreementNumber?: string | null;
   initialAgreementApplications?: Array<{
     id: string; agreementId: string; agreementNumber: string; amount: number; paymentDate: string;

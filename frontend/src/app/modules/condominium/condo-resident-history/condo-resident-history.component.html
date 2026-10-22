@@ -213,9 +213,6 @@
 	                        <p-tag value="Histórico" severity="secondary"
 	                          [pTooltip]="legacyNotice(transaction)" tooltipPosition="top" [appendTo]="'body'" />
 	                      }
-	                      @if (transaction.sourceReference) {
-	                        <small>{{ transaction.sourceReference }}</small>
-	                      }
                     </div>
                   </td>
                   <td class="text-right amount-strong">{{ transaction.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
@@ -289,11 +286,10 @@
                       <p-tag [value]="agreementStatusLabel(agreement.status)" [severity]="agreementStatusSeverity(agreement.status)"></p-tag>
                     </div>
 
-                    @if (agreement.notaryReference || agreement.notes) {
-                      <div class="agreement-notes">
-                        @if (agreement.notaryReference) { <span>Referencia: {{ agreement.notaryReference }}</span> }
-                        @if (agreement.notes) { <span>{{ agreement.notes }}</span> }
-                      </div>
+        @if (agreement.notes) {
+          <div class="agreement-notes">
+            @if (agreement.notes) { <span>{{ agreement.notes }}</span> }
+          </div>
                     }
 
                     <p-tabView styleClass="agreement-nested-tabs">
@@ -638,9 +634,6 @@
         <span>Fecha del comprobante: {{ selectedMoraTransaction.paymentDate | date:'dd/MM/yyyy' }}</span>
         <span>Registrado el: {{ selectedMoraTransaction.createdAt | date:'dd/MM/yyyy, HH:mm' }}</span>
         <span>Origen: {{ transactionSourceLabel(selectedMoraTransaction) }}</span>
-        @if (selectedMoraTransaction.sourceReference) {
-          <span>Referencia: {{ selectedMoraTransaction.sourceReference }}</span>
-        }
         @if (selectedMoraTransaction.proofUrl) {
           <button pButton label="Ver soporte original" icon="pi pi-paperclip" [text]="true" size="small"
             (click)="openTransactionProof(selectedMoraTransaction)"></button>
@@ -701,6 +694,10 @@
                 <button pButton label="Ver detalle" icon="pi pi-list-check" [text]="true" size="small" severity="info"
                   (click)="openInitialAgreementApplications(detail)"></button>
               }
+              @if (detail.application === 'AGREEMENT' && (detail.agreementPeriodApplications?.length || 0) > 0) {
+                <button pButton label="Ver alícuotas" icon="pi pi-list-check" [text]="true" size="small" severity="info"
+                  (click)="openAgreementPeriodApplications(detail)"></button>
+              }
             </td>
             <td>{{ detail.application === 'MORA' ? 'Mora' : detail.application === 'AGREEMENT' ? 'Convenio' : detail.application === 'AGREEMENT_INITIAL' ? 'Abono inicial de convenio' : detail.application === 'BALANCE' ? 'Saldo a favor' : 'Período' }}</td>
             <td class="text-right">
@@ -754,6 +751,39 @@
         </td>
         <td class="text-right">{{ allocation.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
       </tr>
+    </ng-template>
+  </p-table>
+</p-dialog>
+
+<p-dialog [(visible)]="showAgreementPeriodApplicationsDialog" header="Alícuotas cubiertas por la cuota del convenio" [modal]="true"
+  [style]="{ width: '700px', maxWidth: '96vw' }" [draggable]="false">
+  <p-table [value]="selectedAgreementPeriodApplications" stripedRows styleClass="p-datatable-sm">
+    <ng-template pTemplate="header">
+      <tr>
+        <th>Alícuota</th>
+        <th>Estado</th>
+        <th class="text-right">Valor original</th>
+        <th class="text-right">Cubierto por esta cuota</th>
+      </tr>
+    </ng-template>
+    <ng-template pTemplate="body" let-application>
+      <tr>
+        <td>
+          {{ balanceApplicationPeriodLabel(application) }}
+          @if (application.periodConcept) {
+            <small class="block text-color-secondary">{{ application.periodConcept }}</small>
+          }
+        </td>
+        <td>
+          <p-tag [value]="agreementPeriodApplicationStatus(application)"
+            [severity]="application.status === 'PARTIAL' ? 'warning' : 'success'"></p-tag>
+        </td>
+        <td class="text-right">{{ application.totalAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
+        <td class="text-right"><strong>{{ application.amount | currency:'USD':'symbol-narrow':'1.2-2' }}</strong></td>
+      </tr>
+    </ng-template>
+    <ng-template pTemplate="emptymessage">
+      <tr><td colspan="4" class="text-center p-3">No hay alícuotas asociadas a esta cuota.</td></tr>
     </ng-template>
   </p-table>
 </p-dialog>

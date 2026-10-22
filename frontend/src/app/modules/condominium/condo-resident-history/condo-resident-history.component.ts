@@ -27,6 +27,7 @@ import {
   DiscountConfiguration,
   PaymentAgreement,
   PaymentAgreementInstallment,
+  PaymentTransactionAgreementPeriodApplication,
   ResidentStatement,
   ResidentStatementHistoryRow,
 } from '../../../shared/models/models';
@@ -85,6 +86,7 @@ interface PaymentMonthDetail {
   pendingAmount?: number | null;
   agreementNumber?: string | null;
   installmentNo?: number | null;
+  agreementPeriodApplications?: PaymentTransactionAgreementPeriodApplication[];
   balanceId?: string | null;
   initialAgreementAllocations?: InitialAgreementAllocation[];
   application: 'MORA' | 'PERIOD' | 'AGREEMENT' | 'AGREEMENT_INITIAL' | 'BALANCE';
@@ -159,6 +161,8 @@ export class CondoResidentHistoryComponent implements OnInit {
   selectedBalanceApplications: Array<{ amount: number; month?: number | null; year?: number | null }> = [];
   showInitialAgreementApplicationsDialog = false;
   selectedInitialAgreementAllocations: InitialAgreementAllocation[] = [];
+  showAgreementPeriodApplicationsDialog = false;
+  selectedAgreementPeriodApplications: PaymentTransactionAgreementPeriodApplication[] = [];
   showBalanceDiscountConfigurationsDialog = false;
   selectedBalanceDiscountConfigurations: NonNullable<AliquotPaymentTransaction['balanceDiscountConfigurationReservations']> = [];
   showDiscountDetailDialog = false;
@@ -507,6 +511,7 @@ export class CondoResidentHistoryComponent implements OnInit {
         agreementNumber: item.agreementNumber,
         installmentNo: item.installmentNo,
         pendingAmount: item.pendingAmount,
+        agreementPeriodApplications: item.periodApplications || [],
         application: 'AGREEMENT' as const,
       }));
     const initialAgreementDetails: PaymentMonthDetail[] = (this.selectedMoraTransaction.initialAgreementApplications || [])
@@ -853,6 +858,7 @@ export class CondoResidentHistoryComponent implements OnInit {
   }
 
   transactionSourceLabel(transaction: AliquotPaymentTransaction): string {
+    if (transaction.isHistoricalAgreement) return 'Convenio registrado como histórico';
     const labels: Record<AliquotPaymentTransaction['sourceType'], string> = {
       MANUAL: 'Manual',
       OCR: 'OCR',
@@ -925,6 +931,19 @@ export class CondoResidentHistoryComponent implements OnInit {
     if (!allocations.length) return;
     this.selectedInitialAgreementAllocations = allocations;
     this.showInitialAgreementApplicationsDialog = true;
+  }
+
+  openAgreementPeriodApplications(detail: PaymentMonthDetail) {
+    const applications = detail.agreementPeriodApplications || [];
+    if (!applications.length) return;
+    this.selectedAgreementPeriodApplications = applications;
+    this.showAgreementPeriodApplicationsDialog = true;
+  }
+
+  agreementPeriodApplicationStatus(application: PaymentTransactionAgreementPeriodApplication): string {
+    if (application.status === 'PARTIAL') return 'Parcial';
+    if (application.status === 'PAID') return 'Pagado';
+    return 'Aplicado';
   }
 
   initialAgreementAllocationStatus(allocation: InitialAgreementAllocation): string {

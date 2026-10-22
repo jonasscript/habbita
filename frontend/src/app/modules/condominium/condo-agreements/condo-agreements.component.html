@@ -12,12 +12,18 @@
     <ng-template pTemplate="header"><tr><th>Convenio</th><th>Propietario</th><th>Notariado</th><th>Plan</th><th class="right">Total</th><th class="right">Pendiente</th><th>Cuotas vencidas</th><th>Estado</th><th class="actions-col"></th></tr></ng-template>
     <ng-template pTemplate="body" let-agreement><tr>
       <td><strong>{{ agreement.agreementNumber }}</strong></td><td><strong>{{ agreement.apartmentNumber }}</strong> · {{ agreement.ownerName }}</td>
-      <td>{{ agreement.notarizedAt | date:'dd/MM/yyyy' }}<small *ngIf="agreement.notaryReference">{{ agreement.notaryReference }}</small></td>
+      <td>
+        {{ agreement.notarizedAt | date:'dd/MM/yyyy' }}
+        <small *ngIf="agreement.notes === 'Convenio registrado como histórico'">Convenio registrado como histórico</small>
+      </td>
       <td>{{ agreement.paymentPlanType === 'MONTHLY' ? 'Mensual' : 'Personalizado' }}</td>
       <td class="right">{{ agreement.totalAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td><td class="right">{{ agreement.pendingAmount | currency:'USD':'symbol-narrow':'1.2-2' }}</td>
       <td><span [class.overdue]="agreement.overdueInstallments">{{ agreement.overdueInstallments || 0 }}</span></td>
       <td><p-tag [value]="agreement.status === 'ACTIVE' ? 'Activo' : agreement.status === 'COMPLETED' ? 'Completado' : 'Cancelado'" [severity]="statusSeverity(agreement.status)" /></td>
-      <td class="actions-col"><button pButton icon="pi pi-eye" label="Ver" [text]="true" size="small" (click)="openDetail(agreement)"></button></td>
+      <td class="actions-col">
+        <button pButton icon="pi pi-eye" label="Ver" [text]="true" size="small" (click)="openDetail(agreement)"></button>
+        <button *ngIf="canCreate" pButton icon="pi pi-pencil" label="Editar" [text]="true" size="small" (click)="openEdit(agreement)"></button>
+      </td>
     </tr></ng-template>
     <ng-template pTemplate="emptymessage"><tr><td colspan="9" class="empty">No existen convenios registrados.</td></tr></ng-template>
   </p-table>
@@ -67,17 +73,22 @@
 
     <div class="detail-meta">
       <span>Notariado: {{ detailAgreement.notarizedAt | date:'dd/MM/yyyy' }}</span>
-      @if (detailAgreement.notaryReference) { <span>Referencia: {{ detailAgreement.notaryReference }}</span> }
-      @if (detailAgreement.notarizedDocumentUrl) { <a [href]="detailAgreement.notarizedDocumentUrl" target="_blank" rel="noopener noreferrer"><i class="pi pi-file-pdf"></i> Documento notarizado</a> }
+      @if (detailAgreement.notarizedDocumentUrl) {
+        <button type="button" pButton label="Ver documento notarizado" icon="pi pi-file-pdf" [text]="true" size="small"
+          (click)="openNotarizedDocument()"></button>
+      }
       @if (detailAgreement.initialPaymentTransaction) {
         <span>Abono inicial registrado: {{ detailAgreement.initialPaymentTransaction.paymentDate | date:'dd/MM/yyyy' }}</span>
-        @if (detailAgreement.initialPaymentTransaction.sourceReference) { <span>Ref. abono: {{ detailAgreement.initialPaymentTransaction.sourceReference }}</span> }
         @if (detailAgreement.initialPaymentTransaction.proofUrl) { <a [href]="detailAgreement.initialPaymentTransaction.proofUrl" target="_blank" rel="noopener noreferrer"><i class="pi pi-paperclip"></i> Comprobante de abono</a> }
       }
       <p-tag [value]="detailAgreement.status === 'ACTIVE' ? 'Activo' : detailAgreement.status === 'COMPLETED' ? 'Completado' : 'Cancelado'" [severity]="statusSeverity(detailAgreement.status)" />
       @if (canApplyBalance) {
         <button type="button" pButton label="Aplicar saldo a favor" icon="pi pi-wallet" [text]="true" size="small"
           (click)="openBalanceApplicationDialog()"></button>
+      }
+      @if (canCreate) {
+        <button type="button" pButton label="Editar convenio" icon="pi pi-pencil" [text]="true" size="small"
+          (click)="openEdit(detailAgreement)"></button>
       }
     </div>
     @if (detailAgreement.notes) { <p class="detail-notes">{{ detailAgreement.notes }}</p> }
@@ -110,6 +121,36 @@
       </p-tabPanel>
     </p-tabView>
   }
+</p-dialog>
+
+<p-dialog [(visible)]="notarizedDocumentVisible" header="Documento notarizado" [modal]="true"
+  [style]="{width:'min(1100px, 96vw)', height:'min(850px, 92vh)'}"
+  [contentStyle]="{height:'calc(100% - 4rem)', padding:'0', overflow:'hidden'}" [draggable]="false">
+  @if (notarizedDocumentUrl) {
+    <iframe class="agreement-pdf-viewer" [src]="notarizedDocumentUrl" title="Documento notarizado"></iframe>
+  }
+</p-dialog>
+
+<p-dialog [(visible)]="editVisible" header="Editar convenio" [modal]="true" [style]="{width:'560px', maxWidth:'96vw'}"
+  [draggable]="false" [closable]="!editing">
+  @if (editAgreement) {
+    <div class="edit-agreement-form">
+      <p class="detail-notes">Solo puedes modificar el nombre/código del convenio y reemplazar el documento notarizado. Las cuotas, períodos, pagos, montos y estado permanecerán iguales.</p>
+      <label>Nombre o código del convenio
+        <input pInputText [(ngModel)]="editAgreementNumber" maxlength="40" autocomplete="off" />
+      </label>
+      <label>PDF del convenio notarizado (opcional)
+        <input pInputText type="file" accept="application/pdf,.pdf" (change)="onEditNotarizedDocumentChange($event)" />
+        <small *ngIf="editNotarizedDocument">{{ editNotarizedDocument.name }}</small>
+        <small *ngIf="!editNotarizedDocument">Si no seleccionas un archivo, se conservará el PDF actual.</small>
+      </label>
+    </div>
+  }
+  <ng-template pTemplate="footer">
+    <button type="button" pButton label="Cancelar" severity="secondary" [outlined]="true" [disabled]="editing" (click)="editVisible = false"></button>
+    <button type="button" pButton label="Guardar cambios" icon="pi pi-check" [loading]="editing"
+      [disabled]="!editAgreementNumber.trim() || editing" (click)="saveEdit()"></button>
+  </ng-template>
 </p-dialog>
 
 <p-dialog [(visible)]="showBalanceApplicationDialog" header="Aplicar saldo a favor al convenio" [modal]="true"
